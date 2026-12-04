@@ -185,7 +185,7 @@ async function collectChanges(
   });
   const changes: GitChangedFile[] = [];
   for (const [index, change] of trackedChanges.entries()) {
-    const hunks = fileHunks[index]!;
+    const hunks = fileHunks[index];
     if (hunks.status === "unavailable") return hunks;
     changes.push({
       ...change,
@@ -357,11 +357,11 @@ function parseHunks(patch: string): GitChangeHunk[] {
     hunks.push({
       previous: {
         startLine: Number(match[1]),
-        lineCount: match[2] === undefined ? 1 : Number(match[2]),
+        lineCount: match.at(2) === undefined ? 1 : Number(match[2]),
       },
       current: {
         startLine: Number(match[3]),
-        lineCount: match[4] === undefined ? 1 : Number(match[4]),
+        lineCount: match.at(4) === undefined ? 1 : Number(match[4]),
       },
     });
   }
@@ -399,7 +399,7 @@ async function mapConcurrently<T, R>(items: T[], map: (item: T) => Promise<R>): 
   const worker = async () => {
     while (next < items.length) {
       const index = next++;
-      results[index] = await map(items[index]!);
+      results[index] = await map(items[index]);
     }
   };
   await Promise.all(Array.from({ length: Math.min(GIT_DIFF_CONCURRENCY, items.length) }, worker));
@@ -410,7 +410,7 @@ function parseNameStatus(output: string): TrackedChange[] {
   const fields = splitNull(output);
   const changes: TrackedChange[] = [];
   for (let index = 0; index < fields.length;) {
-    const status = fields[index++]!;
+    const status = fields[index++];
     const code = status[0];
     if (code === "R" || code === "C") {
       const previousPath = fields[index++];

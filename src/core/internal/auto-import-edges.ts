@@ -9,6 +9,7 @@ import type {
   SourceFileHandle,
   SourceRange,
 } from "../primitives.js";
+import type { EvidenceGap } from "./cache-store.js";
 import type { ScanSession } from "./scan-session.js";
 import type { GraphIndex } from "./workspace-graph-index.js";
 import { loadSourceFile, walkAstFacts } from "./facts.js";
@@ -70,257 +71,169 @@ export function collectAutoImportEdges(
   return pending;
 }
 
+/** A file waiting in one bundle's walk, with the Nuxt project that owns it. */
+interface QueuedFile {
+  fact: FileFacts;
+  nuxt: NuxtProjectInfo;
+}
+
+/** What one collection of auto-import edges shares across files. */
+interface Collection {
+  session: ScanSession;
+  index: GraphIndex;
+  edges: AutoImportEdge[];
+  /** Each Nuxt or Nitro registry, keyed by project id and bundle. */
+  registries: Map<string, Registry>;
+  gaps: Map<string, EvidenceGap>;
+  factsById: Map<number, FileFacts>;
+  ids: Map<NuxtProjectInfo, number>;
+  serverFiles: Set<number>;
+  nitroQueue: QueuedFile[];
+  appFiles: Set<number>;
+  appQueue: QueuedFile[];
+  scanTargets: Map<NuxtProjectInfo, Set<number | undefined>>;
+}
+
 async function collect(
   session: ScanSession,
   index: GraphIndex,
 ): Promise<readonly AutoImportEdge[]> {
-  const edges: AutoImportEdge[] = [];
-  const registries = new Map<string, Registry>();
-  const gaps = new Map<string, EvidenceGap>();
-  const factsById = new Map(session.facts.map((fact) => [fact.fileId, fact]));
-  const ids = new Map<NuxtProjectInfo, number>();
-  const serverFiles = new Set<number>();
-  const nitroQueue: FileFacts[] = [];
-  const appFiles = new Set<number>();
-  const appQueue: FileFacts[] = [];
-  const scanTargets = new Map<NuxtProjectInfo, Set<number | undefined>>();
-  const projectOf = (fact: FileFacts) => session.handlesByPath.get(fact.path)?.project.nuxt;
-  const enqueue = (file: number | undefined, nuxt: NuxtProjectInfo, server: boolean) => {
-    const fact = file === undefined ? undefined : factsById.get(file);
-    const visited = server ? serverFiles : appFiles;
-    if (fact && !visited.has(fact.fileId) && projectOf(fact) === nuxt) {
-      visited.add(fact.fileId);
-      (server ? nitroQueue : appQueue).push(fact);
-    }
+  const state: Collection = {
+    session,
+    index,
+    edges: [],
+    registries: new Map(),
+    gaps: new Map(),
+    factsById: new Map(session.facts.map((fact) => [fact.fileId, fact])),
+    ids: new Map(),
+    serverFiles: new Set(),
+    nitroQueue: [],
+    appFiles: new Set(),
+    appQueue: [],
+    scanTargets: new Map(),
   };
-  for (const fact of session.facts) {
-    const nuxt = projectOf(fact);
-    if (!nuxt) continue;
-    if (!ids.has(nuxt)) {
-      ids.set(nuxt, ids.size);
-      if (nuxt.manifest?.isCurrent) {
-        for (const file of [
-          ...(nuxt.manifest.resolvedServerHandlers ?? []).map((handler) => handler.file),
-          ...(nuxt.nitroAutoImports?.plugins ?? []),
-        ])
-          enqueue(index.resolveFile(file), nuxt, true);
-        const registrations = [
-          ...(nuxt.manifest.pages ?? []),
-          ...(nuxt.manifest.resolvedComponents ?? []),
-          ...(nuxt.manifest.resolvedPlugins ?? []),
-          ...(nuxt.manifest.resolvedMiddleware ?? []).map((file) => ({ file })),
-        ];
-        for (const file of nuxt.manifest.pluginFiles) enqueue(index.resolveFile(file), nuxt, false);
-        for (const { file } of registrations)
-          if (file) enqueue(index.resolveFile(file), nuxt, false);
-        scanTargets.set(
-          nuxt,
-          new Set(
-            nuxt.nitroAutoImports?.entries
-              ?.filter(({ from }) => isAbsolute(from))
-              .map(({ from }) => index.resolveFile(from)),
-          ),
-        );
-      }
-    }
-    if (isServerFile(fact, nuxt)) enqueue(fact.fileId, nuxt, true);
-    else if (isAppEntry(fact, nuxt)) enqueue(fact.fileId, nuxt, false);
-  }
-
-  async function collectFile(fact: FileFacts, server: boolean, followDependencies: boolean) {
-    const handle = session.handlesByPath.get(fact.path);
-    const nuxt = handle?.project.nuxt;
-    if (!handle || !nuxt) return;
-    const nitro = nuxt.nitroAutoImports;
-    const written = !server && fact.imports.some((item) => item.source === "#imports");
-    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled && !written) return;
-    const key = `${ids.get(nuxt)}:${server ? "nitro" : "nuxt"}`;
-    if (gaps.has(key)) return;
-    const entries = server ? nitro?.entries : nuxt.runtimeAutoImportEntries;
-    if (
-      server
-        ? !nitro?.authoritative || !nitro.scan || !nitro.transform || nitro.customResolver !== false
-        : !nuxt.autoImportsAuthoritative || !entries
-    ) {
-      gaps.set(
-        key,
-        server ? unprovenNitroAutoImportsGap(session, nuxt) : unprovenAutoImportsGap(session, nuxt),
-      );
-      return;
-    }
-    if (!entries) return;
-    const text = handle.text;
-    if (server && !isTransformedNitroFile(fact.path, text, nitro?.transform)) return;
-    let registry = registries.get(key);
-    if (!registry) {
-      const scan = server ? nitro?.scan : undefined;
-      if (scan) {
-        const verification = await verifyNitroAutoImportScan(
-          scan,
-          nitro?.installedPackageJsonPath,
-          session.options.hostExtensions === true,
-        );
-        if (verification !== "current") {
-          gaps.set(key, unprovenNitroAutoImportsGap(session, nuxt, verification));
-          return;
-        }
-      }
-      const aliases = server ? [] : appAliases(nuxt);
-      registry = projectOwnedAutoImports(
-        entries,
-        aliases,
-        (path) => index.resolveFile(path),
-        factsById,
-      );
-      registries.set(key, registry);
-      if (registry.stale)
-        gaps.set(
-          key,
-          staleAutoImportsGap(session, nuxt, registry.stale, server ? "Nitro" : "Nuxt"),
-        );
-    }
-    if (registry.stale) return;
-    const owned = registry.owned;
-    // A Unicode escape can spell a registered name without its literal text.
-    if (!text.includes("\\u") && ![...owned.keys()].some((name) => text.includes(name))) return;
-    const script = await scriptSource(fact, handle);
-    if (!script) return;
-    const eligible =
-      server ||
-      (nuxt.autoImportEnabled &&
-        isTransformedAppScript(
-          fact.path,
-          script.descriptor,
-          nuxt.manifest?.autoImportTransform,
-          script.text,
-          nuxt.manifest?.autoImportCommentsDisable,
-        ));
-    if (eligible === false && !written) return;
-    const scope = analyzeScript(script.text, script.dialect);
-    if (!scope) return;
-    const seen = new Map<string, AutoImportEdge>();
-    const addEdge = (
-      name: string,
-      start: number,
-      end: number,
-      requiresVerbatimModuleSyntax = false,
-      possible = false,
-    ) => {
-      const to = owned.get(name);
-      if (to === undefined || to === fact.fileId) return;
-      const previous = seen.get(name);
-      if (previous && !possible) {
-        if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
-        return;
-      }
-      if (possible) {
-        if (previous && !previous.requiresVerbatimModuleSyntax) return;
-        if (seen.has(`possible:${name}`)) return;
-        const gapKey = `${key}:transform`;
-        const gap = gaps.get(gapKey);
-        if (!gap)
-          gaps.set(gapKey, {
-            source: "vite-doctor/nuxt",
-            message:
-              "Doctor cannot establish Nuxt auto-import transform eligibility for these scripts. Possible uses prevent unused-code findings but are omitted from the import graph.",
-            files: [fact.relativePath],
-          });
-        else if (!gap.files?.includes(fact.relativePath)) gap.files?.push(fact.relativePath);
-      } else if (followDependencies) enqueue(to, nuxt, server);
-      const edge: AutoImportEdge = {
-        from: fact.fileId,
-        to,
-        autoImportBundle: server ? "nitro" : "nuxt",
-        name,
-        ...(possible && { possible: true }),
-        range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
-        ...(requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax }),
-      };
-      seen.set(possible ? `possible:${name}` : name, edge);
-      edges.push(edge);
-    };
-    if (written) {
-      const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
-      const typeQueries = typeQueryRanges(scope);
-      const imports: {
-        name: string;
-        local: string;
-        start: number;
-        end: number;
-        elidable: boolean;
-      }[] = [];
-      for (const node of scope.ast.body) {
-        if (
-          node.type !== "ImportDeclaration" ||
-          node.source.value !== "#imports" ||
-          node.importKind === "type"
-        )
-          continue;
-        for (const specifier of node.specifiers) {
-          if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-          const imported = specifier.imported;
-          const name = "name" in imported ? imported.name : imported.value;
-          if (!owned.has(name)) continue;
-          const [start, end] = imported.range as [number, number];
-          const local = specifier.local.name;
-          const binding = moduleScope?.set.get(local);
-          const elidable =
-            script.typescript &&
-            !binding?.references.some((reference) => isRuntimeRead(reference, typeQueries));
-          imports.push({ name, local, start, end, elidable });
-        }
-      }
-      const used = templateUsedImports(
-        handle.sfc,
-        imports.filter(({ elidable }) => elidable).map(({ local }) => local),
-      );
-      for (const { name, local, start, end, elidable } of imports)
-        addEdge(name, start, end, elidable && !used.has(local));
-    }
-    if (eligible !== false) {
-      for (const reference of runtimeReads(scope, script.setup)) {
-        const [start, end] = reference.identifier.range;
-        addEdge(reference.identifier.name, start, end, false, eligible === undefined);
-      }
-    }
-  }
-
+  seedQueues(state);
   for (const [queue, server] of [
-    [nitroQueue, true],
-    [appQueue, false],
+    [state.nitroQueue, true],
+    [state.appQueue, false],
   ] as const) {
-    for (const fact of queue) {
-      const nuxt = projectOf(fact)!;
-      for (const item of [...fact.imports, ...fact.reExports, ...fact.dynamicImports]) {
-        if (
-          item.source === null ||
-          ("kind" in item && item.kind === "type") ||
-          ("typeOnly" in item && item.typeOnly)
-        )
-          continue;
-        const path = server
-          ? sourcePath(item.source, Object.entries(nuxt.nitroAutoImports?.aliases ?? {}))
-          : undefined;
-        enqueue(
-          path ? index.resolveFile(path) : index.resolveImport(fact, item.source),
-          nuxt,
-          server,
-        );
-      }
-      await collectFile(fact, server, true);
+    // The walk enqueues each file's dependencies, so the queue grows while it is read.
+    for (const { fact, nuxt } of queue) {
+      enqueueDependencies(state, fact, nuxt, server);
+      await collectFile(state, fact, server, true);
     }
   }
+  await collectUnqueuedFiles(state);
 
-  for (const fact of session.facts) {
-    if (appFiles.has(fact.fileId) || serverFiles.has(fact.fileId)) continue;
-    const nuxt = projectOf(fact);
+  if (state.gaps.size)
+    session.project.evidenceGaps = [
+      ...(session.project.evidenceGaps ?? []),
+      ...state.gaps.values(),
+    ];
+  const order = new Map(session.facts.map((fact, position) => [fact.fileId, position]));
+  // Every edge starts at a file of `session.facts`.
+  return state.edges.sort((left, right) => order.get(left.from)! - order.get(right.from)!);
+}
+
+function projectOf(state: Collection, fact: FileFacts): NuxtProjectInfo | undefined {
+  return state.session.handlesByPath.get(fact.path)?.project.nuxt;
+}
+
+function enqueue(
+  state: Collection,
+  file: number | undefined,
+  nuxt: NuxtProjectInfo,
+  server: boolean,
+): void {
+  const fact = file === undefined ? undefined : state.factsById.get(file);
+  const visited = server ? state.serverFiles : state.appFiles;
+  if (fact && !visited.has(fact.fileId) && projectOf(state, fact) === nuxt) {
+    visited.add(fact.fileId);
+    (server ? state.nitroQueue : state.appQueue).push({ fact, nuxt });
+  }
+}
+
+/** Queues the entries of each Nuxt project: registered server and app files, and app roots. */
+function seedQueues(state: Collection): void {
+  for (const fact of state.session.facts) {
+    const nuxt = projectOf(state, fact);
     if (!nuxt) continue;
-    if (hasUncertainRuntime(fact, nuxt, scanTargets.get(nuxt))) {
-      const key = `${ids.get(nuxt)}:runtime`;
-      const gap = gaps.get(key);
-      if (gap) gap.files?.push(fact.relativePath);
+    if (!state.ids.has(nuxt)) {
+      state.ids.set(nuxt, state.ids.size);
+      if (nuxt.manifest?.isCurrent) seedManifestEntries(state, nuxt, nuxt.manifest);
+    }
+    if (isServerFile(fact, nuxt)) enqueue(state, fact.fileId, nuxt, true);
+    else if (isAppEntry(fact, nuxt)) enqueue(state, fact.fileId, nuxt, false);
+  }
+}
+
+function seedManifestEntries(
+  state: Collection,
+  nuxt: NuxtProjectInfo,
+  manifest: NonNullable<NuxtProjectInfo["manifest"]>,
+): void {
+  const { index } = state;
+  for (const file of [
+    ...(manifest.resolvedServerHandlers ?? []).map((handler) => handler.file),
+    ...(nuxt.nitroAutoImports?.plugins ?? []),
+  ])
+    enqueue(state, index.resolveFile(file), nuxt, true);
+  const registrations = [
+    ...(manifest.pages ?? []),
+    ...(manifest.resolvedComponents ?? []),
+    ...(manifest.resolvedPlugins ?? []),
+    ...(manifest.resolvedMiddleware ?? []).map((file) => ({ file })),
+  ];
+  for (const file of manifest.pluginFiles) enqueue(state, index.resolveFile(file), nuxt, false);
+  for (const { file } of registrations)
+    if (file) enqueue(state, index.resolveFile(file), nuxt, false);
+  state.scanTargets.set(
+    nuxt,
+    new Set(
+      nuxt.nitroAutoImports?.entries
+        ?.filter(({ from }) => isAbsolute(from))
+        .map(({ from }) => index.resolveFile(from)),
+    ),
+  );
+}
+
+function enqueueDependencies(
+  state: Collection,
+  fact: FileFacts,
+  nuxt: NuxtProjectInfo,
+  server: boolean,
+): void {
+  for (const item of [...fact.imports, ...fact.reExports, ...fact.dynamicImports]) {
+    if (
+      item.source === null ||
+      ("kind" in item && item.kind === "type") ||
+      ("typeOnly" in item && item.typeOnly)
+    )
+      continue;
+    const path = server
+      ? sourcePath(item.source, Object.entries(nuxt.nitroAutoImports?.aliases ?? {}))
+      : undefined;
+    enqueue(
+      state,
+      path ? state.index.resolveFile(path) : state.index.resolveImport(fact, item.source),
+      nuxt,
+      server,
+    );
+  }
+}
+
+/** Collects app edges of files neither walk reached, unless Nitro may run them on the server. */
+async function collectUnqueuedFiles(state: Collection): Promise<void> {
+  for (const fact of state.session.facts) {
+    if (state.appFiles.has(fact.fileId) || state.serverFiles.has(fact.fileId)) continue;
+    const nuxt = projectOf(state, fact);
+    if (!nuxt) continue;
+    if (hasUncertainRuntime(fact, nuxt, state.scanTargets.get(nuxt))) {
+      const key = `${state.ids.get(nuxt)}:runtime`;
+      const gap = state.gaps.get(key);
+      if (gap) gap.files.push(fact.relativePath);
       else
-        gaps.set(key, {
+        state.gaps.set(key, {
           source: "vite-doctor/nuxt",
           message:
             "Nitro scans these files but the graph cannot establish their runtime bundle, so Doctor withheld their auto-import edges.",
@@ -328,13 +241,228 @@ async function collect(
         });
       continue;
     }
-    await collectFile(fact, false, false);
+    await collectFile(state, fact, false, false);
   }
+}
 
-  if (gaps.size)
-    session.project.evidenceGaps = [...(session.project.evidenceGaps ?? []), ...gaps.values()];
-  const order = new Map(session.facts.map((fact, position) => [fact.fileId, position]));
-  return edges.sort((left, right) => order.get(left.from)! - order.get(right.from)!);
+/** One file's collection: where its edges go and which names its registry owns. */
+interface FileCollection {
+  fact: FileFacts;
+  nuxt: NuxtProjectInfo;
+  server: boolean;
+  followDependencies: boolean;
+  /** The registry key, `<project id>:nitro` or `<project id>:nuxt`. */
+  key: string;
+  owned: Map<string, number>;
+  text: string;
+  /** Edges already added, by name, and possible edges by `possible:<name>`. */
+  seen: Map<string, AutoImportEdge>;
+}
+
+async function collectFile(
+  state: Collection,
+  fact: FileFacts,
+  server: boolean,
+  followDependencies: boolean,
+): Promise<void> {
+  const handle = state.session.handlesByPath.get(fact.path);
+  const nuxt = handle?.project.nuxt;
+  if (!handle || !nuxt) return;
+  const written = !server && fact.imports.some((item) => item.source === "#imports");
+  const registry = await fileRegistry(state, fact, handle.text, nuxt, server, written);
+  if (!registry) return;
+  const { key, owned } = registry;
+  const text = handle.text;
+  // A Unicode escape can spell a registered name without its literal text.
+  if (!text.includes("\\u") && ![...owned.keys()].some((name) => text.includes(name))) return;
+  const script = await scriptSource(fact, handle);
+  if (!script) return;
+  const eligible =
+    server ||
+    (nuxt.autoImportEnabled &&
+      isTransformedAppScript(
+        fact.path,
+        script.descriptor,
+        nuxt.manifest?.autoImportTransform,
+        script.text,
+        nuxt.manifest?.autoImportCommentsDisable,
+      ));
+  if (eligible === false && !written) return;
+  const scope = analyzeScript(script.text, script.dialect);
+  if (!scope) return;
+  const file: FileCollection = {
+    fact,
+    nuxt,
+    server,
+    followDependencies,
+    key,
+    owned,
+    text,
+    seen: new Map(),
+  };
+  if (written) {
+    const imports = writtenImports(scope, script.typescript, owned);
+    const used = templateUsedImports(
+      handle.sfc,
+      imports.filter(({ elidable }) => elidable).map(({ local }) => local),
+    );
+    for (const { name, local, start, end, elidable } of imports)
+      addEdge(state, file, name, start, end, elidable && !used.has(local));
+  }
+  if (eligible !== false) {
+    for (const reference of runtimeReads(scope, script.setup)) {
+      const [start, end] = reference.identifier.range;
+      addEdge(state, file, reference.identifier.name, start, end, false, eligible === undefined);
+    }
+  }
+}
+
+/**
+ * The registry that proves which names the file's bundle auto-imports, or undefined when the
+ * bundle does not auto-import into the file or its registry is unproven, which records a gap.
+ */
+async function fileRegistry(
+  state: Collection,
+  fact: FileFacts,
+  text: string,
+  nuxt: NuxtProjectInfo,
+  server: boolean,
+  written: boolean,
+): Promise<{ key: string; owned: Map<string, number> } | undefined> {
+  const { session, gaps, registries } = state;
+  const nitro = nuxt.nitroAutoImports;
+  if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled && !written) return undefined;
+  const key = `${state.ids.get(nuxt)}:${server ? "nitro" : "nuxt"}`;
+  if (gaps.has(key)) return undefined;
+  const entries = server ? nitro?.entries : nuxt.runtimeAutoImportEntries;
+  if (
+    server
+      ? !nitro?.authoritative || !nitro.scan || !nitro.transform || nitro.customResolver !== false
+      : !nuxt.autoImportsAuthoritative || !entries
+  ) {
+    gaps.set(
+      key,
+      server ? unprovenNitroAutoImportsGap(session, nuxt) : unprovenAutoImportsGap(session, nuxt),
+    );
+    return undefined;
+  }
+  if (!entries) return undefined;
+  if (server && !isTransformedNitroFile(fact.path, text, nitro?.transform)) return undefined;
+  let registry = registries.get(key);
+  if (!registry) {
+    const scan = server ? nitro?.scan : undefined;
+    if (scan) {
+      const verification = await verifyNitroAutoImportScan(
+        scan,
+        nitro?.installedPackageJsonPath,
+        session.options.hostExtensions === true,
+      );
+      if (verification !== "current") {
+        gaps.set(key, unprovenNitroAutoImportsGap(session, nuxt, verification));
+        return undefined;
+      }
+    }
+    const aliases = server ? [] : appAliases(nuxt);
+    registry = projectOwnedAutoImports(
+      entries,
+      aliases,
+      (path) => state.index.resolveFile(path),
+      state.factsById,
+    );
+    registries.set(key, registry);
+    if (registry.stale)
+      gaps.set(key, staleAutoImportsGap(session, nuxt, registry.stale, server ? "Nitro" : "Nuxt"));
+  }
+  if (registry.stale) return undefined;
+  return { key, owned: registry.owned };
+}
+
+interface WrittenImport {
+  name: string;
+  local: string;
+  start: number;
+  end: number;
+  /** Whether TypeScript elides the import, since no runtime code reads it. */
+  elidable: boolean;
+}
+
+/** Value imports from `#imports` of names the registry owns. */
+function writtenImports(
+  scope: ScriptScope,
+  typescript: boolean,
+  owned: ReadonlyMap<string, number>,
+): WrittenImport[] {
+  const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
+  const typeQueries = typeQueryRanges(scope);
+  const imports: WrittenImport[] = [];
+  for (const node of scope.ast.body) {
+    if (
+      node.type !== "ImportDeclaration" ||
+      node.source.value !== "#imports" ||
+      node.importKind === "type"
+    )
+      continue;
+    for (const specifier of node.specifiers) {
+      if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
+      const imported = specifier.imported;
+      const name = imported.type === "Identifier" ? imported.name : imported.value;
+      if (!owned.has(name)) continue;
+      const local = specifier.local.name;
+      const binding = moduleScope?.set.get(local);
+      const elidable =
+        typescript &&
+        !binding?.references.some((reference) => isRuntimeRead(reference, typeQueries));
+      imports.push({ name, local, start: imported.start, end: imported.end, elidable });
+    }
+  }
+  return imports;
+}
+
+function addEdge(
+  state: Collection,
+  file: FileCollection,
+  name: string,
+  start: number,
+  end: number,
+  requiresVerbatimModuleSyntax = false,
+  possible = false,
+): void {
+  const { fact, seen } = file;
+  const to = file.owned.get(name);
+  if (to === undefined || to === fact.fileId) return;
+  const previous = seen.get(name);
+  if (previous && !possible) {
+    if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
+    return;
+  }
+  if (possible) {
+    if (previous && !previous.requiresVerbatimModuleSyntax) return;
+    if (seen.has(`possible:${name}`)) return;
+    recordTransformGap(state, `${file.key}:transform`, fact.relativePath);
+  } else if (file.followDependencies) enqueue(state, to, file.nuxt, file.server);
+  const edge: AutoImportEdge = {
+    from: fact.fileId,
+    to,
+    autoImportBundle: file.server ? "nitro" : "nuxt",
+    name,
+    ...(possible && { possible: true }),
+    range: state.session.helpers.rangeFromOffsets(fact.path, file.text, start, end),
+    ...(requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax }),
+  };
+  seen.set(possible ? `possible:${name}` : name, edge);
+  state.edges.push(edge);
+}
+
+function recordTransformGap(state: Collection, key: string, file: string): void {
+  const gap = state.gaps.get(key);
+  if (!gap)
+    state.gaps.set(key, {
+      source: "vite-doctor/nuxt",
+      message:
+        "Doctor cannot establish Nuxt auto-import transform eligibility for these scripts. Possible uses prevent unused-code findings but are omitted from the import graph.",
+      files: [file],
+    });
+  else if (!gap.files.includes(file)) gap.files.push(file);
 }
 
 /**
@@ -354,8 +482,7 @@ export function runtimeReads(scope: ScriptScope, setup?: [number, number]): Scop
 function typeQueryRanges(scope: ScriptScope): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   walkAstFacts(scope.ast, (node) => {
-    const typed = node as { type: string; range?: [number, number] };
-    if (typed.type === "TSTypeQuery" && typed.range) ranges.push(typed.range);
+    if (node.type === "TSTypeQuery") ranges.push([node.start, node.end]);
   });
   return ranges;
 }
@@ -438,19 +565,20 @@ async function scriptSource(
 > {
   if (fact.lang === "vue") {
     await loadSourceFile(handle);
+    // Boundary: SfcHandle types its descriptor as unknown; @vue/compiler-sfc parsed it.
     const descriptor = handle.sfc?.descriptor as ScriptDescriptor | undefined;
     if (!descriptor?.script && !descriptor?.scriptSetup) return undefined;
     const script = createVueScriptForParsing(descriptor, handle.text);
     const setup = descriptor.scriptSetup?.loc;
+    const setupStart = setup?.start?.offset;
+    const setupEnd = setup?.end?.offset;
     return {
       descriptor,
       text: script.text,
       dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
       typescript: script.lang === "ts" || script.lang === "tsx",
-      ...(descriptor.script &&
-      typeof setup?.start?.offset === "number" &&
-      typeof setup.end?.offset === "number"
-        ? { setup: [setup.start.offset, setup.end.offset] as [number, number] }
+      ...(descriptor.script && setupStart !== undefined && setupEnd !== undefined
+        ? { setup: [setupStart, setupEnd] }
         : {}),
     };
   }
@@ -568,6 +696,7 @@ function matchesPattern(file: string, pattern: { source: string; flags: string }
   try {
     return new RegExp(pattern.source, pattern.flags).test(file);
   } catch {
+    // A pattern this engine cannot compile matches no file.
     return false;
   }
 }
@@ -581,8 +710,6 @@ function manifestFile(session: ScanSession, nuxt: NuxtProjectInfo): string {
     nuxt.manifestPath ?? join(nuxt.layers[0]?.root ?? session.root, ".nuxt/doctor.manifest.json"),
   );
 }
-
-type EvidenceGap = NonNullable<ScanSession["project"]["evidenceGaps"]>[number];
 
 function unprovenAutoImportsGap(session: ScanSession, nuxt: NuxtProjectInfo): EvidenceGap {
   const manifest = manifestFile(session, nuxt);
