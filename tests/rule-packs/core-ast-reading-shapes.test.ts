@@ -15,8 +15,9 @@ import { noConfigHookArrayEcho, pluginPackageNamingConventions } from "../../src
 
 // The core AST helpers read code the way the JS program does: a template literal without
 // expressions is its string, `x?.()`, `x!` and `<T>x` are `x`, and a computed identifier key is
-// unknown (the identifier keys below are imported, so no reading of them is provable). Each row
-// pins one diagnostic that changed when the rules adopted them (S1-S18).
+// unknown (the identifier keys below are imported, so no reading of them is provable). The rows
+// pin the diagnostics that changed when the rules adopted them (S1-S18), plus four controls that
+// report the same on both readings.
 type Setup = Pick<ProjectFixtureOptions, "files" | "framework" | "dependencies"> & {
   rule: DoctorRule;
 };
