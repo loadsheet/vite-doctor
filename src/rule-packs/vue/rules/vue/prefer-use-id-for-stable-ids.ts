@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { NodeOf } from "../../../../core/ast.js";
 import { createRule, report } from "./shared.js";
 import { isVueSsrRun } from "./ssr-evidence.js";
 
@@ -15,7 +15,7 @@ export const preferUseIdForStableIds = createRule({
   },
   create(ctx) {
     if (!isVueSsrRun(ctx)) return;
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "Math.random" && name !== "Date.now") return;
       const nearby = ctx.file.text.slice(Math.max(0, node.start - 80), node.end + 80);

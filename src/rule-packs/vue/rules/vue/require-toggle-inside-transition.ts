@@ -74,8 +74,7 @@ export const requireToggleInsideTransition = createRule({
       template: {
         element(node, parent) {
           const mayInheritAttrs =
-            parent?.type === TemplateNodeType.ROOT ||
-            (parent?.type === TemplateNodeType.ELEMENT && rootTemplateWrappers.has(parent));
+            parent.type === TemplateNodeType.ROOT || rootTemplateWrappers.has(parent);
           if (mayInheritAttrs && !hasUnconditionalNativeSibling(parent, node)) {
             if (node.tagType === 3) rootTemplateWrappers.add(node);
             return;
@@ -162,8 +161,7 @@ function transitionedChild(transition: TemplateElementNode): TemplateElementNode
 }
 
 function firstElement(parent: TemplateElementNode): TemplateElementNode | undefined {
-  for (const child of parent.children)
-    if (child.type === TemplateNodeType.ELEMENT) return child as TemplateElementNode;
+  for (const child of parent.children) if (child.type === TemplateNodeType.ELEMENT) return child;
   return undefined;
 }
 

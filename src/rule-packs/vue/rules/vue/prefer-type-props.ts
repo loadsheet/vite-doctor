@@ -1,11 +1,8 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { Node } from "../../../../core/ast.js";
+import { isRecord } from "../../../../core/internal/utils.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { propertyKey } from "./macro-types.js";
-
-interface Options {
-  allowRuntimeValidators?: boolean;
-}
 
 export const preferTypeProps = createRule({
   meta: {
@@ -44,17 +41,22 @@ const props = defineProps<Props>()
     prefilter: { calls: ["defineProps"] },
   },
   create(ctx) {
-    const options = (ctx.options ?? {}) as Options;
-    if (options.allowRuntimeValidators || !isTypeScriptScriptSetup(ctx.file.text)) return;
+    const { options } = ctx;
+    if (
+      (isRecord(options) && options.allowRuntimeValidators) ||
+      !isTypeScriptScriptSetup(ctx.file.text)
+    )
+      return;
 
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "defineProps")) return;
-        if (!node.arguments?.length || hasTypeParameters(node)) return;
+        const declaration = node.arguments.at(0);
+        if (!declaration || node.typeArguments) return;
         ctx.report(
           diagnostics.VUE0016({
             why: "TypeScript <script setup> components should declare props with a type argument.",
-            fix: typePropsFix(node.arguments[0]),
+            fix: typePropsFix(declaration),
           }),
           {
             ruleId: "vue/style/prefer-type-props",
@@ -73,19 +75,15 @@ function isTypeScriptScriptSetup(source: string): boolean {
   return /<script\b(?=[^>]*\bsetup\b)(?=[^>]*\blang=["']ts["'])/i.test(source);
 }
 
-function hasTypeParameters(node: AnyNode): boolean {
-  return Boolean(node.typeParameters ?? node.typeArguments);
-}
-
-function typePropsFix(declaration: AnyNode): string {
+function typePropsFix(declaration: Node): string {
   const defaulted =
-    declaration?.type === "ObjectExpression"
-      ? (declaration.properties ?? []).flatMap((property: AnyNode) => {
+    declaration.type === "ObjectExpression"
+      ? declaration.properties.flatMap((property) => {
           const name = propertyKey(property);
+          if (!name || property.type !== "Property") return [];
           const options = property.value;
-          return name &&
-            options?.type === "ObjectExpression" &&
-            (options.properties ?? []).some((option: AnyNode) => propertyKey(option) === "default")
+          return options.type === "ObjectExpression" &&
+            options.properties.some((option) => propertyKey(option) === "default")
             ? [name]
             : [];
         })
