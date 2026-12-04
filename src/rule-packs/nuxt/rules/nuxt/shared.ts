@@ -26,7 +26,6 @@ export {
   nearestFunctionOrProgram,
   sourceForNode,
   walkScriptLocal,
-  type AnyNode,
 } from "../../../../core/rule-authoring.js";
 export {
   classifyNuxtFile,
