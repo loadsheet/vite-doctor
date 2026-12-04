@@ -215,6 +215,7 @@ function parseSlidevEntries(source: string): string[] | undefined {
     args.push((match.at(1) ?? "") + (match.at(2) ?? match.at(3) ?? match[4]));
   }
   const first = args.at(0);
+  if (first === "format") return [];
   const subcommand = first === "build" || first === "export" || first === "dev" ? first : undefined;
   const command = subcommand ?? "dev";
   const options = slidevOptions[command];

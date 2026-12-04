@@ -387,6 +387,35 @@ test.each([
   ]);
 });
 
+test.each([
+  undefined,
+  "slidev format talks/keynote.md",
+  "pnpm exec slidev format 'drafts/another deck.md'",
+])("preserves build stylesheet evidence with a formatter script (%s)", async (format) => {
+  const { diagnostics, project } = await diagnose(
+    {
+      "package.json": JSON.stringify({
+        dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+        scripts: { build: "slidev build talks/keynote.md --download", "slides:format": format },
+      }),
+      "talks/keynote.md": "# Keynote",
+      "talks/style.css": ".keynote-title {}",
+      "drafts/another deck.md": "# Draft",
+      "drafts/style.css": ".draft-title {}",
+      "components/Title.vue":
+        '<template><h1 class="keynote-title misspelled-title draft-title" /></template>',
+    },
+    "vite",
+  );
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"misspelled-title"'),
+    expect.stringContaining('"draft-title"'),
+  ]);
+  expect(project.evidenceGaps ?? []).not.toContainEqual(
+    expect.objectContaining({ message: expect.stringContaining("could not confirm the Slidev") }),
+  );
+});
+
 test.each([undefined, "slidev --open", "slidev --port 3031 --open=false"])(
   "counts styles for Slidev's default entrypoint (%s)",
   async (script) => {
@@ -410,6 +439,7 @@ test.each([
   "slidev --unknown talks/keynote.md",
   "slidev --open $DECK",
   "slidev talks/keynote.md && echo done",
+  "slidev format talks/keynote.md && slidev build $DECK",
   "slidev\necho talks/keynote.md",
   "slidev talks/missing.md",
 ])("reports an evidence gap instead of unknown classes for %s", async (script) => {
