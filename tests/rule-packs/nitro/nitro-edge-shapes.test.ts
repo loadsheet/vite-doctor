@@ -111,8 +111,16 @@ export default defineNuxtModule({ setup() {
 
 describe("Vite config trace edge shapes", () => {
   test.each([
-    ["template-literal key", "config[`nitro`] = { handlers: [{ handler: health }] }", []],
-    ["template-literal handlers key", "config.nitro[`handlers`] = [{ handler: health }]", []],
+    [
+      "template-literal key",
+      "config[`nitro`] = { handlers: [{ handler: health }] }",
+      ["health.ts"],
+    ],
+    [
+      "template-literal handlers key",
+      "config.nitro[`handlers`] = [{ handler: health }]",
+      ["health.ts"],
+    ],
     ["parenthesised receiver", "(config.nitro).handlers = [{ handler: health }]", []],
     ["as-wrapped receiver", "(config.nitro as any).handlers = [{ handler: health }]", []],
     ["non-null receiver", "config.nitro!.handlers = [{ handler: health }]", []],

@@ -32,5 +32,5 @@ function isTraversableChild(value: unknown): boolean {
 
 function isAstNode(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
-  return typeof (value as { type?: unknown }).type === "string";
+  return "type" in value && typeof value.type === "string";
 }

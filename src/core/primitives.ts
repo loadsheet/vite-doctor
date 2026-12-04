@@ -17,6 +17,7 @@ import type {
 } from "./file-facts.js";
 import type {
   ScriptAstNode,
+  ScriptProgram,
   ScriptVisitor,
   SfcHandle,
   TemplateElementNode,
@@ -431,7 +432,7 @@ export interface SourceFileHandle {
   text: string;
   hash: string;
   isVueSfc: boolean;
-  scriptAst?: Record<string, unknown> | null;
+  scriptAst?: ScriptProgram | null;
   templateAst?: TemplateRootNode | null;
   sfc?: SfcHandle;
   project: ProjectInfo;
@@ -601,7 +602,7 @@ export interface DoctorExtension {
  * the run is given an input for it. Without an input Doctor never calls `collect`, so a run sends
  * no request it wasn't asked to send.
  */
-export interface EvidenceSource<Input = any> {
+export interface EvidenceSource<Input = unknown> {
   /**
    * Names the run input (`sources[name]`), the CLI flags (`--<name>-<option>`), the Runtime
    * Evidence entry Rules read, and the source of its evidence gaps.
@@ -711,13 +712,19 @@ export class RemovedRuntimeEvidenceActivationError extends Error {
   }
 }
 
+// A Rule Pack written in plain JavaScript can leave out `presets`, pass `null`, or omit the
+// preset the types require.
+function hasRecommendedPreset(presets: Partial<RulePack["presets"]> | null | undefined): boolean {
+  return Boolean(presets?.recommended?.length);
+}
+
 export function defineRulePack(pack: RulePack): RulePack {
   if (pack.activation && "runtimeEvidence" in pack.activation) {
     throw new RemovedRuntimeEvidenceActivationError(
       `Rule Pack "${pack.name}" uses the removed activation.runtimeEvidence hook. Use Project Inventory activation (such as packages or runtimes) or set activation: false and select a Preset explicitly. To check a running MCP server, run npx is-mcp-ok <url>.`,
     );
   }
-  if (!pack.presets?.recommended?.length) {
+  if (!hasRecommendedPreset(pack.presets)) {
     throw doctorInternalDiagnostics.DOC0015({ pack: pack.name });
   }
   for (const code of Object.keys(pack.diagnostics?.docsByCode ?? {})) {

@@ -106,6 +106,8 @@ async function collectProjectClasses(
     const { program, errors } = parseScriptSync(lang ? `${file}.${lang}` : file, source, {
       preserveParens: false,
       range: true,
+      // Scope analysis needs the TS-ESTree shape; oxc's plain-JS AST omits `decorators` on parameters.
+      astType: "ts",
     });
     if (errors.length) return;
     for (const statement of program.body) {

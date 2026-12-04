@@ -129,7 +129,7 @@ function declarativeConfigHash(root: string): string | undefined {
   // isLiteralConfig accepted only non-computed `init` properties with string keys.
   for (const prop of config.properties) {
     if (prop.type !== "Property") continue;
-    const key = propertyKey(prop.key, false)!;
+    const key = propertyKey(prop.key, false)!; // isLiteralConfig checked every key
     if (unsupportedConfigKey(key)) return;
     if (
       key === "nitro" &&
@@ -137,7 +137,7 @@ function declarativeConfigHash(root: string): string | undefined {
         prop.value.properties.some(
           (option) =>
             option.type === "Property" &&
-            UNSUPPORTED_NITRO_OPTIONS.has(propertyKey(option.key, false)!),
+            UNSUPPORTED_NITRO_OPTIONS.has(propertyKey(option.key, false)!), // checked as above
         ))
     )
       return;

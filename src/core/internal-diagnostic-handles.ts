@@ -165,3 +165,8 @@ function unknownRuleHookFix(params: UnknownRuleHook): string {
       return `${params.suggestion ? `Did you mean "${params.suggestion}"? ` : ""}Script hooks are oxc ESTree node types such as CallExpression, optionally with ":exit". Template hooks go under template and are root, element, attribute, directive, text, interpolation, or comment. Lifecycle hooks are SFC, onWorkspaceStart, onProjectStart, NuxtManifest, onProjectEnd, and onWorkspaceEnd.`;
   }
 }
+
+/** Builds the DOC0020 error a rule throws for each malformed option of `ruleId`. */
+export function invalidRuleOptions(ruleId: string) {
+  return (reason: string) => doctorInternalDiagnostics.DOC0020({ ruleId, reason });
+}

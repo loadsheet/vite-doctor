@@ -5,7 +5,7 @@ import type {
   ProjectInfo,
   SourceRange,
 } from "../../core/index.js";
-import { doctorInternalDiagnostics } from "../../core/internal-diagnostic-handles.js";
+import { invalidRuleOptions } from "../../core/internal-diagnostic-handles.js";
 import { projectWorkspacePackages } from "../../core/internal/applicability.js";
 import { camelize } from "../../core/internal/component-facts.js";
 import { isRecord } from "../../core/internal/utils.js";
@@ -250,7 +250,7 @@ export function readContractsOption(
   example: string,
 ): Record<string, ComponentContract> {
   if (options === undefined) return {};
-  const invalid = (reason: string) => doctorInternalDiagnostics.DOC0020({ ruleId, reason });
+  const invalid = invalidRuleOptions(ruleId);
   if (!isRecord(options)) throw invalid(`options must be an object such as ${example}`);
   const { contracts, ...unknown } = options;
   const extra = Object.keys(unknown);

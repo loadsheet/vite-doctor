@@ -16,15 +16,18 @@ export function applyDoctorOptions(
   if (flags.unsafeFix) options.unsafeFix = true;
   if (flags.maxWarnings !== undefined) options.maxWarnings = Number(flags.maxWarnings);
   options.framework =
+    // validateCliRunOptions rejects a framework or severity Doctor does not know.
     (stringFlag(flags.framework) as DoctorRunOptions["framework"]) ?? options.framework;
   options.rules = stringFlag(flags.rules) ?? options.rules;
   options.severity =
+    // validateCliRunOptions rejects a framework or severity Doctor does not know.
     (stringFlag(flags.severity) as DoctorRunOptions["severity"]) ?? options.severity;
   const strict = Array.isArray(flags.strict) ? flags.strict.at(-1) : flags.strict;
   options.extends =
     withStrictFlag(parseExtendsFlag(flags.extends), strict === true) ?? options.extends;
   options.since = stringFlag(flags.since) ?? options.since;
   options.baseline = stringFlag(flags.baseline) ?? options.baseline;
+  // formatFlag checks the format against the ones the command supports.
   options.format = (stringFlag(flags.format) as DoctorRunOptions["format"]) ?? options.format;
   if (flags.full) options.maxChars = Number.POSITIVE_INFINITY;
   if (flags.maxChars !== undefined) options.maxChars = Number(flags.maxChars);

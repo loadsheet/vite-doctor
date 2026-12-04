@@ -3,7 +3,8 @@ import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
 import type { RuleFileSystem, SfcBlockHashes, SfcHandle, SourceRange } from "../primitives.js";
 import { loadTypeScript, loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
-import { parseScriptResult, type ParsedScriptAst, type ScriptParseLang } from "./script.js";
+import { parseScriptResult, type ScriptParseLang } from "./script.js";
+import type { ScriptProgram } from "../syntax-types.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS, templateAstFromDescriptor } from "./template.js";
 
 // Boundary: a dynamic `import()` of a computed specifier is typed `any`; callers name the module type.
@@ -251,7 +252,7 @@ export function parseVueScripts(
   file: string,
   descriptor: unknown,
   source: string,
-): ParsedScriptAst | null {
+): ScriptProgram | null {
   return parseVueScriptsResult(file, descriptor, source).ast;
 }
 
@@ -265,13 +266,13 @@ export function parseVueScriptsResult(
   file: string,
   descriptor: unknown,
   source: string,
-): { ast: ParsedScriptAst | null; errors: string[]; incomplete: boolean } {
+): { ast: ScriptProgram | null; errors: string[]; incomplete: boolean } {
   const declared = declaredScriptBlocks(descriptor);
   const blocks = scriptBlocksOf(declared);
   const lang = vueScriptLang(blocks);
-  let program: ParsedScriptAst | null = null;
-  let moduleStatements: ParsedScriptAst["body"] | undefined;
-  let setupImports: ParsedScriptAst["body"] | undefined;
+  let program: ScriptProgram | null = null;
+  let moduleStatements: ScriptProgram["body"] | undefined;
+  let setupImports: ScriptProgram["body"] | undefined;
   const errors: string[] = [];
   let incomplete = false;
   for (const block of blocks) {

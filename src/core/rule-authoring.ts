@@ -1,13 +1,6 @@
 import { nodeOffsets } from "./internal/utils.js";
 import type { Program } from "oxc-parser";
-import {
-  type FunctionNode,
-  isFunctionNode,
-  isNode,
-  type Node,
-  parentOf,
-  type TypedOr,
-} from "./ast.js";
+import { type FunctionNode, isFunctionNode, isNode, type Node, parentOf } from "./ast.js";
 
 export { namePattern } from "./internal/name-pattern.js";
 export {
@@ -20,12 +13,6 @@ export {
   walkTemplate,
 } from "./internal/template.js";
 
-export type AnyNode = any;
-
-export function findAncestor<T extends Node | null | undefined>(
-  node: T,
-  predicate: (current: TypedOr<T, Node>) => boolean,
-): TypedOr<T, Node | null>;
 export function findAncestor(
   node: Node | null | undefined,
   predicate: (current: Node) => boolean,
@@ -38,9 +25,6 @@ export function findAncestor(
   return null;
 }
 
-export function nearestFunctionOrProgram<T extends Node | null | undefined>(
-  node: T,
-): TypedOr<T, FunctionNode | Program | null>;
 export function nearestFunctionOrProgram(
   node: Node | null | undefined,
 ): FunctionNode | Program | null {
@@ -51,16 +35,22 @@ export function nearestFunctionOrProgram(
 }
 
 /** Visits every node in `node`, through every own field rather than the parser's child keys. */
-export function walkScriptLocal<T>(node: T, visit: (node: TypedOr<T, Node>) => void): void;
-export function walkScriptLocal(node: unknown, visit: (node: Node) => void): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walkScriptLocal(child, visit);
+export function walkScriptLocal(
+  node: Node | readonly Node[] | null | undefined,
+  visit: (node: Node) => void,
+): void {
+  walkFields(node, visit);
+}
+
+function walkFields(value: unknown, visit: (node: Node) => void): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const child of value) walkFields(child, visit);
     return;
   }
-  if (isNode(node)) visit(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (key !== "__doctorParent") walkScriptLocal(value, visit);
+  if (isNode(value)) visit(value);
+  for (const [key, child] of Object.entries(value)) {
+    if (key !== "__doctorParent") walkFields(child, visit);
   }
 }
 

@@ -185,9 +185,9 @@ export function manifestSsrEvidence(
 }
 
 function shipsVue(manifest: PackageManifest | null): boolean {
-  return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some(
-    (key) => Boolean(manifest?.[key as "dependencies"]?.vue),
-  );
+  return (
+    ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const
+  ).some((key) => Boolean(manifest?.[key]?.vue));
 }
 
 const CLIENT_APP_SOURCES = "**/*.{ts,mts,js,mjs,tsx,jsx}";

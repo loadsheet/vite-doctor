@@ -181,7 +181,7 @@ function usesLayoutApi(
 }
 
 function referencesLayoutApi(
-  ast: unknown,
+  ast: Node | null | undefined,
   scope: ScopeManager,
   outer?: ReadonlyMap<string, ScopeVariable>,
   locals: string[] = [],
@@ -230,7 +230,7 @@ function referencesLayoutApi(
   }
 }
 
-function hasProperty(ast: unknown, name: string): boolean {
+function hasProperty(ast: Node | null, name: string): boolean {
   let found = false;
   walkScriptLocal(ast, (node: Node) => {
     if (node.type === "Property" && propertyName(node) === name) found = true;
@@ -251,7 +251,7 @@ function maySetRouteLayout(argument: Node | null | undefined): boolean {
 }
 
 function callsApi(
-  ast: unknown,
+  ast: Node | null | undefined,
   name: string,
   matches?: (argument: Node | undefined) => boolean,
 ): boolean {

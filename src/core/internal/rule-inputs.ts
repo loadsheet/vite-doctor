@@ -134,6 +134,7 @@ export class RuleInputs {
   glob(id: string): string[] {
     let matches = this.globs.get(id);
     if (!matches) {
+      // Boundary: glob ids are written as `cwd\0pattern\0...exclude`.
       const [cwd, pattern, ...exclude] = id.split("\0") as [string, string, ...string[]];
       try {
         matches = globSync(pattern, { cwd, exclude }).map((match) => resolve(cwd, match));
@@ -178,7 +179,7 @@ export class RuleInputFrame {
           return undefined;
         }
         for (const input of remembered.inputs) this.log.push(input);
-        return remembered.value as T;
+        return remembered.value as T; // the caller names the type it stored under this key
       },
       // A value is attributed the inputs read since this frame missed its key, which is where a
       // Rule computes what it is about to remember.

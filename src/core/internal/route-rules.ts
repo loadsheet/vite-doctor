@@ -62,9 +62,9 @@ export function pageRouteRules(project: RouteRulesProject, file: string): RouteR
     return { state: "unknown", reason: "no current Doctor manifest records the resolved pages" };
   if (manifest.routeRulePagesCurrent === false) return stalePageRules();
   const target = samePath(project.root, file);
-  const routes = manifest.pages
-    .filter((page) => page.file && page.path && samePath(project.root, page.file) === target)
-    .map((page) => page.path!);
+  const routes = manifest.pages.flatMap((page) =>
+    page.file && page.path && samePath(project.root, page.file) === target ? [page.path] : [],
+  );
   if (!routes.length) return { state: "absent" };
   const matcher = routeRulesMatcher(project);
   if (!matcher) return unknownRules();
@@ -97,12 +97,11 @@ export function handlerRouteRules(project: RouteRulesProject, file: string): Rou
     };
   if (manifest.routeRulePagesCurrent === false) return stalePageRules();
   const target = samePath(project.root, file);
-  const routes = manifest.resolvedServerHandlers
-    .filter(
-      (handler) =>
-        !handler.middleware && handler.route && samePath(project.root, handler.file) === target,
-    )
-    .map((handler) => handler.route!);
+  const routes = manifest.resolvedServerHandlers.flatMap((handler) =>
+    !handler.middleware && handler.route && samePath(project.root, handler.file) === target
+      ? [handler.route]
+      : [],
+  );
   if (!routes.length) return { state: "absent" };
   const matcher = routeRulesMatcher(project);
   if (!matcher) return unknownRules();
@@ -170,10 +169,13 @@ function match(
   path: string,
   include: (key: string) => boolean = () => true,
 ): Omit<RouteRulesForRoute, "route"> {
+  // Boundary: radix3 types route data loosely; matcherFor inserts `{ key }` for every route.
   const patterns = (matcher.matcher.matchAll(path) as Array<{ key: string }>)
     .map((entry) => entry.key)
     .filter(include);
+  // matcherFor stores rules under every key it inserts into the router.
   const mostSpecificFirst = patterns.toReversed().map((key) => matcher.rules.get(key)!);
+  // defu types its result as the merge of its arguments, which are all NitroRouteRules.
   return { patterns, rules: defu({}, ...mostSpecificFirst) as NitroRouteRules };
 }
 
@@ -259,7 +261,7 @@ function matcherFor(source: Record<string, unknown>): Matcher {
   for (const [key, value] of Object.entries(source)) {
     if (!value || typeof value !== "object") continue;
     const path = key.startsWith("/") ? key : `/${key}`;
-    rules.set(path, normalizeRouteRules(value as NitroRouteRules));
+    rules.set(path, normalizeRouteRules(value as NitroRouteRules)); // Boundary: config JSON
   }
   const router = createRouter<{ key: string }>({
     routes: Object.fromEntries([...rules.keys()].map((key) => [key, { key }])),

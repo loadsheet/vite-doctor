@@ -38,7 +38,7 @@ export const f: Plugin = { name: 'f', transform: { handler: (code: string, id: s
   `);
 });
 
-test("computed and template-literal keys name a property only as written", async () => {
+test("computed keys name a property only when they are static strings", async () => {
   expect(
     await pluginReports({
       "packages/kit/src/keys.ts": `import type { Plugin } from 'vite'
@@ -59,9 +59,10 @@ console.log(loadEnv('', ''))`,
   ).toMatchInlineSnapshot(`
     [
       "prefer-transform-filter evidence.ts:3",
+      "prefer-transform-filter evidence.ts:4",
+      "prefer-transform-filter keys.ts:6",
       "prefer-transform-filter keys.ts:7",
       "require-name keys.ts:3",
-      "require-name keys.ts:5",
       "require-name keys.ts:9",
     ]
   `);
@@ -171,6 +172,90 @@ export default { plugins: [{ transform(code: string) { return code } }, { name: 
       "prefer-transform-filter vite.config.ts:2",
       "prefer-transform-filter vite.config.ts:3",
       "require-name vite.config.ts:3",
+    ]
+  `);
+});
+
+test("a computed identifier key counts as the identifier's name, whatever binds it", async () => {
+  const plugins = `export const a: Plugin = { [name]: 'a', load() {} }
+export const b: Plugin = { name: 'b', [transform](code: string) { return code } }`;
+  expect(
+    await pluginReports({
+      "packages/kit/src/param.ts": `import type { Plugin } from 'vite'
+export function a(name: string): Plugin { return { [name]: 'a', load() {} } }
+export function b(transform: string): Plugin { return { name: 'b', [transform](code: string) { return code } } }`,
+      "packages/kit/src/let.ts": `import type { Plugin } from 'vite'
+let name = 'x'
+let transform = 'x'
+${plugins}`,
+      "packages/kit/src/import.ts": `import type { Plugin } from 'vite'
+import { name, transform } from './keys'
+${plugins}`,
+      "packages/kit/src/number.ts": `import type { Plugin } from 'vite'
+const name = 2
+const transform = 2
+${plugins}`,
+      "packages/kit/src/string.ts": `import type { Plugin } from 'vite'
+const name = 'x'
+const transform = 'x'
+${plugins}`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter import.ts:4",
+      "prefer-transform-filter let.ts:5",
+      "prefer-transform-filter number.ts:5",
+      "prefer-transform-filter param.ts:3",
+      "prefer-transform-filter string.ts:5",
+    ]
+  `);
+});
+
+test("a computed key with no static name is no proof that a plugin is nameless", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/dynamic.ts": `import type { Plugin } from 'vite'
+export const c: Plugin = { [\`na\${'me'}\`]: 'c', load() {} }`,
+    }),
+  ).toMatchInlineSnapshot(`[]`);
+});
+
+test("a wrapped literal key is a static key, so it names the plugin or leaves it nameless", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/wrapped-keys.ts": `import type { Plugin } from 'vite'
+export const a: Plugin = { [('alias')]: 1, load() {} }
+export const b: Plugin = { ['alias' as const]: 1, load() {} }
+export const c: Plugin = { [('name')]: 'c', load() {} }
+export const d: Plugin = { name: 'd', [('transform')](code: string) { return code } }`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter wrapped-keys.ts:5",
+      "require-name wrapped-keys.ts:2",
+      "require-name wrapped-keys.ts:3",
+    ]
+  `);
+});
+
+test("a template-literal or wrapped key in a Vite config destructure declares no transform hook", async () => {
+  expect(
+    await pluginReports({
+      "vite.config.ts":
+        "const { [`transform`]: fn } = tools\nconst { [(`transform`)]: gn } = tools\nconst { [('transform')]: hn } = tools\nexport default { fn, gn, hn }",
+    }),
+  ).toMatchInlineSnapshot(`[]`);
+});
+
+test("a computed identifier key in a Vite config destructure counts as the identifier's name", async () => {
+  expect(
+    await pluginReports({
+      "vite.config.ts":
+        "const transform = 'x'\nconst { [transform]: fn } = tools\nexport default { fn }",
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter vite.config.ts:2",
     ]
   `);
 });

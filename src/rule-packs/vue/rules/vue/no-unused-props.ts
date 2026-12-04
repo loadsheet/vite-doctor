@@ -69,8 +69,7 @@ function withCompleteReferences(rule: DoctorRule): DoctorRule {
 }
 
 function mergedProgram(ctx: RuleContext): Program | undefined {
-  // Boundary: the SFC handle types the script AST as a record; oxc parsed it.
-  return (ctx.file.sfc?.getScriptAst("merged") ?? undefined) as Program | undefined;
+  return ctx.file.sfc?.getScriptAst("merged") ?? undefined;
 }
 
 /** Names bound to the whole props object, or `null` when one escapes to code eslint cannot follow. */

@@ -17,7 +17,7 @@ export function nuxtAppInputSignature(
         entries.set(path, `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`);
       }
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
       if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
     }
   }

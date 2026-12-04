@@ -78,7 +78,7 @@ export function buildImportChain(
       if (entries.has(current)) {
         const chain = [current];
         for (let at = current; at !== id;) {
-          at = via.get(at)!;
+          at = via.get(at)!; // each file reached after `id` has its predecessor in `via`
           chain.push(at);
         }
         return chain;

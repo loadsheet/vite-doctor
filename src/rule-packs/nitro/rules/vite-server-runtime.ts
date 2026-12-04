@@ -11,6 +11,7 @@ import type {
 } from "oxc-parser";
 import {
   scopeProgram,
+  propertyKey,
   propertyName,
   scopeNode,
   TYPE_PARENS_CHAIN,
@@ -391,7 +392,7 @@ function checkConfigUses(state: TraceState, statement: Node | null | undefined) 
       return;
     }
     if (node.type === "MemberExpression") {
-      const key = identifierOrStringKey(node.property, node.computed);
+      const key = propertyKey(node.property, node.computed);
       if (key !== undefined && !CONFIG_RUNTIME_KEYS.has(key))
         state.modeledConfigReads.add(node.object);
     }
@@ -401,7 +402,7 @@ function checkConfigUses(state: TraceState, statement: Node | null | undefined) 
       node.id.type === "ObjectPattern" &&
       node.id.properties.every((property) => {
         if (property.type !== "Property") return false;
-        const key = identifierOrStringKey(property.key, property.computed);
+        const key = propertyKey(property.key, property.computed);
         return key !== undefined && !CONFIG_RUNTIME_KEYS.has(key);
       })
     )
@@ -535,10 +536,7 @@ function run(state: TraceState, body: FunctionBody | Expression): HandlerPath | 
 }
 
 function isMember(node: Node | null | undefined, name: string): node is MemberExpression {
-  return (
-    node?.type === "MemberExpression" &&
-    identifierOrStringKey(node.property, node.computed) === name
-  );
+  return node?.type === "MemberExpression" && propertyKey(node.property, node.computed) === name;
 }
 
 function callReceiver(node: Node): Expression | undefined {
@@ -550,12 +548,6 @@ function callReceiver(node: Node): Expression | undefined {
         : undefined;
   const unwrapped = unwrapExpression(callee, CALLEE_WRAPPERS);
   return unwrapped?.type === "MemberExpression" ? unwrapped.object : undefined;
-}
-
-// Unlike core `propertyKey`, a computed template literal (`` [`nitro`] ``) is no static key here.
-function identifierOrStringKey(node: Node, computed: boolean): string | undefined {
-  if (!computed && node.type === "Identifier") return node.name;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
 }
 
 function esmExportTarget(target: unknown): string | null | undefined {

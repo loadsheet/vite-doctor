@@ -48,10 +48,9 @@ function scanFingerprint(entries: Import[]) {
 
 function runtimeFingerprint(map: Map<string, Import>) {
   return fingerprint(
-    [...map.keys()].sort().map((key) => {
-      const { name, from } = map.get(key)!;
-      return [key, name, from];
-    }),
+    [...map]
+      .sort(([left], [right]) => (left < right ? -1 : 1))
+      .map(([key, { name, from }]) => [key, name, from]),
   );
 }
 
