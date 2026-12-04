@@ -1,3 +1,10 @@
+import type {
+  Declaration,
+  ExportSpecifier,
+  ImportDeclarationSpecifier,
+  ObjectExpression,
+  Program,
+} from "oxc-parser";
 import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import type {
   AutoImportEntry,
@@ -24,7 +31,7 @@ import {
 } from "../../../../core/internal/template.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
-  FUNCTION_TYPES,
+  type TopLevelBinding,
   buildCacheSource,
   declaredNames,
   exportedConfigObject,
@@ -34,8 +41,9 @@ import {
   topLevelBindings,
   unwrap,
 } from "./nuxt-config-ast.js";
-import { NUXT_APP_DIRS, createRule, toPosixPath, walkScriptLocal, type AnyNode } from "./shared.js";
-import { staticString } from "../../../../core/ast.js";
+import { NUXT_APP_DIRS, createRule, toPosixPath, walkScriptLocal } from "./shared.js";
+import { moduleExportName } from "./composable-analysis/syntax.js";
+import { isFunctionNode, isNodeOf, staticString, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-unhashed-build-cache-input";
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -64,6 +72,8 @@ const RELATED_LIMIT = 10;
 const FOLLOW_LIMIT = 2000;
 const ALL_EXPORTS = "*";
 
+type Bindings = ReadonlyMap<string, TopLevelBinding>;
+
 interface Layer {
   root: string;
   /** Unset when Doctor cannot tell which directory Nuxt hashes for the layer. */
@@ -87,12 +97,14 @@ interface Group {
   path: string;
   directory: boolean;
   layer: Layer;
+  /** The layer's srcDir, which the cache key covers. */
+  srcDir: string;
   shared: boolean;
   sites: Site[];
 }
 
 interface ImportUse {
-  node: AnyNode;
+  node: Node;
   specifier: string;
   /** Imported binding names, or null for a side-effect import. */
   names: Set<string> | null;
@@ -100,7 +112,8 @@ interface ImportUse {
 
 interface ParsedFile {
   text: string;
-  program: AnyNode;
+  /** Null for an SFC without a script. */
+  program: Program | null;
   script?: { text: string; dialect: "ts" | "tsx" | "jsx" };
   template?: TemplateRootNode | null;
 }
@@ -152,10 +165,11 @@ async function reportUnhashedInputs(ctx: RuleContext, project: ProjectInfo, nuxt
     const sites = group.sites.toSorted(
       (a, b) => a.file.localeCompare(b.file) || (a.range?.start ?? 0) - (b.range?.start ?? 0),
     );
-    const [first, ...rest] = sites;
+    const first = sites.at(0);
     if (!first) continue;
+    const rest = sites.slice(1);
     const label = displayPath(appRoot, group.path, group.directory);
-    const srcLabel = displayPath(appRoot, group.layer.srcDir!, true);
+    const srcLabel = displayPath(appRoot, group.srcDir, true);
     const files = new Set(sites.map((site) => site.file)).size;
     const version = nuxtVersion ? `Nuxt ${nuxtVersion}` : "This Nuxt version";
     const coverage = group.shared
@@ -232,8 +246,7 @@ class InputAnalysis {
       this.add({ file: target, target, how: "plugin", name: target });
       this.enqueue(target);
     }
-    while (this.queue.length) {
-      const file = this.queue.shift()!;
+    for (let file = this.queue.shift(); file !== undefined; file = this.queue.shift()) {
       const parsed = await this.parse(file);
       if (!parsed) continue;
       await this.addImports(file, parsed);
@@ -311,22 +324,16 @@ class InputAnalysis {
   }
 
   private addAutoImports(file: string, parsed: ParsedFile, autoImports: Map<string, string>) {
-    const names = [...autoImports.keys()].filter((name) => parsed.text.includes(name));
-    if (!names.length || !parsed.script) return;
+    const wanted = new Map([...autoImports].filter(([name]) => parsed.text.includes(name)));
+    if (!wanted.size || !parsed.script) return;
     const scope = analyzeScript(parsed.script.text, parsed.script.dialect);
     // Without scope analysis a local binding could shadow the name, so stay silent.
     if (!scope) return;
-    const wanted = new Set(names);
     for (const reference of scope.scopeManager.globalScope?.through ?? []) {
       const name = reference.identifier.name;
-      if (!wanted.has(name) || !reference.isValueReference) continue;
-      this.addAutoImport(
-        file,
-        parsed.text,
-        name,
-        autoImports.get(name)!,
-        reference.identifier.range,
-      );
+      const target = wanted.get(name);
+      if (target === undefined || !reference.isValueReference) continue;
+      this.addAutoImport(file, parsed.text, name, target, reference.identifier.range);
     }
     if (!parsed.template) return;
     const declared = new Set(
@@ -335,7 +342,7 @@ class InputAnalysis {
       ),
     );
     const aliases = templateAliases(parsed.template);
-    walkTemplate(parsed.template, (node: any) => {
+    walkTemplate(parsed.template, (node) => {
       const expression =
         node.type === TemplateNodeType.INTERPOLATION
           ? node.content
@@ -346,16 +353,14 @@ class InputAnalysis {
       if (!root) return;
       const locals = new Set<string>();
       walkScriptLocal(root, (child) => {
-        if (FUNCTION_TYPES.has(child.type))
-          for (const name of declaredNames(child)) locals.add(name);
+        if (isFunctionNode(child)) for (const name of declaredNames(child)) locals.add(name);
       });
       walkScriptLocal(root, (child) => {
-        if (child.type !== "Identifier" || !wanted.has(child.name) || isNonReference(child)) return;
+        if (child.type !== "Identifier" || isNonReference(child)) return;
+        const target = wanted.get(child.name);
+        if (target === undefined) return;
         if (declared.has(child.name) || aliases.has(child.name) || locals.has(child.name)) return;
-        this.addAutoImport(file, parsed.text, child.name, autoImports.get(child.name)!, [
-          child.start,
-          child.end,
-        ]);
+        this.addAutoImport(file, parsed.text, child.name, target, [child.start, child.end]);
       });
     });
   }
@@ -365,12 +370,12 @@ class InputAnalysis {
     text: string,
     name: string,
     target: string,
-    [start, end]: readonly [number, number] | number[],
+    [start, end]: readonly [number, number],
   ) {
     this.enqueue(target);
     this.add({
       file,
-      range: this.ctx.helpers.rangeFromOffsets(file, text, start!, end),
+      range: this.ctx.helpers.rangeFromOffsets(file, text, start, end),
       target,
       how: "auto-import",
       name,
@@ -381,15 +386,16 @@ class InputAnalysis {
   private autoImports(): Map<string, string> {
     const byName = new Map<string, AutoImportEntry[]>();
     for (const entry of this.nuxt.autoImportEntries ?? []) {
-      if (entry.type || (entry as { disabled?: boolean }).disabled) continue;
+      if (entry.type || ("disabled" in entry && entry.disabled)) continue;
       const name = entry.as ?? entry.name;
       byName.set(name, [...(byName.get(name) ?? []), entry]);
     }
     const found = new Map<string, string>();
     for (const [name, entries] of byName) {
       // Unimport selects the last highest-priority value; types occupy a separate space.
-      const priority = Math.max(...entries.map((entry) => entry.priority ?? 1));
-      const selected = entries.findLast((entry) => (entry.priority ?? 1) === priority)!;
+      const selected = entries.reduce((best, entry) =>
+        (entry.priority ?? 1) >= (best.priority ?? 1) ? entry : best,
+      );
       const target = this.autoImportTarget(selected.from);
       if (target) found.set(name, target);
     }
@@ -411,7 +417,8 @@ class InputAnalysis {
   classify(file: string): Omit<Group, "sites"> | null {
     if (file.includes("/node_modules/")) return null;
     const layer = this.owningLayer(file);
-    if (!layer?.srcDir) return null;
+    const srcDir = layer?.srcDir;
+    if (!layer || !srcDir) return null;
     if (this.layers.some((other) => other.srcDir && isInside(file, other.srcDir))) return null;
     if (isInside(file, layer.serverDir) || isInside(file, layer.publicDir)) return null;
     const path = relative(layer.root, file);
@@ -419,13 +426,13 @@ class InputAnalysis {
     if (HASHED_ROOT_FILES.has(path) || path.startsWith("nuxt.config.")) return null;
     if (isInside(file, layer.sharedDir)) {
       return this.sharedUnhashed
-        ? { path: layer.sharedDir, directory: true, layer, shared: true }
+        ? { path: layer.sharedDir, directory: true, layer, srcDir, shared: true }
         : null;
     }
     const [top, ...rest] = path.split("/");
     return rest.length
-      ? { path: join(layer.root, top!), directory: true, layer, shared: false }
-      : { path: file, directory: false, layer, shared: false };
+      ? { path: join(layer.root, top), directory: true, layer, srcDir, shared: false }
+      : { path: file, directory: false, layer, srcDir, shared: false };
   }
 
   private owningLayer(file: string): Layer | undefined {
@@ -435,7 +442,7 @@ class InputAnalysis {
   }
 
   private resolveSpecifier(specifier: string, importer: string): string | undefined {
-    const bare = specifier.split("?")[0]!;
+    const bare = specifier.split("?")[0];
     if (bare.startsWith("./") || bare.startsWith("../"))
       return this.resolveFile(resolve(dirname(importer), bare));
     const layer = this.owningLayer(importer);
@@ -444,13 +451,13 @@ class InputAnalysis {
       .filter((key) => bare === key || bare.startsWith(`${key}/`))
       .sort((a, b) => b.length - a.length)[0];
     if (!alias) return;
-    const base = aliases[alias]!;
+    const base = aliases[alias];
     if (!isAbsolute(base)) return;
     return this.resolveFile(resolve(base, bare.slice(alias.length + 1)));
   }
 
   private aliasesFor(layer: Layer | undefined): Record<string, string> {
-    const root = this.layers[0]!;
+    const root = this.layers[0];
     const aliases: Record<string, string> = {
       "~~": this.appRoot,
       "@@": this.appRoot,
@@ -525,8 +532,7 @@ class InputAnalysis {
     return parsed;
   }
 
-  private range(file: string, text: string, node: AnyNode): SourceRange | undefined {
-    if (typeof node?.start !== "number") return undefined;
+  private range(file: string, text: string, node: Node): SourceRange {
     return this.ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
   }
 }
@@ -536,11 +542,10 @@ async function parseFile(ctx: RuleContext, file: string): Promise<ParsedFile | n
   if (text === undefined) return null;
   if (file.endsWith(".vue")) {
     const sfc = await parseSfcFile(file, text);
-    const program = parseVueScripts(file, sfc.descriptor, text);
     const script = createVueScriptForParsing(sfc.descriptor, text);
     return {
       text,
-      program: program ?? { type: "Program", body: [] },
+      program: parseVueScripts(file, sfc.descriptor, text),
       script: {
         text: script.text,
         dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
@@ -550,14 +555,22 @@ async function parseFile(ctx: RuleContext, file: string): Promise<ParsedFile | n
   }
   if (!SCRIPT_FILE.test(file)) return null;
   const program = parseScript(file, text);
-  if (!program) return null;
+  if (!isNodeOf(program, "Program")) return null;
   return { text, program, script: { text, dialect: scopeDialect(file) } };
 }
 
-function importUses(program: AnyNode): ImportUse[] {
+function importUses(program: Program | null): ImportUse[] {
   const uses: ImportUse[] = [];
   walkScriptLocal(program, (node) => {
-    const source = node.type === "ExportNamedDeclaration" && !node.source ? null : node.source;
+    if (
+      node.type !== "ImportExpression" &&
+      node.type !== "ExportAllDeclaration" &&
+      node.type !== "ImportDeclaration" &&
+      node.type !== "ExportNamedDeclaration"
+    )
+      return;
+    const source = node.source;
+    if (!source) return;
     const specifier = staticString(source);
     if (!specifier) return;
     if (node.type === "ImportExpression") {
@@ -569,20 +582,20 @@ function importUses(program: AnyNode): ImportUse[] {
         uses.push({ node: source, specifier, names: new Set([ALL_EXPORTS]) });
       return;
     }
-    if (node.type !== "ImportDeclaration" && node.type !== "ExportNamedDeclaration") return;
-    if ((node.importKind ?? node.exportKind) === "type") return;
-    const specifiers: AnyNode[] = node.specifiers ?? [];
+    if ((node.type === "ImportDeclaration" ? node.importKind : node.exportKind) === "type") return;
+    const specifiers: Array<ImportDeclarationSpecifier | ExportSpecifier> = node.specifiers;
     if (!specifiers.length) {
       uses.push({ node: source, specifier, names: null });
       return;
     }
     const names = new Set<string>();
     for (const item of specifiers) {
-      if ((item.importKind ?? item.exportKind) === "type") continue;
       if (item.type === "ImportDefaultSpecifier") names.add("default");
       else if (item.type === "ImportNamespaceSpecifier") names.add(ALL_EXPORTS);
       else {
-        const name = moduleName(item.type === "ImportSpecifier" ? item.imported : item.local);
+        if ((item.type === "ImportSpecifier" ? item.importKind : item.exportKind) === "type")
+          continue;
+        const name = moduleExportName(item.type === "ImportSpecifier" ? item.imported : item.local);
         if (name) names.add(name);
       }
     }
@@ -600,25 +613,29 @@ interface ModuleExports {
 const TYPE_DECLARATIONS = new Set(["TSTypeAliasDeclaration", "TSInterfaceDeclaration"]);
 
 async function moduleExports(
-  program: AnyNode,
+  program: Program | null,
   resolveExports: (specifier: string) => Promise<ModuleExports | null>,
 ): Promise<ModuleExports> {
+  const body = program?.body ?? [];
   const types = new Set<string>();
-  for (const statement of program.body ?? []) {
+  for (const statement of body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-    if (declaration && isTypeDeclaration(declaration) && declaration.id?.name)
-      types.add(declaration.id.name);
+    const name = declaration && isTypeDeclaration(declaration) && declarationName(declaration);
+    if (name) types.add(name);
     if (statement.type === "ImportDeclaration") {
-      for (const item of statement.specifiers ?? []) {
-        if ((statement.importKind === "type" || item.importKind === "type") && item.local?.name)
+      for (const item of statement.specifiers) {
+        if (
+          statement.importKind === "type" ||
+          (item.type === "ImportSpecifier" && item.importKind === "type")
+        )
           types.add(item.local.name);
       }
     }
   }
   const values = new Set<string>();
   let opaque = false;
-  for (const statement of program.body ?? []) {
+  for (const statement of body) {
     if (statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrap(statement.declaration);
       if (declaration?.type === "TSInterfaceDeclaration") continue;
@@ -630,7 +647,7 @@ async function moduleExports(
       if (statement.exportKind === "type") continue;
       const source = await resolveExports(statement.source.value);
       if (!source || source.opaque) opaque = true;
-      const namespace = moduleName(statement.exported);
+      const namespace = statement.exported && moduleExportName(statement.exported);
       if (namespace && source?.values.size) values.add(namespace);
       if (!namespace)
         for (const name of source?.values ?? []) {
@@ -643,15 +660,15 @@ async function moduleExports(
           for (const name of declaredValueNames(declaration)) values.add(name);
         continue;
       }
-      for (const item of statement.specifiers ?? []) {
+      for (const item of statement.specifiers) {
         if (item.exportKind === "type") continue;
-        if (!statement.source && types.has(moduleName(item.local)!)) continue;
-        const name = moduleName(item.exported);
+        if (!statement.source && types.has(moduleExportName(item.local))) continue;
+        const name = moduleExportName(item.exported);
         if (!name) continue;
         if (statement.source) {
           const source = await resolveExports(statement.source.value);
           if (!source || source.opaque) opaque = true;
-          if (!source?.values.has(moduleName(item.local)!)) continue;
+          if (!source?.values.has(moduleExportName(item.local))) continue;
         }
         values.add(name);
       }
@@ -660,16 +677,23 @@ async function moduleExports(
   return { values, opaque };
 }
 
-function isTypeDeclaration(node: AnyNode): boolean {
-  return TYPE_DECLARATIONS.has(node.type) || node.declare === true;
+function isTypeDeclaration(node: Node): boolean {
+  return TYPE_DECLARATIONS.has(node.type) || ("declare" in node && node.declare === true);
 }
 
-function declaredValueNames(declaration: AnyNode): string[] {
+/** The name a declaration's `id` binds; a destructured or string-named `id` has none. */
+function declarationName(node: Node): string | undefined {
+  const id = "id" in node ? node.id : undefined;
+  return id?.type === "Identifier" ? id.name : undefined;
+}
+
+function declaredValueNames(declaration: Declaration): string[] {
   if (declaration.type !== "VariableDeclaration") {
-    return declaration.id?.name ? [declaration.id.name] : [];
+    const name = declarationName(declaration);
+    return name ? [name] : [];
   }
   const names: string[] = [];
-  for (const declarator of declaration.declarations ?? []) {
+  for (const declarator of declaration.declarations) {
     walkScriptLocal(declarator.id, (node) => {
       if (node.type === "Identifier" && !isNonReference(node)) names.push(node.name);
     });
@@ -680,7 +704,7 @@ function declaredValueNames(declaration: AnyNode): string[] {
 /** Names bound by v-for and v-slot, which can shadow an auto-import inside their element. */
 function templateAliases(template: TemplateRootNode): Set<string> {
   const names = new Set<string>();
-  walkTemplate(template, (node: any) => {
+  walkTemplate(template, (node) => {
     if (node.type !== TemplateNodeType.DIRECTIVE) return;
     const sources =
       node.name === "for"
@@ -689,7 +713,7 @@ function templateAliases(template: TemplateRootNode): Set<string> {
           ? [node.exp]
           : [];
     for (const source of sources) {
-      for (const match of String(source?.content ?? "").matchAll(/[A-Za-z_$][\w$]*/g))
+      for (const match of (source?.content ?? "").matchAll(/[A-Za-z_$][\w$]*/g))
         names.add(match[0]);
     }
   });
@@ -702,7 +726,7 @@ function readConfig(ctx: RuleContext, root: string) {
     const text = ctx.fs.readText(file);
     if (text === undefined) continue;
     const program = parseScript(file, text);
-    if (!program) return null;
+    if (!isNodeOf(program, "Program")) return null;
     const bindings = topLevelBindings(program);
     return { object: exportedConfigObject(program, bindings), bindings };
   }
@@ -781,9 +805,9 @@ function localLayers(
 
 /** A string option's value, undefined when unset, or null when Doctor cannot read it. */
 function literalOption(
-  object: AnyNode,
+  object: ObjectExpression,
   name: string,
-  bindings: Map<string, AnyNode>,
+  bindings: Bindings,
 ): string | null | undefined {
   const value = propertyValue(object, name);
   if (!value) return undefined;
@@ -794,8 +818,8 @@ function literalOption(
 }
 
 function extendedLayerRoots(
-  options: AnyNode,
-  bindings: Map<string, AnyNode>,
+  options: ObjectExpression,
+  bindings: Bindings,
   appRoot: string,
 ): string[] | null {
   const value = unwrap(propertyValue(options, "extends"));
@@ -804,7 +828,7 @@ function extendedLayerRoots(
   const roots: string[] = [];
   for (const entry of entries) {
     const item = unwrap(entry);
-    const source = item?.type === "ArrayExpression" ? unwrap(item.elements?.[0]) : item;
+    const source = item?.type === "ArrayExpression" ? unwrap(item.elements.at(0)) : item;
     if (source?.type !== "Literal" || typeof source.value !== "string") return null;
     if (source.value.startsWith(".")) roots.push(absolute(appRoot, source.value));
     else if (!/^[\w@]/.test(source.value)) return null;
@@ -833,19 +857,11 @@ function primaryLayerRoot(nuxt: NuxtProjectInfo): string | undefined {
 function isAppPath(path: string): boolean {
   const [top, ...rest] = path.split("/");
   if (rest.length) {
-    if (!NUXT_APP_DIRS.has(top!)) return false;
-    if (["plugins", "composables", "utils", "middleware"].includes(top!)) return rest.length === 1;
+    if (!NUXT_APP_DIRS.has(top)) return false;
+    if (["plugins", "composables", "utils", "middleware"].includes(top)) return rest.length === 1;
     return path.endsWith(".vue");
   }
   return /^(?:app|error)\.vue$|^app\.config\.[cm]?[jt]s$/.test(path);
-}
-
-function moduleName(node: AnyNode): string | undefined {
-  return node?.type === "Identifier"
-    ? node.name
-    : typeof node?.value === "string"
-      ? node.value
-      : undefined;
 }
 
 function confidenceFor(group: Group, sites: Site[]): Confidence {
