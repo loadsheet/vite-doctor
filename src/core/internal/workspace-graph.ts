@@ -6,6 +6,7 @@ import type {
   ImportCycle,
   ImportGraph,
   RuleFileSystem,
+  ScriptProgram,
   WorkspaceGraph,
 } from "../primitives.js";
 import type { ScanSession } from "./scan-session.js";
@@ -541,7 +542,7 @@ const BRANCH_NODE_TYPES = new Set([
   "SwitchCase",
 ]);
 
-function cyclomaticComplexity(ast: Record<string, unknown> | null | undefined): number {
+function cyclomaticComplexity(ast: ScriptProgram | null | undefined): number {
   let cyclomatic = 1;
   if (ast)
     walkAstFacts(ast, (node) => {

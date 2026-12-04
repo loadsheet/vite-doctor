@@ -20,7 +20,7 @@ function createFile(): SourceFileHandle {
     text: "",
     hash: "fixture",
     isVueSfc: true,
-    scriptAst: { type: "Program", body: [] },
+    scriptAst: parseScript("app.ts", ""),
     templateAst: {
       type: 0,
       source: "",

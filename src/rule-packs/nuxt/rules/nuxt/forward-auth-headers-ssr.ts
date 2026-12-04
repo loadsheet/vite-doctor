@@ -119,7 +119,7 @@ interface NameReference {
   identifier: IdentifierNode;
   call: CallNode;
 }
-const localReferences = new WeakMap<object, Map<string, NameReference[]>>();
+const localReferences = new WeakMap<Node, Map<string, NameReference[]>>();
 
 // Only requests with evidence of running during SSR miss the browser's cookies.
 function runsDuringSsr(ctx: RuleContext, node: Node, seen: Set<Node>): boolean {
@@ -257,7 +257,8 @@ function functionName(fn: FunctionNode): string | undefined {
 
 // Calls by name, plus names passed as callbacks that run during SSR.
 function references(ctx: RuleContext): Map<string, NameReference[]> {
-  const program = ctx.file.scriptAst ?? {};
+  const program = ctx.file.scriptAst;
+  if (!program) return new Map();
   let collected = localReferences.get(program);
   if (collected) return collected;
   const found = new Map<string, NameReference[]>();

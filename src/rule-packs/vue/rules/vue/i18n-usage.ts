@@ -21,7 +21,8 @@ import {
   analyzeScriptProgram,
   type ScopeVariable,
 } from "../../../../core/internal/script-scope.js";
-import { parseScriptResult, type ParsedScriptAst } from "../../../../core/internal/script.js";
+import { parseScriptResult } from "../../../../core/internal/script.js";
+import type { ScriptProgram } from "../../../../core/syntax-types.js";
 import { parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import {
   SFC_TEMPLATE_PARSE_OPTIONS,
@@ -415,7 +416,7 @@ function calleeKind(input: Node, scope: FileScope): KeyFunction | null {
   return object.type === "Identifier" && scope.i18nObjects.has(object.name) ? kind : null;
 }
 
-function collectScope(ast: ParsedScriptAst): FileScope {
+function collectScope(ast: ScriptProgram): FileScope {
   const scope = emptyScope();
   const manager = analyzeScriptProgram(ast, "module");
   const translators = new Map<ScopeVariable, KeyFunction>();

@@ -14,7 +14,8 @@ import type {
   TemplateRootNode,
 } from "../primitives.js";
 import { parseSfcFile, parseVueScriptsResult } from "./sfc.js";
-import { parseScriptResult, type ParsedScriptAst } from "./script.js";
+import { parseScriptResult } from "./script.js";
+import type { ScriptProgram } from "../syntax-types.js";
 import type { ScanFileEntry } from "./source-inventory.js";
 import { markSession, type ScanSession } from "./scan-session.js";
 import { pushDiagnostic } from "./diagnostics.js";
@@ -31,7 +32,7 @@ import { owningWorkspacePackage } from "./workspace-packages.js";
 
 interface ParsedSource {
   sfc: SourceFileHandle["sfc"];
-  scriptAst: ParsedScriptAst | null;
+  scriptAst: ScriptProgram | null;
   templateAst: TemplateRootNode | null;
   shape: number;
   gaps: EvidenceGap[];

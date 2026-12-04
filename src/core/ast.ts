@@ -1,5 +1,5 @@
 // Typed oxc AST helpers. New AST code imports node types and helpers from here instead of
-// writing a local copy over `AnyNode`.
+// writing a local copy.
 import type { CallExpression, Expression, NewExpression, Node, Program } from "oxc-parser";
 import type { ExportDefaultDeclarationKind, ModuleExportName } from "oxc-parser";
 import { getNodeVisitorKeys } from "./internal/visitor-keys.js";
@@ -38,13 +38,6 @@ export function isNodeOf<T extends NodeType>(value: unknown, type: T): value is 
 const PARENT = "__doctorParent";
 type Linked = { readonly [PARENT]?: Node };
 
-/**
- * A typed argument gets `Node | undefined`. An untyped (`any`) argument gets `any` back, so code
- * that still uses `AnyNode` keeps compiling until its directory is typed.
- */
-type ParentOf<T> = T extends Node ? Node | undefined : T extends null | undefined ? undefined : T;
-
-export function parentOf<T extends Node | null | undefined>(node: T): ParentOf<T>;
 export function parentOf(node: Node | null | undefined): Node | undefined {
   // Boundary: the parent link is not part of the oxc node types.
   return node ? (node as Node & Linked)[PARENT] : undefined;
@@ -317,12 +310,6 @@ export function hasNode(root: Node, predicate: (node: Node) => boolean): boolean
   });
   return found;
 }
-
-/**
- * `R` for a typed argument `T`. An untyped (`AnyNode`) argument keeps `any`, so code that still
- * uses `AnyNode` keeps compiling until its directory is typed.
- */
-export type TypedOr<T, R> = 0 extends 1 & T ? T : R;
 
 /** The name an import or export specifier spells, for `"a"` as well as `a`. */
 export function moduleExportName(name: ModuleExportName): string {

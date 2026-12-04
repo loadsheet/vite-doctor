@@ -39,7 +39,7 @@ export function pluginProperty(object: NodeOf<"ObjectExpression">, name: string)
 export function objectHolding<T extends Node>(fn: T): T | NodeOf<"ObjectExpression"> {
   let holder: T | NodeOf<"ObjectExpression"> = fn;
   for (;;) {
-    const property = parentOf<Node>(holder);
+    const property = parentOf(holder);
     if (property?.type !== "Property" || property.value !== holder) return holder;
     const object: Node | undefined = parentOf(property);
     if (object?.type !== "ObjectExpression") return holder;
