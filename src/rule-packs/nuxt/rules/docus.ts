@@ -8,8 +8,7 @@ import {
   normalizeRoute,
   otherRouteOwners,
 } from "./docus-links.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
 
 const ALLOWED_DOCUS_APP_CONFIG_KEYS = new Set([
   "docus",
@@ -119,7 +118,7 @@ const noUnknownAppConfigKey = createRule({
     if (ctx.file.relativePath !== "app/app.config.ts" && ctx.file.relativePath !== "app.config.ts")
       return;
     return {
-      Property(node: AnyNode) {
+      Property(node) {
         if (node.computed) return;
         if (!isTopLevelDefineAppConfigProperty(node)) return;
         const key = staticPropertyKey(node);
@@ -172,20 +171,20 @@ function isTrivialAppVue(text: string): boolean {
   return /^<(NuxtPage|NuxtLayout)(?:\s[^>]*)?\s*\/?>$/.test(normalizedTemplate);
 }
 
-function isTopLevelDefineAppConfigProperty(node: AnyNode): boolean {
+function isTopLevelDefineAppConfigProperty(node: Node): boolean {
   const parent = parentOf(node);
   const grandparent = parentOf(parent);
   return (
     parent?.type === "ObjectExpression" &&
     grandparent?.type === "CallExpression" &&
-    grandparent.arguments?.[0] === parent &&
-    grandparent.callee?.type === "Identifier" &&
+    grandparent.arguments.at(0) === parent &&
+    grandparent.callee.type === "Identifier" &&
     grandparent.callee.name === "defineAppConfig"
   );
 }
 
-function staticPropertyKey(node: AnyNode): string | null {
-  if (node.key?.type === "Identifier") return node.key.name;
-  if (typeof node.key?.value === "string") return node.key.value;
+function staticPropertyKey(node: NodeOf<"Property">): string | null {
+  if (node.key.type === "Identifier") return node.key.name;
+  if (node.key.type === "Literal" && typeof node.key.value === "string") return node.key.value;
   return null;
 }

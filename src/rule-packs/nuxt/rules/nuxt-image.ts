@@ -119,7 +119,7 @@ export const requireImageAlt = createRule({
     return {
       template: {
         element(node, parent) {
-          const hiddenByParent = parent?.type === TemplateNodeType.ELEMENT && hidden.has(parent);
+          const hiddenByParent = parent.type === TemplateNodeType.ELEMENT && hidden.has(parent);
           const ariaHidden = reliableLiteral(node, "aria-hidden") === "true";
           if (
             keepsRenderedAncestry(node) &&

@@ -2,6 +2,7 @@ import { dirname, join, resolve } from "pathe";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type {
   RuleContext,
+  TemplateDirectiveNode,
   TemplateElementNode,
   TemplateParentNode,
   TemplateRootNode,
@@ -21,7 +22,14 @@ import {
   propertyValue,
   unwrap,
 } from "./nuxt/nuxt-config-ast.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
+import {
+  isFunctionNode,
+  literalValueOf,
+  propertyName,
+  scopeNode,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const MAX_DEPTH = 6;
 const CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `nuxt.config.${ext}`);
@@ -41,19 +49,25 @@ export function isUnoptimizedRemoteImage(ctx: RuleContext, element: TemplateElem
   if (provider !== "ipx" && provider !== "ipxStatic") return false;
 
   const staticSrc = ctx.helpers.getStaticVueAttributeValue(element, "src");
-  const bound = (element.props as AnyNode[]).filter(
-    (prop) => prop.name === "bind" && prop.arg?.isStatic && prop.arg.content === "src",
+  const bound = element.props.filter(
+    (prop): prop is TemplateDirectiveNode =>
+      prop.type === TemplateNodeType.DIRECTIVE &&
+      prop.name === "bind" &&
+      prop.arg?.isStatic === true &&
+      prop.arg.content === "src",
   );
   if (bound.length > 1 || (bound.length && staticSrc !== null)) return false;
+  // The Rule API leaves the descriptor `unknown`; for a Vue SFC it is the parsed SFCDescriptor.
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
   const scope = staticSrc === null && !descriptor?.script ? fileScriptScope(ctx) : null;
   const inTemplateScope = hasTemplateLocalScope(ctx.file.templateAst, element);
+  const boundSrc = bound.at(0)?.exp;
   const hosts =
     staticSrc !== null
       ? hostOf(staticSrc)
       : hostsOf(
           ctx,
-          bound[0]?.exp && ctx.helpers.parseTemplateExpression(bound[0].exp),
+          boundSrc && ctx.helpers.parseTemplateExpression(boundSrc),
           scope,
           true,
           inTemplateScope,
@@ -63,9 +77,12 @@ export function isUnoptimizedRemoteImage(ctx: RuleContext, element: TemplateElem
 }
 
 function hasDynamicBinding(element: TemplateElementNode, name: string) {
-  return (element.props as AnyNode[]).some(
+  return element.props.some(
     (prop) =>
-      prop.name === "bind" && (!prop.arg?.isStatic || (prop.arg.content === name && !prop.exp)),
+      prop.name === "bind" &&
+      (prop.type === TemplateNodeType.ATTRIBUTE ||
+        !prop.arg?.isStatic ||
+        (prop.arg.content === name && !prop.exp)),
   );
 }
 
@@ -108,7 +125,7 @@ function hostOf(value: unknown): string[] | undefined {
 
 function hostsOf(
   ctx: RuleContext,
-  expression: AnyNode,
+  expression: Node | null | undefined,
   scope: ScriptScope | null,
   template: boolean,
   inTemplateScope: boolean,
@@ -116,13 +133,13 @@ function hostsOf(
 ): string[] | undefined {
   const node = unwrap(expression);
   if (!node || depth > MAX_DEPTH) return;
-  const follow = (child: AnyNode) =>
+  const follow = (child: Node | null) =>
     hostsOf(ctx, child, scope, template, inTemplateScope, depth + 1);
   switch (node.type) {
     case "Literal":
       return hostOf(node.value);
     case "TemplateLiteral": {
-      const head = node.quasis[0]?.value.cooked;
+      const head = node.quasis.at(0)?.value.cooked;
       if (node.expressions.length && !/^(?:https?:)?\/\/[^/?#]+[/?#]/i.test(head ?? "")) return;
       return hostOf(head);
     }
@@ -149,23 +166,21 @@ function hostsOf(
       const found = variable
         ? { scope, fn: immutableBinding(variable) }
         : autoImportedFunction(ctx, node.callee.name);
-      const fn = found?.fn;
-      if (!fn || !found || fn.async || fn.generator) return;
-      if (
-        !["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(fn.type)
-      )
-        return;
+      if (!found) return;
+      const { fn } = found;
+      if (!isFunctionNode(fn) || fn.async || fn.generator) return;
       const body = fn.body;
+      const last = body?.type === "BlockStatement" ? body.body.at(-1) : undefined;
       const value =
-        body.type === "BlockStatement"
-          ? body.body.at(-1)?.type === "ReturnStatement" &&
+        body?.type === "BlockStatement"
+          ? last?.type === "ReturnStatement" &&
             body.body
               .slice(0, -1)
               .every(
-                (statement: AnyNode) =>
+                (statement) =>
                   statement.type === "VariableDeclaration" && statement.kind === "const",
               )
-            ? body.body.at(-1).argument
+            ? last.argument
             : undefined
           : body;
       return hostsOf(ctx, value, found.scope, false, false, depth + 1);
@@ -177,19 +192,19 @@ function moduleBinding(scope: ScriptScope, name: string) {
   return scope.scopeManager.scopes.find((item) => item.type === "module")?.set.get(name);
 }
 
-function variableOf(scope: ScriptScope, node: AnyNode, template: boolean) {
+function variableOf(scope: ScriptScope, node: NodeOf<"Identifier">, template: boolean) {
   return template
     ? moduleBinding(scope, node.name)
     : (scope.references.get(node)?.resolved ?? undefined);
 }
 
-function immutableBinding(variable: ScopeVariable | undefined): AnyNode {
+function immutableBinding(variable: ScopeVariable | undefined): Node | undefined {
   if (variable?.defs.length !== 1 || variable.references.some((ref) => ref.isWrite() && !ref.init))
     return;
-  const def = variable.defs[0]!;
-  if (def.type === "FunctionName") return def.node;
+  const def = variable.defs[0];
+  if (def.type === "FunctionName") return scopeNode(def.node);
   if (def.type === "Variable" && def.parent.kind === "const" && def.node.id.type === "Identifier")
-    return def.node.init;
+    return scopeNode(def.node.init);
 }
 
 function autoImportedFunction(ctx: RuleContext, name: string) {
@@ -250,11 +265,11 @@ function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
   const text = ctx.fs.readText(file);
   const scope = text && analyzeScript(text, scopeDialect(file));
   if (!scope) return;
-  const config = exportedConfigObject(scope.ast, new Map());
+  const config = exportedConfigObject(scope.ast, new Map<string, never>());
   if (
     !hasStaticProperties(config) ||
-    config.properties.some((prop: AnyNode) => {
-      const key = prop.key.name ?? prop.key.value;
+    config.properties.some((prop) => {
+      const key = propertyName(prop);
       return (
         key === "extends" || key === "theme" || (typeof key === "string" && key.startsWith("$"))
       );
@@ -266,7 +281,7 @@ function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
     modules &&
     (modules.type !== "ArrayExpression" ||
       !modules.elements.every(
-        (entry: AnyNode) => entry?.type === "Literal" && typeof entry.value === "string",
+        (entry) => entry?.type === "Literal" && typeof entry.value === "string",
       ))
   )
     return;
@@ -274,27 +289,31 @@ function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
   if (!option) return { domains: [] };
   const image = objectExpression(option, new Map());
   if (!hasStaticProperties(image) || propertyValue(image, "providers")) return;
-  const provider = unwrap(propertyValue(image, "provider"));
-  if (provider && (provider.type !== "Literal" || typeof provider.value !== "string")) return;
+  const providerNode = unwrap(propertyValue(image, "provider"));
+  let provider: string | undefined;
+  if (providerNode) {
+    if (providerNode.type !== "Literal" || typeof providerNode.value !== "string") return;
+    provider = providerNode.value;
+  }
   const domains = unwrap(propertyValue(image, "domains"));
-  if (!domains) return { provider: provider?.value, domains: [] };
+  if (!domains) return { provider, domains: [] };
   if (domains.type !== "ArrayExpression") return;
   const hosts: string[] = [];
   for (const element of domains.elements) {
-    const value = unwrap(element)?.value;
+    const value = literalValueOf(unwrap(element));
     if (typeof value !== "string") return;
     const domain = hostOf(value.startsWith("http") ? value : `http://${value}`)?.[0];
     if (!domain) return;
     hosts.push(domain);
   }
-  return { provider: provider?.value, domains: hosts };
+  return { provider, domains: hosts };
 }
 
-function hasStaticProperties(node: AnyNode) {
+function hasStaticProperties(node: Node | null): node is NodeOf<"ObjectExpression"> {
   if (node?.type !== "ObjectExpression") return false;
   const names = new Set<string>();
-  return node.properties.every((prop: AnyNode) => {
-    const key = prop.key?.name ?? prop.key?.value;
+  return node.properties.every((prop) => {
+    const key = propertyName(prop);
     if (
       prop.type !== "Property" ||
       prop.computed ||

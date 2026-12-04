@@ -1,4 +1,4 @@
-import { parseSync } from "oxc-parser";
+import { parseSync, type Expression, type ObjectExpression, type Program } from "oxc-parser";
 import { dirname, isAbsolute, join, resolve } from "pathe";
 import {
   createRule,
@@ -10,7 +10,8 @@ import {
 } from "../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
 import { splitByCase } from "../../../core/internal/split-by-case.js";
-import { TemplateNodeType, walkTemplate, type AnyNode } from "../../../core/rule-authoring.js";
+import { TemplateNodeType, walkTemplate } from "../../../core/rule-authoring.js";
+import { propertyIdentifier, propertyName, type Node } from "../../../core/ast.js";
 import { diagnostics } from "../diagnostics.js";
 
 export const requireUAppRoot = createRule({
@@ -34,7 +35,7 @@ export const requireUAppRoot = createRule({
       return;
     let reported = false;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (
           reported ||
           (!ctx.helpers.isCall(node, "useToast") && !ctx.helpers.isCall(node, "useOverlay"))
@@ -234,9 +235,9 @@ function staticLayers(fs: RuleFileSystem, projectRoot: string): ShellLayer[] {
     const index = layer === "unresolved" ? -1 : listed.indexOf(layer.root);
     return index === -1 ? Number.POSITIVE_INFINITY : index;
   };
-  const ordered = slots.map((slot) => layers[slot]!).sort((a, b) => rank(a) - rank(b));
+  const ordered = slots.map((slot) => layers[slot]).sort((a, b) => rank(a) - rank(b));
   slots.forEach((slot, index) => {
-    layers[slot] = ordered[index]!;
+    layers[slot] = ordered[index];
   });
   return layers;
 }
@@ -284,7 +285,7 @@ function readLayerConfig(fs: RuleFileSystem, root: string): LayerConfig | null {
     );
     return {
       srcDir: srcDir === undefined ? undefined : stringValue(srcDir),
-      extends: entries.every((entry) => entry !== null) ? (entries as string[]) : null,
+      extends: entries.every((entry): entry is string => entry !== null) ? entries : null,
       uiPrefix: hasEnvironmentOverrides ? null : prefixOption(configOption(config, "ui")),
       inlineUi: hasEnvironmentOverrides ? null : inlineUiOptions(configOption(config, "modules")),
     };
@@ -292,7 +293,7 @@ function readLayerConfig(fs: RuleFileSystem, root: string): LayerConfig | null {
   return { srcDir: undefined, extends: [] };
 }
 
-function prefixOption(ui: AnyNode): string | undefined | null {
+function prefixOption(ui: Node | null | undefined): string | undefined | null {
   if (ui === undefined || (ui?.type === "Literal" && ui.value === null)) return undefined;
   if (ui?.type !== "ObjectExpression") return null;
   const prefix = configOption(ui, "prefix");
@@ -301,7 +302,7 @@ function prefixOption(ui: AnyNode): string | undefined | null {
   return stringValue(prefix);
 }
 
-function inlineUiOptions(modules: AnyNode): LayerConfig["inlineUi"] {
+function inlineUiOptions(modules: Expression | null | undefined): LayerConfig["inlineUi"] {
   if (modules === undefined) return undefined;
   if (modules?.type !== "ArrayExpression") return null;
   for (const entry of modules.elements) {
@@ -315,8 +316,8 @@ function inlineUiOptions(modules: AnyNode): LayerConfig["inlineUi"] {
 }
 
 /** The object passed to `defineNuxtConfig()` or exported directly. */
-function configObject(file: string, text: string): AnyNode {
-  let program: AnyNode;
+function configObject(file: string, text: string): ObjectExpression | null {
+  let program: Program;
   try {
     const parsed = parseSync(file, text, { sourceType: "module", lang: "ts" });
     if (parsed.errors.length) return null;
@@ -325,19 +326,22 @@ function configObject(file: string, text: string): AnyNode {
     return null;
   }
   for (const statement of program.body) {
-    let node =
+    let node: Node | undefined =
       statement.type === "ExportDefaultDeclaration"
         ? statement.declaration
         : statement.type === "ExpressionStatement" &&
             statement.expression.type === "AssignmentExpression" &&
             statement.expression.left.type === "MemberExpression" &&
-            statement.expression.left.object?.name === "module" &&
-            statement.expression.left.property?.name === "exports"
+            statement.expression.left.object.type === "Identifier" &&
+            statement.expression.left.object.name === "module" &&
+            propertyIdentifier(statement.expression.left) === "exports"
           ? statement.expression.right
           : undefined;
     if (!node) continue;
     while (
-      ["TSAsExpression", "TSSatisfiesExpression", "ParenthesizedExpression"].includes(node.type)
+      node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "ParenthesizedExpression"
     )
       node = node.expression;
     if (
@@ -353,8 +357,8 @@ function configObject(file: string, text: string): AnyNode {
 }
 
 /** A top-level option value, `undefined` when absent, or `null` when a spread could set it. */
-function configOption(config: AnyNode, key: string): AnyNode {
-  let value: AnyNode;
+function configOption(config: ObjectExpression, key: string): Expression | null | undefined {
+  let value: Expression | undefined;
   let dynamic = false;
   for (const property of config.properties) {
     if (property.type !== "Property" || property.computed) {
@@ -362,7 +366,7 @@ function configOption(config: AnyNode, key: string): AnyNode {
       // Keep the option unresolved until a subsequent explicit assignment wins.
       value = undefined;
       dynamic = true;
-    } else if ((property.key.name ?? property.key.value) === key) {
+    } else if (propertyName(property) === key) {
       value = property.value;
       dynamic = false;
     }
@@ -370,10 +374,10 @@ function configOption(config: AnyNode, key: string): AnyNode {
   return value ?? (dynamic ? null : undefined);
 }
 
-function stringValue(node: AnyNode): string | null {
+function stringValue(node: Node | null | undefined): string | null {
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral" && !node.expressions.length)
-    return node.quasis[0]?.value.cooked ?? null;
+    return node.quasis.at(0)?.value.cooked ?? null;
   return null;
 }
 
@@ -402,6 +406,7 @@ function resolveLayer(
 function hasUAppTemplate(source: string | undefined, tags: ProviderTag): boolean {
   if (source === undefined) return false;
   return hasUAppProvider(
+    // Boundary: compiler-sfc's RootNode is the tree core's TemplateRootNode describes.
     loadVueCompilerSfc().parse(source).descriptor.template?.ast as TemplateRootNode | undefined,
     tags,
   );
