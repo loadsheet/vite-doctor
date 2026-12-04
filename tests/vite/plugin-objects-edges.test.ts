@@ -38,7 +38,7 @@ export const f: Plugin = { name: 'f', transform: { handler: (code: string, id: s
   `);
 });
 
-test("computed and template-literal keys name a property only as written", async () => {
+test("computed keys name a property only when they are static strings", async () => {
   expect(
     await pluginReports({
       "packages/kit/src/keys.ts": `import type { Plugin } from 'vite'
@@ -58,10 +58,10 @@ console.log(loadEnv('', ''))`,
     }),
   ).toMatchInlineSnapshot(`
     [
-      "prefer-transform-filter evidence.ts:3",
+      "prefer-transform-filter evidence.ts:4",
+      "prefer-transform-filter keys.ts:6",
       "prefer-transform-filter keys.ts:7",
       "require-name keys.ts:3",
-      "require-name keys.ts:5",
       "require-name keys.ts:9",
     ]
   `);
