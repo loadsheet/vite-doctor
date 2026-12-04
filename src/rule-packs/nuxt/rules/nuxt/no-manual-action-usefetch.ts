@@ -1,4 +1,4 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import {
   MUTATING_METHODS,
   asyncDataRuleOptions,
@@ -24,7 +24,7 @@ export const noManualActionUseFetch = createRule({
     if (!fileMayCallAsyncData(ctx)) return;
     const options = asyncDataRuleOptions(ctx);
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const call = getAsyncDataCall(ctx, node);
         if (!call || !call.hasImmediateFalse) return;
         const mutating = Boolean(call.method && MUTATING_METHODS.has(call.method));

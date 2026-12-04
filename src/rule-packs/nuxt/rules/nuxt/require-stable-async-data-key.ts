@@ -1,12 +1,13 @@
 import { fileScriptScope, type ScopeReference } from "../../../../core/internal/script-scope.js";
-import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
 import {
-  getStaticString,
+  hasNode,
   isFunctionNode,
-  propertyKeyName,
-  unwrapExpression,
-} from "./async-data.js";
-import { AnyNode, createRule, isNewDate, report } from "./shared.js";
+  scopeNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { getStaticString, propertyKeyName, unwrapExpression } from "./async-data.js";
+import { createRule, isNewDate, report } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 
 export const requireStableAsyncDataKey = createRule({
@@ -24,7 +25,7 @@ export const requireStableAsyncDataKey = createRule({
   create(ctx) {
     const evidence = createNuxtRuntimeEvidence(ctx);
     let references: Map<number, ScopeReference> | undefined;
-    const resolve = (argument: AnyNode, singleRead = false): AnyNode => {
+    const resolve = (argument: Node | null | undefined, singleRead = false): Node | null => {
       let value = unwrapExpression(argument);
       const seen = new Set<number>();
       while (value?.type === "Identifier") {
@@ -34,7 +35,7 @@ export const requireStableAsyncDataKey = createRule({
             reference,
           ]),
         );
-        const offset = value.start ?? value.range?.[0];
+        const offset = value.start;
         if (seen.has(offset)) return null;
         seen.add(offset);
         const reference = references.get(offset);
@@ -42,7 +43,7 @@ export const requireStableAsyncDataKey = createRule({
         if (variable?.defs.length !== 1) break;
         const [definition] = variable.defs;
         if (definition.type === "FunctionName" && !variable.references.some((ref) => ref.isWrite()))
-          return definition.node;
+          return scopeNode(definition.node);
         if (
           definition.type !== "Variable" ||
           definition.parent.kind !== "const" ||
@@ -54,25 +55,26 @@ export const requireStableAsyncDataKey = createRule({
       }
       return value;
     };
-    const isUndefined = (value: AnyNode) =>
+    const isUndefined = (value: Node | null) =>
       (value?.type === "UnaryExpression" && value.operator === "void") ||
       (value?.type === "Identifier" &&
         value.name === "undefined" &&
-        references?.get(value.start ?? value.range?.[0])?.resolved === null);
+        references?.get(value.start)?.resolved === null);
 
-    const isFallback = (value: AnyNode) =>
-      (value?.type === "Literal" && !value.regex && !value.value) ||
+    const isFallback = (value: Node | null) =>
+      (value?.type === "Literal" && !("regex" in value) && !value.value) ||
       (value?.type === "TemplateLiteral" && getStaticString(value) === "") ||
       isUndefined(value);
 
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const fetch = ctx.helpers.isCall(node, "useFetch");
         if (!fetch && !ctx.helpers.isCall(node, "useAsyncData")) return;
-        const [first, second] = node.arguments ?? [];
+        const first = node.arguments.at(0);
+        const second = node.arguments.at(1);
         if (!first || first.type === "SpreadElement" || second?.type === "SpreadElement") return;
         const firstValue = resolve(first);
-        let key = firstValue;
+        let key: Node | null | undefined = firstValue;
         let generated = false;
         if (fetch) {
           const options = resolve(second, true);
@@ -120,11 +122,18 @@ export const requireStableAsyncDataKey = createRule({
   },
 });
 
-function isNonFunction(node: AnyNode): boolean {
-  return ["ObjectExpression", "ArrayExpression", "Literal", "TemplateLiteral"].includes(node?.type);
+const NON_FUNCTION_TYPES: ReadonlySet<string> = new Set([
+  "ObjectExpression",
+  "ArrayExpression",
+  "Literal",
+  "TemplateLiteral",
+]);
+
+function isNonFunction(node: Node | null): boolean {
+  return node !== null && NON_FUNCTION_TYPES.has(node.type);
 }
 
-function isNonStringRequest(node: AnyNode): boolean {
+function isNonStringRequest(node: Node | null): boolean {
   return (
     node?.type === "NewExpression" ||
     node?.type === "ObjectExpression" ||
@@ -133,7 +142,8 @@ function isNonStringRequest(node: AnyNode): boolean {
   );
 }
 
-function fetchKeyOption(object: AnyNode): AnyNode {
+/** The `key` option's value: `null` when it cannot be read, `undefined` when there is none. */
+function fetchKeyOption(object: Node | null): Node | null | undefined {
   if (object?.type !== "ObjectExpression") return isNonFunction(object) ? undefined : null;
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
@@ -151,7 +161,7 @@ function fetchKeyOption(object: AnyNode): AnyNode {
   return undefined;
 }
 
-function returnedValue(key: AnyNode): AnyNode {
+function returnedValue(key: Node | null | undefined): Node | null | undefined {
   if (!isFunctionNode(key)) return key;
   const body = key.body;
   if (body?.type !== "BlockStatement") return body;
@@ -160,8 +170,11 @@ function returnedValue(key: AnyNode): AnyNode {
     : null;
 }
 
-function isUnstableKey(node: AnyNode): boolean {
-  if (!node) return false;
+function isUnstableKey(input: Node | null): boolean {
+  return input !== null && hasNode(input, isUnstableValue);
+}
+
+function isUnstableValue(node: Node): boolean {
   if (isNewDate(node)) return true;
   if (node.type === "CallExpression") {
     const callee = unwrapExpression(node.callee);
@@ -177,17 +190,14 @@ function isUnstableKey(node: AnyNode): boolean {
         return true;
     }
   }
-  return getNodeVisitorKeys(node).some((key) => {
-    const child = node[key];
-    return Array.isArray(child) ? child.some(isUnstableKey) : isUnstableKey(child);
-  });
+  return false;
 }
 
-function memberName(node: AnyNode): string | null {
+function memberName(node: NodeOf<"MemberExpression">): string | null {
   return node.computed ? getStaticString(node.property) : node.property.name;
 }
 
-function builtinReceiverName(node: AnyNode): string | null {
+function builtinReceiverName(node: Node): string | null {
   const receiver = unwrapExpression(node);
   if (receiver?.type === "Identifier") return receiver.name;
   if (receiver?.type !== "MemberExpression") return null;

@@ -1,11 +1,18 @@
-import { isFunctionNode } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  walk,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { diagnostics } from "../../diagnostics.js";
 import { isRuntimeAppFile } from "./file-classification.js";
 import { isNuxtAppExport, isVueLifecycleExport } from "./nuxt-app-binding.js";
 import { excludesRuntime, isInlineCallback, scriptParents } from "./runtime-branches.js";
-import { createRule, toPosixPath, type AnyNode } from "./shared.js";
+import { propertyKeyValue } from "./execution-evidence/bindings.js";
+import { createRule, toPosixPath } from "./shared.js";
 
 const RULE_ID = "nuxt/fetch/handler-must-return";
 const COMPOSABLES = ["useAsyncData", "useLazyAsyncData"];
@@ -49,7 +56,7 @@ export const asyncDataHandlerMustReturn = createRule({
         if (!scope) return;
         let parents: ReturnType<typeof scriptParents> | undefined;
         for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
-          if (call.callee?.type !== "Identifier") continue;
+          if (call.callee.type !== "Identifier") continue;
           const composable = COMPOSABLES.find((composable) =>
             isNuxtAppExport(
               scope.references.get(call.callee),
@@ -60,19 +67,18 @@ export const asyncDataHandlerMustReturn = createRule({
           );
           if (!composable) continue;
           const handlerIndex =
-            FUNCTION_TYPES.has(call.arguments[0]?.type) &&
-            !FUNCTION_TYPES.has(call.arguments[1]?.type)
+            isInlineFunction(call.arguments.at(0)) && !isInlineFunction(call.arguments.at(1))
               ? 0
               : 1;
-          const handler = call.arguments[handlerIndex];
-          const options = call.arguments[handlerIndex + 1];
+          const handler = call.arguments.at(handlerIndex);
+          const options = call.arguments.at(handlerIndex + 1);
           if (
             !isFunctionNode(handler) ||
             // oxc types a function's body as nullable for `declare function`; an argument has one.
             !handler.body ||
             handler.generator ||
             !runsDuringSsrWithoutFallback(options) ||
-            returnsValue(handler) ||
+            returnsValue(handler.body) ||
             excludesRuntime(
               (parents ??= scriptParents(scope)),
               call,
@@ -111,12 +117,13 @@ export const asyncDataHandlerMustReturn = createRule({
 });
 
 /** Options that leave the handler to run during SSR and its undefined result in the payload. */
-function runsDuringSsrWithoutFallback(options: AnyNode): boolean {
+function runsDuringSsrWithoutFallback(options: Node | undefined): boolean {
   if (!options) return true;
   if (options.type !== "ObjectExpression") return false;
-  return options.properties.every((property: AnyNode) => {
+  return options.properties.every((property) => {
     if (property.type !== "Property" || property.computed) return false;
-    const key = property.key.type === "Identifier" ? property.key.name : property.key.value;
+    const key = propertyKeyValue(property);
+    if (typeof key !== "string") return true;
     if (RESULT_OPTIONS.has(key)) return false;
     if (SSR_OPTIONS.has(key))
       return property.value.type === "Literal" && property.value.value === true;
@@ -128,23 +135,24 @@ function runsDuringSsrWithoutFallback(options: AnyNode): boolean {
  * Whether the handler can resolve to a value: an expression body, a `return` with a value, or a
  * body that always throws.
  */
-function returnsValue(handler: AnyNode): boolean {
-  if (handler.body.type !== "BlockStatement") return true;
-  const returns: AnyNode[] = [];
-  const visit = (node: AnyNode) => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) return node.forEach(visit);
-    if (NESTED_SCOPES.has(node.type)) return;
-    if (node.type === "ReturnStatement") returns.push(node);
-    for (const value of Object.values(node)) if (value && typeof value === "object") visit(value);
-  };
-  handler.body.body.forEach(visit);
+function returnsValue(body: NonNullable<FunctionNode["body"]>): boolean {
+  if (body.type !== "BlockStatement") return true;
+  const returns: NodeOf<"ReturnStatement">[] = [];
+  for (const statement of body.body)
+    walk(statement, (node) => {
+      if (NESTED_SCOPES.has(node.type)) return false;
+      if (node.type === "ReturnStatement") returns.push(node);
+    });
   if (returns.some((statement) => statement.argument && !isUndefined(statement.argument)))
     return true;
-  return !returns.length && alwaysThrows(handler.body);
+  return !returns.length && alwaysThrows(body);
 }
 
-function alwaysThrows(statement: AnyNode): boolean {
+function isInlineFunction(node: Node | undefined): boolean {
+  return node !== undefined && FUNCTION_TYPES.has(node.type);
+}
+
+function alwaysThrows(statement: Node): boolean {
   if (statement.type === "ThrowStatement") return true;
   if (statement.type === "BlockStatement") return statement.body.some(alwaysThrows);
   return (
@@ -155,7 +163,7 @@ function alwaysThrows(statement: AnyNode): boolean {
   );
 }
 
-function isUndefined(node: AnyNode): boolean {
+function isUndefined(node: Node): boolean {
   return (
     (node.type === "Identifier" && node.name === "undefined") ||
     (node.type === "UnaryExpression" && node.operator === "void")

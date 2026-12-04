@@ -1,5 +1,5 @@
 import { requestHandlerWrites } from "../../../nitro/rules/handler-writes/index.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import {
   type SideEffectMatch,
   asyncDataRuleOptions,
@@ -27,7 +27,7 @@ export const asyncDataHandlerPure = createRule({
   create(ctx) {
     if (!fileMayCallAsyncData(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const call = getAsyncDataCall(ctx, node);
         if (!call?.handler) return;
         const options = asyncDataRuleOptions(ctx);

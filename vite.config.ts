@@ -80,6 +80,7 @@ export default defineConfig({
           "src/rule-packs/mcp/**/*.ts",
           "src/rule-packs/nuxt/{diagnostics,index,rules/index,rules/nuxt,rules/nuxt/{index,async-data,async-data/*,nuxt-config-ast,file-classification,client-only-files,app-source-directory,module-scope-state,runtime-branches,nuxt-app-binding,routing-bindings,import-boundaries,module-authoring,page-structure,component-mounts,component-layout-targets}}.ts",
           "src/rule-packs/nuxt/rules/nuxt/no-route-middleware-api-security.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{async-data-explicit-key-for-refreshable,async-data-handler-must-return,async-data-handler-pure,async-data-no-mutation-methods,cached-data-respects-refresh,forward-auth-headers-ssr,no-global-refresh-without-justification,no-manual-action-usefetch,no-mutation-toast-in-usefetch-callback,no-router-navigation-in-setup,no-subdir-plugin-auto-registration-assumption,post-fetch-requires-readonly-marker,prefer-seo-composables,preview-mode-global-refresh,require-stable-async-data-key,return-navigate-to-in-middleware}.ts",
           "src/rule-packs/nuxt/rules/nuxt/no-route-middleware-api-security/*.ts",
           "src/rule-packs/nuxt/review/authorization.ts",
           "src/rule-packs/nitro/**/*.ts",
