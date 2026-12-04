@@ -121,6 +121,7 @@ export type NuxtDoctorEvidence = {
   nitroTaskHandlers?: string[];
   composableScan?: { dirs: string; entries: Promise<Import[]> };
   moduleSources?: NuxtModuleSource[];
+  cssRegistrationInputs?: NuxtDoctorManifest["cssRegistrationInputs"];
   extensions?: string[];
   app?: { middleware?: NuxtMiddleware[] };
   routes?: NuxtResolvedRoute[];

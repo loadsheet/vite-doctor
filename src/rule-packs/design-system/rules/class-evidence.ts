@@ -1,4 +1,4 @@
-import { basename, dirname, relative, resolve } from "pathe";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "pathe";
 import type { Program } from "oxc-parser";
 import type selectorParser from "postcss-selector-parser";
 import type {
@@ -11,14 +11,18 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
 import { parseScriptSync } from "../../../core/internal/script.js";
 import { analyzeScriptProgram } from "../../../core/internal/script-scope.js";
-import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
+import { isRecord } from "../../../core/internal/utils.js";
+import {
+  nuxtInventoryOwner,
+  owningWorkspacePackage,
+} from "../../../core/internal/workspace-packages.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import { readNuxtAppSourceDirectory } from "../../nuxt/rules/nuxt/app-source-directory.js";
 import { ownerRoot } from "./inventory.js";
 
 const classEvidenceByProject = new WeakMap<
   ProjectInfo,
-  Map<string, Promise<ReadonlySet<string>>>
+  Map<string, Promise<ReadonlySet<string> | null>>
 >();
 const sourceExclude = ["**/{node_modules,.git,.nuxt,.output,dist,coverage}/**"];
 const selectorMethods = new Set(["querySelector", "querySelectorAll", "matches", "closest"]);
@@ -26,7 +30,7 @@ const selectorCall = /\b(?:querySelector(?:All)?|matches|closest)\b/;
 const cssImport = /^(?:(['"])([^\\]*?)\1|url\(\s*(?:(['"])([^\\]*?)\3|([^\s'"()\\]+))\s*\))/i;
 const nuxtConfig = /^nuxt\.config\.[cm]?[jt]s$/;
 
-export function projectClassEvidence(ctx: RuleContext): Promise<ReadonlySet<string>> {
+export function projectClassEvidence(ctx: RuleContext): Promise<ReadonlySet<string> | null> {
   const owner = ownerRoot(ctx);
   let byOwner = classEvidenceByProject.get(ctx.project);
   if (!byOwner) classEvidenceByProject.set(ctx.project, (byOwner = new Map()));
@@ -40,13 +44,15 @@ export function projectClassEvidence(ctx: RuleContext): Promise<ReadonlySet<stri
 async function collectProjectClasses(
   ctx: RuleContext,
   owner: string,
-): Promise<ReadonlySet<string>> {
+): Promise<ReadonlySet<string> | null> {
+  const cwd = resolve(ctx.project.root, owner);
+  const decks = slidevEntries(ctx.fs, cwd);
+  if (!decks) return null;
   const [{ parse }, { default: createSelectorParser }] = await Promise.all([
     import("postcss"),
     import("postcss-selector-parser"),
   ]);
   const parser = createSelectorParser();
-  const cwd = resolve(ctx.project.root, owner);
   const packages = projectWorkspacePackages(ctx.project);
   const classes = new Set<string>();
   const seenCss = new Set<string>();
@@ -72,7 +78,9 @@ async function collectProjectClasses(
           ? resolve(dirname(from), source)
           : undefined;
     const target =
-      (local && cssFile(ctx.fs, local)) ?? resolvePackageCss(ctx.fs, from, source, inCss);
+      (local && cssFile(ctx.fs, local)) ??
+      (isAbsolute(source) ? cssFile(ctx.fs, source) : undefined) ??
+      resolvePackageCss(ctx.fs, from, source, inCss);
     if (target) visitCss(target);
   };
   const visitCss = (file: string) => {
@@ -123,6 +131,23 @@ async function collectProjectClasses(
     }
     if (selectorCall.test(source)) collectScriptClasses(parser, program, classes);
   };
+  // What Nuxt loads, including the sheets modules and layers add; a stale manifest withholds them.
+  const nuxt =
+    ctx.project.workspaceNuxt?.find(({ root }) => root === owner)?.nuxt ??
+    (owner === nuxtInventoryOwner(packages)?.root ? ctx.project.nuxt : undefined);
+  const cssImporter = join(
+    dirname(nuxt?.manifestPath ?? join(cwd, ".nuxt/doctor.manifest.json")),
+    "css.mjs",
+  );
+  for (const entry of isNuxt ? (nuxt?.manifest?.cssFiles ?? []) : []) {
+    const target = isAbsolute(entry) ? entry : resolvePackageCss(ctx.fs, cssImporter, entry, false);
+    if (target) visitCss(target);
+  }
+  for (const entry of decks) {
+    if (owningWorkspacePackage(packages, relative(ctx.project.root, entry)) !== owner) return null;
+    for (const sheet of ["style.css", "styles.css", "styles/index.css"])
+      visitCss(join(dirname(entry), sheet));
+  }
   for (const file of files("{README.md,docs/**/*.md}")) {
     const markdown = ctx.fs.readText(file);
     if (!markdown) continue;
@@ -149,6 +174,106 @@ async function collectProjectClasses(
     } else collectScript(file, source);
   }
   return classes;
+}
+
+const slidevCommand = /^(?:(?:pnpm|npm)[ \t]+exec[ \t]+)?slidev(?=\s|$)[ \t]*/;
+const slidevArgument =
+  /(--?[\w-]+=)?(?:([\w@./,:=+-]+)|"([^"\\$`\r\n]*)"|'([^'\\\r\n]*)')(?:[ \t]+|$)/y;
+const slidevExportOptions = {
+  boolean: ["--dark", "--with-clicks", "-c", "--with-toc", "--per-slide", "--omit-background"],
+  value: [
+    "--output",
+    "--format",
+    "--timeout",
+    "--wait",
+    "--wait-until",
+    "--range",
+    "--executable-path",
+    "--scale",
+    "--theme",
+    "-t",
+  ],
+};
+const slidevOptions = {
+  dev: {
+    boolean: ["--open", "-o", "--force", "-f", "--inspect"],
+    value: ["--port", "-p", "--base", "--log", "--bind", "--theme", "-t", "--remote"],
+  },
+  build: {
+    boolean: [...slidevExportOptions.boolean, "--without-notes", "--inspect", "--download", "-d"],
+    value: [...slidevExportOptions.value, "--out", "-o", "--base", "--router-mode"],
+  },
+  export: slidevExportOptions,
+};
+
+function parseSlidevEntries(source: string): string[] | undefined {
+  const args: string[] = [];
+  slidevArgument.lastIndex = 0;
+  while (slidevArgument.lastIndex < source.length) {
+    const match = slidevArgument.exec(source);
+    if (!match) return;
+    args.push((match.at(1) ?? "") + (match.at(2) ?? match.at(3) ?? match[4]));
+  }
+  const first = args.at(0);
+  if (first === "format") return [];
+  const subcommand = first === "build" || first === "export" || first === "dev" ? first : undefined;
+  const command = subcommand ?? "dev";
+  const options = slidevOptions[command];
+  const entries: string[] = [];
+  for (let index = subcommand ? 1 : 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith("-")) {
+      if (!arg.endsWith(".md") || (command === "dev" && entries.length > 0)) return;
+      entries.push(arg);
+      continue;
+    }
+    const equals = arg.indexOf("=");
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    const inlineValue = equals < 0 ? undefined : arg.slice(equals + 1);
+    const next = args.at(index + 1);
+    if (options.boolean.includes(flag)) {
+      if (inlineValue === undefined) {
+        if (next === "true" || next === "false") index++;
+      } else if (inlineValue !== "true" && inlineValue !== "false") return;
+    } else if (flag.startsWith("--no-") && options.boolean.includes(`--${flag.slice(5)}`)) {
+      if (inlineValue !== undefined) return;
+    } else if (options.value.includes(flag)) {
+      if (inlineValue === undefined) {
+        if (next === undefined || next.startsWith("-")) return;
+        index++;
+      }
+    } else return;
+  }
+  return entries.length > 0 ? entries : ["slides.md"];
+}
+
+function slidevEntries(fs: RuleFileSystem, cwd: string): string[] | undefined {
+  const manifest = fs.readJson(join(cwd, "package.json"));
+  if (!isRecord(manifest)) return [];
+  const scripts = isRecord(manifest.scripts) ? Object.values(manifest.scripts) : [];
+  const entries = new Set<string>();
+  for (const script of scripts) {
+    if (typeof script !== "string") continue;
+    const source = script.trim();
+    const command = slidevCommand.exec(source);
+    if (!command) continue;
+    const parsed = parseSlidevEntries(source.slice(command[0].length));
+    if (!parsed) return;
+    for (const entry of parsed) {
+      const path = resolve(cwd, entry);
+      const name = relative(cwd, path);
+      if (name.startsWith("../") || isAbsolute(name) || !fs.stat(path)?.isFile()) return;
+      entries.add(path);
+    }
+  }
+  if (
+    entries.size === 0 &&
+    [manifest.dependencies, manifest.devDependencies].some(
+      (deps) => isRecord(deps) && typeof deps["@slidev/cli"] === "string",
+    )
+  )
+    if (fs.stat(join(cwd, "slides.md"))?.isFile()) entries.add(join(cwd, "slides.md"));
+  return [...entries];
 }
 
 function collectSelectorClasses(

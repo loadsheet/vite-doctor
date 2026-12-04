@@ -1,10 +1,11 @@
-import { symlink } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import { runViteDoctor } from "../../../src/doctor.ts";
 import { noUnknownClasses } from "../../../src/rule-packs/design-system/index.ts";
+import { writeManifest } from "../../../src/rule-packs/nuxt/module.ts";
 import { withFixture } from "../nuxt/nuxt-modern-rules-fixture.ts";
 
 const theme = '@import "tailwindcss";\n@theme { --color-background: #fff; }';
@@ -293,4 +294,210 @@ test("hslr-s/sun-panel src/views/home/components/AppIcon/index.vue:38", async ()
       suggestion: expect.stringContaining("intentional hook"),
     }),
   ]);
+});
+
+test.each([
+  "assets/site.css",
+  "../app/assets/site.css",
+  "./docs/docs.css",
+  "~/assets/site",
+  "~/assets/site.css",
+])("reads module CSS %s and invalidates it when the module changes", async (entry) => {
+  await withFixture(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'app' })",
+      "app/modules/site.ts": `export default (opts, nuxt) => nuxt.options.css.push(${JSON.stringify(entry)})`,
+      ".nuxt/docs/docs.css": '@import "../../app/assets/site.css";',
+      "app/assets/site.css": ".docs-content { max-width: 60ch }",
+      "app/components/Hero.vue": '<template><div class="docs-content" /></template>',
+    },
+    { tailwindcss: "^4.0.0" },
+    async (root) => {
+      const diagnose = async () =>
+        (
+          await runViteDoctor({
+            root,
+            extends: "strict",
+            rules: noUnknownClasses.meta.id,
+            cache: false,
+          })
+        ).diagnostics;
+      expect((await diagnose()).map(({ why }) => why)).toEqual([
+        expect.stringContaining('"docs-content"'),
+      ]);
+      const srcDir = join(root, "app");
+      const modulePath = join(srcDir, "modules/site.ts");
+      await writeManifest({
+        options: {
+          rootDir: root,
+          srcDir,
+          dir: { assets: "assets" },
+          alias: { "~": srcDir },
+          vite: { resolve: { extensions: [".css"] } },
+          css: [entry],
+          _installedModules: [{ entryPath: modulePath }],
+        },
+      });
+      expect(await diagnose()).toEqual([]);
+      await writeFile(modulePath, "export default () => {}\n");
+      expect((await diagnose()).map(({ why }) => why)).toEqual([
+        expect.stringContaining('"docs-content"'),
+      ]);
+    },
+  );
+});
+
+test.each([
+  "slidev talks/keynote.md",
+  "slidev --open talks/keynote.md",
+  "pnpm exec slidev -o false talks/keynote.md --port=3031",
+  "slidev build 'talks/keynote.md' --out dist",
+  "slidev build talks/keynote.md -o dist",
+  "slidev build talks/keynote.md --download",
+  "slidev build -d talks/keynote.md --range 1,4-5,6",
+  "slidev --remote=secret talks/keynote.md",
+  "slidev export --theme seriph talks/keynote.md",
+  'slidev build --out="dist folder" talks/keynote.md talks/workshop/intro.md',
+  "slidev export talks/keynote.md talks/workshop/intro.md",
+  "slidev export --range 1,4-5,6 talks/keynote.md talks/workshop/intro.md",
+  "slidev export talks/keynote.md --range=1,4-5,6 talks/workshop/intro.md",
+])("counts Slidev styles from the entrypoint in %s, not an imported chapter", async (script) => {
+  const hasWorkshop = script.includes("talks/workshop/intro.md");
+  const { diagnostics } = await diagnose(
+    {
+      "package.json": JSON.stringify({
+        dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+        scripts: { slides: script },
+      }),
+      "slides.md": "# Unused default deck",
+      "style.css": ".unused-default {}",
+      "talks/keynote.md": "---\nsrc: ./chapters/slides.md\n---\n",
+      "talks/styles.css": ".slide-title { font-size: 3rem }",
+      "talks/workshop/intro.md": "# Workshop",
+      "talks/workshop/style.css": ".workshop-title {}",
+      "talks/chapters/slides.md": "# Hello",
+      "talks/chapters/style.css": ".chapter-title { font-size: 3rem }",
+      "talks/components/Title.vue": `<template><h1 class="slide-title chapter-title unused-default${hasWorkshop ? " workshop-title" : ""}" /></template>`,
+    },
+    "vite",
+  );
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"chapter-title"'),
+    expect.stringContaining('"unused-default"'),
+  ]);
+});
+
+test.each([
+  undefined,
+  "slidev format talks/keynote.md",
+  "pnpm exec slidev format 'drafts/another deck.md'",
+])("preserves build stylesheet evidence with a formatter script (%s)", async (format) => {
+  const { diagnostics, project } = await diagnose(
+    {
+      "package.json": JSON.stringify({
+        dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+        scripts: { build: "slidev build talks/keynote.md --download", "slides:format": format },
+      }),
+      "talks/keynote.md": "# Keynote",
+      "talks/style.css": ".keynote-title {}",
+      "drafts/another deck.md": "# Draft",
+      "drafts/style.css": ".draft-title {}",
+      "components/Title.vue":
+        '<template><h1 class="keynote-title misspelled-title draft-title" /></template>',
+    },
+    "vite",
+  );
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"misspelled-title"'),
+    expect.stringContaining('"draft-title"'),
+  ]);
+  expect(project.evidenceGaps ?? []).not.toContainEqual(
+    expect.objectContaining({ message: expect.stringContaining("could not confirm the Slidev") }),
+  );
+});
+
+test.each([undefined, "slidev --open", "slidev --port 3031 --open=false"])(
+  "counts styles for Slidev's default entrypoint (%s)",
+  async (script) => {
+    const { diagnostics } = await diagnose(
+      {
+        "package.json": JSON.stringify({
+          dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+          scripts: { slides: script },
+        }),
+        "slides.md": "# Hello",
+        "styles/index.css": ".slide-title { font-size: 3rem }",
+        "components/Title.vue": '<template><h1 class="slide-title" /></template>',
+      },
+      "vite",
+    );
+    expect(diagnostics).toEqual([]);
+  },
+);
+
+test.each([
+  "slidev --unknown talks/keynote.md",
+  "slidev --open $DECK",
+  "slidev talks/keynote.md && echo done",
+  "slidev format talks/keynote.md && slidev build $DECK",
+  "slidev\necho talks/keynote.md",
+  "slidev talks/missing.md",
+])("reports an evidence gap instead of unknown classes for %s", async (script) => {
+  const { diagnostics, project } = await diagnose(
+    {
+      "package.json": JSON.stringify({
+        dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+        scripts: { slides: script },
+      }),
+      "slides.md": "# Default",
+      "style.css": ".default-title {}",
+      "talks/keynote.md": "# Keynote",
+      "talks/style.css": ".keynote-title {}",
+      "components/Title.vue": '<template><h1 class="default-title keynote-title" /></template>',
+    },
+    "vite",
+  );
+  expect(diagnostics).toEqual([]);
+  expect(project.evidenceGaps).toContainEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("could not confirm the Slidev deck entrypoints"),
+      files: ["components/Title.vue"],
+    }),
+  );
+});
+
+test("prefers a root-relative CSS import to a filesystem path, with an absolute fallback", async () => {
+  await withFixture(
+    {
+      "app/assets/root.css": "",
+      "app/assets/disk.css": ".filesystem-only {}",
+      "app/assets/fallback.css": ".absolute-fallback {}",
+      "app/components/Hero.vue":
+        '<template><div class="project-only filesystem-only absolute-fallback" /></template>',
+    },
+    { tailwindcss: "^4.0.0" },
+    async (root) => {
+      const disk = join(root, "app/assets/disk.css");
+      const project = join(root, `.${disk}`);
+      await mkdir(dirname(project), { recursive: true });
+      await writeFile(project, ".project-only {}");
+      await writeFile(
+        join(root, "app/assets/root.css"),
+        `@import ${JSON.stringify(disk)};\n@import ${JSON.stringify(join(root, "app/assets/fallback.css"))};`,
+      );
+      await writeFile(
+        join(root, "nuxt.config.ts"),
+        `export default { css: ['~/assets/root.css'] }`,
+      );
+      const { diagnostics } = await runViteDoctor({
+        root,
+        extends: "strict",
+        rules: noUnknownClasses.meta.id,
+        cache: false,
+      });
+      expect(diagnostics.map(({ why }) => why)).toEqual([
+        expect.stringContaining('"filesystem-only"'),
+      ]);
+    },
+  );
 });

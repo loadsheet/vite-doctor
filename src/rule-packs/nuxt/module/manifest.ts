@@ -15,6 +15,7 @@ import {
   serializeImportTransform,
   serializeKeyedComposables,
 } from "./auto-imports.js";
+import { captureCssRegistrationInputs, resolveCssFiles } from "./css-evidence.js";
 import type { NuxtDoctorEvidence, NuxtManifestHost } from "./evidence.js";
 import { nitroPluginEvidence } from "./nitro.js";
 import {
@@ -387,7 +388,14 @@ function moduleSection(
   };
 }
 
-async function registrationSection({ nuxt, evidence, rootDir, srcDir, app }: ManifestContext) {
+async function registrationSection({
+  nuxt,
+  evidence,
+  rootDir,
+  srcDir,
+  buildDir,
+  app,
+}: ManifestContext) {
   const nitroImports = nuxt.options.nitro?.imports;
   return {
     keyedComposables: await serializeKeyedComposables(nuxt, rootDir),
@@ -405,6 +413,12 @@ async function registrationSection({ nuxt, evidence, rootDir, srcDir, app }: Man
         )
       : undefined,
     resolvedMiddleware: app?.middleware?.map(({ path }) => resolve(rootDir, path ?? "")),
+    cssFiles: resolveCssFiles(nuxt.options, rootDir, srcDir, buildDir),
+    cssRegistrationInputs: nuxt.options.css?.length
+      ? evidence
+        ? evidence.cssRegistrationInputs
+        : captureCssRegistrationInputs(nuxt.options, rootDir)
+      : undefined,
     appScanRoots: [srcDir],
     sharedScanRoots: [
       resolve(rootDir, "shared/utils"),

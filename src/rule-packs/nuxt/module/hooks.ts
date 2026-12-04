@@ -17,6 +17,7 @@ import type {
   SetupState,
 } from "./evidence.js";
 import { collectExtensionEntries, collectModuleSources, writeManifest } from "./manifest.js";
+import { captureCssRegistrationInputs } from "./css-evidence.js";
 import {
   captureNitroAutoImports,
   createNitroRegistrationResolver,
@@ -118,8 +119,9 @@ export async function setupNuxtDoctor(options: DoctorConfig, nuxt: Nuxt) {
 }
 
 async function captureModuleInputs(state: SetupState) {
-  const { host, evidence } = state;
+  const { nuxt, host, evidence } = state;
   evidence.clientOnlyRouteInputs = clientOnlyRouteInputs(host);
+  evidence.cssRegistrationInputs = captureCssRegistrationInputs(nuxt.options, nuxt.options.rootDir);
   evidence.moduleSources = await collectModuleSources(host);
   evidence.extensions = await collectExtensionEntries(host);
 }
