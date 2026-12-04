@@ -122,6 +122,8 @@ export default defineConfig({
         files: [
           "src/core/{diagnostic-code-map,diagnostic-constants,diagnostic-metadata,diagnostic-registry,diagnostics,internal-diagnostic-handles}.ts",
           "src/core/internal/{atomic-write,cache-directory,cache-store,cache-store-format,diagnostic-policy,diagnostics,fix-application,unused-suppressions}.ts",
+          "src/core/internal/{component-facts,component-facts-bindings,component-facts-options,component-facts-props,component-facts-script,component-facts-template,component-inventory}.ts",
+          "src/core/internal/{request-values,request-values-bindings,request-values-flow,request-values-setup,sfc,shared-state-sources,shared-state-writes,template}.ts",
           "src/core/internal/{nuxt-config,project,project-files,project-source,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-rule-config,scan-session,source-inventory,workspace-dependencies,workspace-graph,workspace-graph-index,workspace-nuxt,workspace-packages}.ts",
           "src/doctor-process/**/*.ts",
         ],
