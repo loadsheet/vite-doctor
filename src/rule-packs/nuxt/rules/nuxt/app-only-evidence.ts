@@ -1,3 +1,4 @@
+import type { ExportSpecifier, ImportDeclarationSpecifier } from "oxc-parser";
 import { dirname, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import {
@@ -10,7 +11,9 @@ import {
   readStaticConfigOptions,
   type StaticConfigOption,
 } from "../../../nitro/rules/nitro-static-config.js";
-import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
+import { isNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
+import { moduleExportName } from "./composable-analysis/syntax.js";
 import {
   isInside,
   layerFor,
@@ -168,8 +171,10 @@ function search(ctx: RuleContext, start: string, layers: LayerDirs[]): AppOnlyUs
   const nitroNames = new Set(
     ctx.project.nuxt?.nitroAutoImports?.entries?.map((entry) => entry.as ?? entry.name),
   );
-  while (queue.length && seen.size < MAX_MODULES) {
-    const { file: candidate, via } = queue.shift()!;
+  while (seen.size < MAX_MODULES) {
+    const next = queue.shift();
+    if (!next) break;
+    const { file: candidate, via } = next;
     const file = existingModule(ctx, candidate);
     if (!file || seen.has(file)) continue;
     seen.add(file);
@@ -214,7 +219,7 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
     !nitroNames.has(name) &&
     !BOTH_SIDES.has(name) &&
     (APP_ONLY_CALLS.has(name) || isAppAutoImport(appNames?.get(name)));
-  const isUnboundValue = (node: AnyNode) => {
+  const isUnboundValue = (node: Node) => {
     const reference = scope.references.get(node);
     return reference?.isValueReference && !reference.resolved && reference.isRead();
   };
@@ -226,21 +231,22 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
       case "ImportDeclaration":
       case "ExportAllDeclaration":
       case "ExportNamedDeclaration": {
-        const specifier = node.source && staticString(node.source);
-        if (!specifier || (node.importKind ?? node.exportKind) === "type") return;
-        const values = (node.specifiers ?? []).filter(
-          (item: AnyNode) => (item.importKind ?? item.exportKind) !== "type",
-        );
-        if (node.specifiers?.length && !values.length) return;
+        const specifier = staticString(node.source);
+        const kind = node.type === "ImportDeclaration" ? node.importKind : node.exportKind;
+        if (!specifier || kind === "type") return;
+        const specifiers: Array<ImportDeclarationSpecifier | ExportSpecifier> =
+          node.type === "ExportAllDeclaration" ? [] : node.specifiers;
+        const values = specifiers.filter((item) => specifierKind(item) !== "type");
+        if (specifiers.length && !values.length) return;
         if (APP_ONLY_PACKAGE.test(specifier)) reason = `imports ${specifier}`;
         else if (specifier === "#imports" || specifier === "vue") {
           for (const item of values) {
             const name =
-              staticString(
-                item.imported ?? (node.type === "ExportNamedDeclaration" ? item.local : undefined),
-              ) ??
-              (item.imported ?? (node.type === "ExportNamedDeclaration" ? item.local : undefined))
-                ?.name;
+              item.type === "ImportSpecifier"
+                ? moduleExportName(item.imported)
+                : item.type === "ExportSpecifier"
+                  ? moduleExportName(item.local)
+                  : undefined;
             if (!name) continue;
             if (specifier === "#imports" && appOnlyName(name))
               reason = `imports ${name} from #imports`;
@@ -258,7 +264,7 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
       }
       case "CallExpression":
         if (
-          node.callee?.type === "Identifier" &&
+          node.callee.type === "Identifier" &&
           appOnlyName(node.callee.name) &&
           isUnboundValue(node.callee)
         )
@@ -277,32 +283,33 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
   return { reason: reason ?? use, imports };
 }
 
+function specifierKind(item: ImportDeclarationSpecifier | ExportSpecifier) {
+  if (item.type === "ImportSpecifier") return item.importKind;
+  return item.type === "ExportSpecifier" ? item.exportKind : undefined;
+}
+
 // Nitro does not auto-import the app's names, except shared/ code, which both sides scan.
 function isAppAutoImport(entry: AutoImportEntry | undefined) {
   if (!entry || entry.type) return false;
   return !/(^|\/)shared\//.test(toPosixPath(entry.from));
 }
 
-function isGlobalRead(node: AnyNode, parent: AnyNode) {
+function isGlobalRead(node: Node, parent: Node | undefined) {
   if (!parent) return true;
   if (parent.type === "UnaryExpression" && parent.operator === "typeof") return false;
-  if (
-    (parent.type === "MemberExpression" || parent.type === "StaticMemberExpression") &&
-    parent.property === node &&
-    !parent.computed
-  )
+  if (parent.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
-  if ((parent.type === "Property" || parent.type === "MethodDefinition") && parent.key === node)
-    return parent.computed || parent.shorthand;
+  if (parent.type === "Property" && parent.key === node) return parent.computed || parent.shorthand;
+  if (parent.type === "MethodDefinition" && parent.key === node) return parent.computed;
   if (parent.type === "PropertyDefinition" && parent.key === node) return parent.computed;
   return true;
 }
 
 function isGuardedGlobalRead(
   ctx: RuleContext,
-  node: AnyNode,
-  ancestors: AnyNode[],
-  isUnboundValue: (node: AnyNode) => boolean | undefined,
+  node: NodeOf<"Identifier">,
+  ancestors: Node[],
+  isUnboundValue: (node: Node) => boolean | undefined,
 ) {
   if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name) && node.name !== "navigator") return false;
   if (
@@ -310,7 +317,7 @@ function isGuardedGlobalRead(
     navigatorAvailability(ctx, navigatorMember(node, ancestors.at(-1))) === "unavailable"
   )
     return false;
-  let child = node;
+  let child: Node = node;
   for (let index = ancestors.length - 1; index >= 0; index--) {
     const parent = ancestors[index];
     if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
@@ -331,7 +338,7 @@ function isGuardedGlobalRead(
   return false;
 }
 
-function navigatorMember(node: AnyNode, parent: AnyNode): string | undefined {
+function navigatorMember(node: NodeOf<"Identifier">, parent: Node | undefined): string | undefined {
   if (node.name !== "navigator" || parent?.type !== "MemberExpression" || parent.object !== node)
     return;
   return parent.computed ? staticString(parent.property) : parent.property.name;
@@ -442,19 +449,19 @@ function hasExternalWorkersConfig(ctx: RuleContext) {
 }
 
 function testsGlobalPresence(
-  test: AnyNode,
+  test: Node,
   name: string,
   outcome: boolean,
-  isUnboundValue: (node: AnyNode) => boolean | undefined,
+  isUnboundValue: (node: Node) => boolean | undefined,
 ) {
   if (test.type !== "BinaryExpression") return false;
   const operator = test.operator;
   if (outcome ? operator !== "!==" && operator !== "!=" : operator !== "===" && operator !== "==")
     return false;
-  const isTypeofGlobal = (operand: AnyNode) =>
+  const isTypeofGlobal = (operand: Node) =>
     operand.type === "UnaryExpression" &&
     operand.operator === "typeof" &&
-    operand.argument?.type === "Identifier" &&
+    operand.argument.type === "Identifier" &&
     operand.argument.name === name &&
     isUnboundValue(operand.argument);
   return (
@@ -463,25 +470,15 @@ function testsGlobalPresence(
   );
 }
 
-function walk(
-  node: AnyNode,
-  ancestors: AnyNode[],
-  visit: (node: AnyNode, ancestors: AnyNode[]) => void,
-): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, ancestors, visit);
-    return;
-  }
+/** Visits `node` and every node below it except type declarations, with the nodes above it. */
+function walk(node: Node, ancestors: Node[], visit: (node: Node, ancestors: Node[]) => void) {
   if (TYPE_DECLARATIONS.has(node.type)) return;
-  const isNode = typeof node.type === "string";
-  if (isNode) {
-    visit(node, ancestors);
-    ancestors.push(node);
-  }
+  visit(node, ancestors);
+  ancestors.push(node);
   for (const [key, value] of Object.entries(node)) {
-    if (SKIPPED_KEYS.has(key) || !value || typeof value !== "object") continue;
-    walk(value, ancestors, visit);
+    if (SKIPPED_KEYS.has(key)) continue;
+    const children: unknown[] = Array.isArray(value) ? value : [value];
+    for (const child of children) if (isNode(child)) walk(child, ancestors, visit);
   }
-  if (isNode) ancestors.pop();
+  ancestors.pop();
 }

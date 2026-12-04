@@ -1,5 +1,6 @@
 import { builtinModules } from "node:module";
 import { parse } from "@vue/compiler-sfc";
+import type { Expression } from "oxc-parser";
 import { relative, resolve } from "pathe";
 import type { ComponentUsageGraph, ImportGraph, RuleContext } from "../../../../core/index.js";
 import { isTransformedAppFile, runtimeReads } from "../../../../core/internal/auto-import-edges.js";
@@ -11,7 +12,7 @@ import {
   staticOptionValue,
 } from "../../../nitro/rules/nitro-static-config.js";
 import { excludesRuntime, scriptParents } from "./runtime-branches.js";
-import { AnyNode, NUXT_AUTO_IMPORTS, createRule, namePattern, report } from "./shared.js";
+import { NUXT_AUTO_IMPORTS, createRule, namePattern, report } from "./shared.js";
 import {
   boundaryFile,
   importSource,
@@ -23,8 +24,9 @@ import {
   staticString,
   TEST_FILE,
   type BoundaryFile,
+  type ImportNode,
 } from "./import-boundaries.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/shared/no-vue-or-nitro-context-in-shared";
 const RUNTIME_PACKAGES = new Set(["vue", "nuxt", "nuxt/app", "h3", "nitropack"]);
@@ -43,7 +45,7 @@ const POLYFILLED = new Set(
 const NODE_BUILTINS = new Set(builtinModules.filter((name) => !POLYFILLED.has(name)));
 
 type Problem = {
-  source: AnyNode;
+  source: Node;
   message: string;
   suggestion: string;
 };
@@ -53,7 +55,7 @@ const IMPORT_TYPES = [
   "ExportAllDeclaration",
   "ExportNamedDeclaration",
   "ImportExpression",
-];
+] as const;
 
 export const noVueOrNitroContextInShared = createRule({
   meta: {
@@ -82,12 +84,13 @@ export const noVueOrNitroContextInShared = createRule({
     const browserReachable =
       hasNodeDependency && graph && (await hasBrowserImporter(ctx, graph, importer));
     const nodeProblems: Problem[] = [];
-    const appImports: { source: AnyNode; specifier: string }[] = [];
+    const appImports: { source: Expression; specifier: string }[] = [];
     const emit = ({ source, message, suggestion }: Problem) =>
       report(ctx, source, RULE_ID, "error", "architecture", message, suggestion);
 
-    const visitImport = (node: AnyNode) => {
+    const visitImport = (node: ImportNode) => {
       const source = importSource(node);
+      if (!source) return;
       const specifier = staticString(source);
       if (!specifier || isTypeOnly(node)) return;
       if (isRuntimePackage(specifier)) {
@@ -109,7 +112,7 @@ export const noVueOrNitroContextInShared = createRule({
       }
     };
 
-    const visitEnv = (source: AnyNode) => {
+    const visitEnv = (source: NodeOf<"MemberExpression">) => {
       if (!isProcessEnvRead(ctx, source)) return;
       nodeProblems.push({
         source,
@@ -122,7 +125,7 @@ export const noVueOrNitroContextInShared = createRule({
 
     const finish = () => {
       if (!graph) return;
-      const firstProblem = nodeProblems[0];
+      const firstProblem = nodeProblems.at(0);
       if (firstProblem && browserReachable) {
         for (const problem of nodeProblems) emit(problem);
       } else if (firstProblem) {
@@ -148,7 +151,7 @@ export const noVueOrNitroContextInShared = createRule({
       }
     };
 
-    const visitCall = (node: AnyNode) => {
+    const visitCall = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       const name = ctx.helpers.getCalleeName(node);
       if (!name || !NUXT_AUTO_IMPORTS.has(name)) return;
       emit({
@@ -168,7 +171,10 @@ export const noVueOrNitroContextInShared = createRule({
   },
 });
 
-function hasRuntimeImport(script: AnyNode, matches: (specifier: string) => boolean) {
+function hasRuntimeImport(
+  script: RuleContext["file"]["scriptAst"],
+  matches: (specifier: string) => boolean,
+) {
   return scriptNodesOfType(script, ...IMPORT_TYPES).some((node) => {
     const specifier = staticString(importSource(node));
     return !!specifier && !isTypeOnly(node) && matches(specifier);
@@ -338,27 +344,25 @@ function isNodeImport(specifier: string) {
   return specifier.startsWith("node:") || NODE_BUILTINS.has(specifier);
 }
 
-function isProcessEnvMember(node: AnyNode) {
+function isProcessEnvMember(node: NodeOf<"MemberExpression">) {
   return (
-    (node.computed ? staticString(node.property) : node.property?.name) === "env" &&
-    node.object?.type === "Identifier" &&
+    (node.computed ? staticString(node.property) : node.property.name) === "env" &&
+    node.object.type === "Identifier" &&
     node.object.name === "process"
   );
 }
 
 // `process.env.NODE_ENV` is replaced at build time on both sides.
-function isProcessEnvRead(ctx: RuleContext, node: AnyNode) {
+function isProcessEnvRead(ctx: RuleContext, node: NodeOf<"MemberExpression">) {
   if (!isProcessEnvMember(node)) return false;
   if (ctx.helpers.isTypeOnlyContext(node) || ctx.helpers.hasLocalBinding(node.object)) return false;
   const parent = node.parent ?? parentOf(node);
   const access = parent?.type === "MemberExpression" && parent.object === node ? parent : node;
   if (isWriteOnly(access)) return false;
-  return (
-    access === node || node.computed || access.computed || access.property?.name !== "NODE_ENV"
-  );
+  return access === node || node.computed || access.computed || access.property.name !== "NODE_ENV";
 }
 
-function isWriteOnly(node: AnyNode) {
+function isWriteOnly(node: Node) {
   const parent = node.parent ?? parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node && parent.operator === "=") ||

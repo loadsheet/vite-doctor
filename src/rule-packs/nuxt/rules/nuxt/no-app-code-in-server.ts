@@ -1,6 +1,7 @@
+import type { Expression } from "oxc-parser";
 import { relative } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule, toPosixPath } from "./shared.js";
+import { createRule, toPosixPath } from "./shared.js";
 import {
   boundaryFile,
   importSource,
@@ -25,7 +26,7 @@ const DATA_FILE =
   /\.(?:json5?|css|s[ac]ss|less|styl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|txt|md|ya?ml|toml|csv)$/i;
 
 interface AppImport {
-  node: AnyNode;
+  node: Expression;
   specifier: string;
   target: string;
   resolved: string;
@@ -112,7 +113,8 @@ function appImportVisitor(
   if (importer?.side !== "server") return;
   return importVisitor((node) => {
     const source = importSource(node);
-    const specifier = source && staticString(source);
+    if (!source) return;
+    const specifier = staticString(source);
     if (!specifier || NUXT_OWNED.test(specifier)) return;
     const resolved = resolveSpecifier(ctx, specifier, importer);
     if (!resolved || DATA_FILE.test(resolved)) return;
