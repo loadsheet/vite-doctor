@@ -1,5 +1,6 @@
-import type { Expression, Program } from "oxc-parser";
+import type { Program } from "oxc-parser";
 import {
+  calleeName,
   isFunctionNode,
   parentOf,
   type FunctionNode,
@@ -88,7 +89,7 @@ export function isInsideDeferredFunction(
     );
     if (!uses.length) return false;
     return uses.every((call) => {
-      if (DEFERRED_CALLBACKS.has(calleeName(call)) && passes(call)) return true;
+      if (DEFERRED_CALLBACKS.has(calleeName(call) ?? "") && passes(call)) return true;
       if (isInsideCallback(call, DEFERRED_CALLBACKS)) return true;
       const caller = ownerFunction(call);
       if (!caller || caller.type === "Program") return false;
@@ -172,7 +173,7 @@ export function isInsideCallback(node: Node, names: Set<string>) {
       parent?.type === "CallExpression" &&
       parent.arguments.some((argument) => argument === current)
     ) {
-      if (names.has(calleeName(parent))) return true;
+      if (names.has(calleeName(parent) ?? "")) return true;
       if (calleeName(parent) === "watch" && parent.arguments[0] !== current) return true;
     }
   }
@@ -207,33 +208,4 @@ export function isWithin(node: Node, ancestor: Node | undefined) {
   for (let current: Node | undefined = node; current; current = parentOf(current))
     if (current === ancestor) return true;
   return false;
-}
-
-export function calleeName(call: Call): string {
-  return call.callee.type === "Identifier" ? call.callee.name : "";
-}
-
-/** The key of a non-computed property: `a` in `{ a: 1 }`, `"a"` and `1` for literal keys. */
-export function propertyName(property: Node): KeyValue | undefined {
-  if (property.type !== "Property" || property.computed) return undefined;
-  if (property.key.type === "Identifier") return property.key.name;
-  return property.key.type === "Literal" ? property.key.value : undefined;
-}
-
-export function unwrap(node: Node): Node;
-export function unwrap(node: Node | null | undefined): Node | null | undefined;
-export function unwrap(node: Node | null | undefined): Node | null | undefined {
-  let current: Node | Expression | null | undefined = node;
-  while (
-    current &&
-    (current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "ParenthesizedExpression")
-  )
-    current = current.expression;
-  return current;
-}
-
-export function isUndefined(node: Node) {
-  return node.type === "Identifier" && node.name === "undefined";
 }

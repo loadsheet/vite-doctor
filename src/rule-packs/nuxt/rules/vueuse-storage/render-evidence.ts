@@ -6,16 +6,19 @@ import { getRenderedReferences } from "../nuxt/execution-evidence.js";
 import { storageRendersOnServer } from "../nuxt/storage-render-context.js";
 import { isRenderedTemplateName } from "../nuxt/shared.js";
 import {
+  calleeName,
   isFunctionNode,
   isNode,
   parentOf,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
   type FunctionNode,
   type Node,
 } from "../../../../core/ast.js";
 import {
   boundIdentifier,
   type Call,
-  calleeName,
   DEFERRED_CALLBACKS,
   functionName,
   type Identifier,
@@ -28,8 +31,6 @@ import {
   memberOf,
   type Owner,
   ownerFunction,
-  propertyName,
-  unwrap,
 } from "./syntax.js";
 
 // Callbacks that run during setup and feed rendered state, so a storage read inside them
@@ -240,7 +241,7 @@ function readsStorageInSetup(
   const unwrapsRef =
     read?.type === "CallExpression" &&
     read.arguments[0] === node &&
-    ["unref", "toValue"].includes(calleeName(read));
+    ["unref", "toValue"].includes(calleeName(read) ?? "");
   if (
     !(memberOf(node, "value") || unwrapsRef) ||
     isWriteOnly(node) ||
@@ -308,7 +309,7 @@ function isRenderReference(
 }
 
 function isConsoleCall(call: Call) {
-  const callee = unwrap(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   return (
     callee.type === "MemberExpression" &&
     callee.object.type === "Identifier" &&
@@ -319,7 +320,7 @@ function isConsoleCall(call: Call) {
 function computedCall(fn: Node | undefined): Call | undefined {
   const parent = parentOf(fn);
   if (parent?.type === "CallExpression" && parent.arguments[0] === fn)
-    return RENDER_CALLBACKS.has(calleeName(parent)) ? parent : undefined;
+    return RENDER_CALLBACKS.has(calleeName(parent) ?? "") ? parent : undefined;
   if (parent?.type === "Property" && propertyName(parent) === "get" && parent.value === fn) {
     const object = parentOf(parent);
     const call = parentOf(object);
@@ -338,7 +339,7 @@ function isRenderCallback(fn: FunctionNode, ctx: RuleContext, identifiers: Ident
   return (
     parent?.type === "CallExpression" &&
     parent.arguments[0] === fn &&
-    EFFECT_CALLBACKS.has(calleeName(parent)) &&
+    EFFECT_CALLBACKS.has(calleeName(parent) ?? "") &&
     assignsState(fn, ctx, identifiers)
   );
 }
@@ -353,7 +354,7 @@ function assignsState(fn: FunctionNode, ctx: RuleContext, identifiers: Identifie
         : node.type === "UpdateExpression"
           ? node.argument
           : undefined;
-    const unwrapped = unwrap(target);
+    const unwrapped = unwrapExpression(target, TYPE_AND_PARENS);
     if (unwrapped?.type === "MemberExpression") assigns = true;
     if (unwrapped?.type === "Identifier" && isRenderedTemplateName(ctx, unwrapped.name)) {
       const declaration = identifiers.find((identifier) => {

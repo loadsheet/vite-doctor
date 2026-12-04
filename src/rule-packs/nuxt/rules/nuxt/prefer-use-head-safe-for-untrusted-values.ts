@@ -13,6 +13,7 @@ import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
 import {
   isFunctionNode,
   patternNames,
+  propertyName,
   unwrapExpression,
   TYPE_AND_PARENS,
   type Node,
@@ -218,7 +219,7 @@ function someValue(
     const [key, ...rest] = path;
     let nextDepth = depth + 1;
     for (const entry of node.properties.toReversed()) {
-      if (entry.type === "Property" && propertyName(entry) === key)
+      if (entry.type === "Property" && propertyName(entry, TYPE_AND_PARENS) === key)
         return someValue(ctx, entry.value, rest, visit, nextDepth, bindings);
       if (entry.type === "SpreadElement") {
         let missing = 0;
@@ -330,7 +331,7 @@ function hasUntrustedHeadField(ctx: RuleContext, head: Node | undefined): boolea
     return node.properties.some((entry) => {
       if (entry.type === "SpreadElement")
         return someValue(ctx, entry.argument, [], visit, depth + 1, bindings);
-      const key = propertyName(entry);
+      const key = propertyName(entry, TYPE_AND_PARENS);
       if (key && ESCAPED_HEAD_FIELDS.has(key)) return false;
       if (key === "meta")
         return someValue(ctx, entry.value, [], metaVisitor(ctx), depth + 1, bindings);
@@ -405,7 +406,7 @@ function arrayVisitor(
 function tagProperty(entry: NodeOf<"ObjectExpression">, name: string): Node | undefined {
   return entry.properties.findLast((property): property is ObjectProperty => {
     if (property.type !== "Property") return false;
-    const key = propertyName(property);
+    const key = propertyName(property, TYPE_AND_PARENS);
     return name === "http-equiv"
       ? key?.toLowerCase() === "http-equiv" || key === "httpEquiv"
       : key === name;
@@ -425,7 +426,7 @@ function isEscapedMetaEntry(entry: Node | undefined): entry is NodeOf<"ObjectExp
     entry?.type === "ObjectExpression" &&
     entry.properties.every((property) => {
       if (property.type !== "Property") return false;
-      const key = propertyName(property);
+      const key = propertyName(property, TYPE_AND_PARENS);
       if (key === undefined) return false;
       if (ESCAPED_META_FIELDS.has(key.toLowerCase())) return true;
       const value = unwrapExpression(property.value, TYPE_AND_PARENS);
@@ -542,7 +543,9 @@ function isFixedValue(input: Node | null | undefined): boolean {
   if (node.type === "ObjectExpression")
     return node.properties.every(
       (entry) =>
-        entry.type === "Property" && propertyName(entry) !== undefined && isFixedValue(entry.value),
+        entry.type === "Property" &&
+        propertyName(entry, TYPE_AND_PARENS) !== undefined &&
+        isFixedValue(entry.value),
     );
   if (node.type === "ArrayExpression") return node.elements.every(isFixedValue);
   if (node.type === "ConditionalExpression")
@@ -593,15 +596,8 @@ function bindingPath(pattern: Node, name: string): string[] | undefined {
       (property): property is BindingProperty =>
         property.type === "Property" && patternNames(property.value).includes(name),
     );
-    const key = propertyName(entry);
+    const key = propertyName(entry, TYPE_AND_PARENS);
     const rest = entry && bindingPath(entry.value, name);
     if (key !== undefined && rest) return [key, ...rest];
   }
-}
-
-function propertyName(property: Node | undefined): string | undefined {
-  if (property?.type !== "Property") return undefined;
-  return !property.computed && property.key.type === "Identifier"
-    ? property.key.name
-    : staticRequestString(property.key);
 }

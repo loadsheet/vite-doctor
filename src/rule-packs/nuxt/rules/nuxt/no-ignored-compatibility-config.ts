@@ -1,6 +1,6 @@
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { parentOf, propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export const noIgnoredCompatibilityConfig = createRule({
   meta: {
@@ -81,11 +81,4 @@ function unwrapParent(node: Node | undefined): Node | undefined {
     current = parentOf(current);
   }
   return current;
-}
-
-// Unlike core propertyName, a computed `[name]` key still reads as `name`.
-function propertyName(node: NodeOf<"Property">): string | null {
-  if (node.key.type === "Identifier") return node.key.name;
-  if (node.key.type === "Literal" && typeof node.key.value === "string") return node.key.value;
-  return null;
 }

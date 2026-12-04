@@ -1,4 +1,4 @@
-import type { BindingProperty, Expression } from "oxc-parser";
+import type { Expression } from "oxc-parser";
 import { resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
@@ -8,7 +8,13 @@ import { isRuntimeAppFile, nuxtSourcePath, resolveSameFile } from "./file-classi
 import { isNuxtAppExport, isVueLifecycleExport } from "./nuxt-app-binding.js";
 import { excludesRuntime, isInlineCallback, scriptParents } from "./runtime-branches.js";
 import { createRule, toPosixPath } from "./shared.js";
-import { declaredVariables, scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  declaredVariables,
+  memberName,
+  propertyName,
+  scopeNode,
+  type Node,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/runtime/no-private-runtime-config-in-client";
 const GAP_SOURCE = "vite-doctor/nuxt-private-runtime-config";
@@ -167,7 +173,7 @@ function clientReads(
   const readsOf = (value: Node) => {
     const parent = outerParent(parents, value);
     if (parent?.type === "MemberExpression" && parent.object === skipWrappers(parents, value)) {
-      const key = memberKey(parent);
+      const key = memberName(parent);
       if (key) reads.push({ key, node: parent });
       return;
     }
@@ -176,7 +182,7 @@ function clientReads(
     if (parent.id.type === "ObjectPattern") {
       for (const property of parent.id.properties) {
         if (property.type !== "Property") continue;
-        const key = propertyKey(property);
+        const key = propertyName(property);
         if (key) reads.push({ key, node: property.key });
       }
       return;
@@ -224,20 +230,6 @@ function skipWrappers(parents: ReadonlyMap<Node, Node>, node: Node): Node {
   )
     current = parent;
   return current;
-}
-
-function memberKey(node: NodeOf<"MemberExpression">): string | undefined {
-  if (!node.computed) return node.property.type === "Identifier" ? node.property.name : undefined;
-  return node.property.type === "Literal" && typeof node.property.value === "string"
-    ? node.property.value
-    : undefined;
-}
-
-function propertyKey(node: BindingProperty): string | undefined {
-  if (!node.computed && node.key.type === "Identifier") return node.key.name;
-  return node.key.type === "Literal" && typeof node.key.value === "string"
-    ? node.key.value
-    : undefined;
 }
 
 function isRequestEvent(

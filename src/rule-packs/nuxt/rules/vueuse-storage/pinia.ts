@@ -12,19 +12,15 @@ import { storageRendersOnServer } from "../nuxt/storage-render-context.js";
 import { isRenderedTemplateName } from "../nuxt/shared.js";
 import {
   parentOf,
+  propertyName,
   scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
   type FunctionNode,
   type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
-import {
-  type Call,
-  type Identifier,
-  type KeyValue,
-  ownerFunction,
-  propertyName,
-  unwrap,
-} from "./syntax.js";
+import { type Call, type Identifier, type KeyValue, ownerFunction } from "./syntax.js";
 
 type ReferenceOf = (identifier: Identifier) => ScopeReference | undefined;
 
@@ -36,7 +32,7 @@ export function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf): P
     !!nuxt?.autoImportEnabled && isTransformedAppFile(ctx.file.path, ctx.file.relativePath, nuxt);
   return (call, name) => {
     if (call?.type !== "CallExpression" || call.optional) return false;
-    const callee = unwrap(call.callee);
+    const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
     const binding = resolvedCalleeImport(
       callee,
       (identifier) => {
@@ -80,7 +76,7 @@ export function returnedStorage(
     node: Node | null | undefined,
     seen = new Set<number>(),
   ): "ref" | "marked" | "delegated" | undefined {
-    const value = unwrap(node);
+    const value = unwrapExpression(node, TYPE_AND_PARENS);
     if (!value || seen.has(value.start)) return undefined;
     if (value.type === "CallExpression" && value.start === call.start && value.end === call.end)
       return "ref";
@@ -91,13 +87,13 @@ export function returnedStorage(
     }
     const definition = constDefinition(value, referenceOf);
     if (!definition || definition.start >= value.start) return undefined;
-    const init = unwrap(definition.init);
+    const init = unwrapExpression(definition.init, TYPE_AND_PARENS);
     if (definition.id.type === "Identifier") return trace(init, seen);
     if (
       definition.id.type === "ObjectPattern" &&
       init?.type === "CallExpression" &&
       init.arguments.some((arg) => {
-        const object = unwrap(arg);
+        const object = unwrapExpression(arg, TYPE_AND_PARENS);
         return (
           object.type === "ObjectExpression" &&
           object.properties.some(
@@ -120,14 +116,19 @@ export function returnedStorage(
       isPiniaCall(candidate, "skipHydrate") &&
       trace(candidate.arguments[0]) === "ref",
   )?.start;
-  const results = block ? setupReturns.map((node) => unwrap(node.argument)) : [unwrap(setup.body)];
+  const results = block
+    ? setupReturns.map((node) => unwrapExpression(node.argument, TYPE_AND_PARENS))
+    : [unwrapExpression(setup.body, TYPE_AND_PARENS)];
   const keys = new Set<KeyValue>();
   let unprotected = false;
   let delegated = false;
   for (const result of results) {
     if (!result) continue;
     const definition = constDefinition(result, referenceOf);
-    const object = definition?.id.type === "Identifier" ? unwrap(definition.init) : result;
+    const object =
+      definition?.id.type === "Identifier"
+        ? unwrapExpression(definition.init, TYPE_AND_PARENS)
+        : result;
     if (object?.type !== "ObjectExpression") continue;
     for (const property of object.properties) {
       if (property.type !== "Property" || property.kind !== "init") continue;
@@ -189,7 +190,7 @@ export async function storeKeysReachRender(
     });
     const rendered = declarators.some((node) => {
       if (node.id.type !== "Identifier") return false;
-      const call = unwrap(node.init);
+      const call = unwrapExpression(node.init, TYPE_AND_PARENS);
       if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return false;
       const reference = scope.references.get(call.callee);
       if (!reference || reference.from.type !== "module") return false;

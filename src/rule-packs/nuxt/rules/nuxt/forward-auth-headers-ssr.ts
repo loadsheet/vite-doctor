@@ -18,6 +18,7 @@ import {
   parentOf,
   patternNames,
   propertyIdentifier,
+  propertyName,
   unwrapExpression,
   walk,
   TYPE_AND_PARENS,
@@ -276,12 +277,6 @@ function isAuthSensitiveInternalApi(url: string): boolean {
   return /\/api\/(?:auth|admin|account|user|users|me|profile|session|feedback|agent|private|billing|settings)(?:\/|$)/i.test(
     url,
   );
-}
-
-function propertyName(property: NodeOf<"Property">): string | undefined {
-  const { key } = property;
-  if (!property.computed && key.type === "Identifier") return key.name;
-  return key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
 }
 
 function isCredentialHeader(name: string | undefined): boolean {
