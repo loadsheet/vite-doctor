@@ -445,6 +445,7 @@ async function reviewCandidate(
           file: resolve(root, citation.path),
           message: `Review evidence at line ${citation.line}`,
           range: citationRange(
+            // Every citation points into one of the `sources` the review read.
             sources.find((source) => source.path === citation.path)!.text,
             citation.line,
           ),
@@ -624,6 +625,7 @@ function localImports(
           dialect: scopeDialect(file),
           sourceType: "module",
         });
+        // scope-manager sets `globalScope` once it has analyzed a program.
         for (const reference of scopeManager.globalScope!.through) {
           if (!reference.isValueReference || !reference.isRead()) continue;
           const from = autoImports.get(reference.identifier.name);

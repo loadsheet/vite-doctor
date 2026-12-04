@@ -114,11 +114,11 @@ export function defineDoctorDiagnostics<const Entries extends readonly DoctorDia
       ];
     }),
   );
-  // The loop above gave every code and Rule ID in `entries` its key, so the records are complete.
   return {
-    codesByRuleId: Object.fromEntries(codesByRuleId) as Record<RuleId, Code>,
-    codesByRuleIdAll: Object.fromEntries(codesByRuleIdAll) as Record<RuleId, Code[]>,
-    docsByCode: docsByCode as Record<Code, string | undefined>,
+    // The loop above gave every Rule ID and code in `entries` its key, so the records are complete.
+    codesByRuleId: Object.fromEntries(codesByRuleId) as Record<RuleId, Code>, // complete
+    codesByRuleIdAll: Object.fromEntries(codesByRuleIdAll) as Record<RuleId, Code[]>, // complete
+    docsByCode: docsByCode as Record<Code, string | undefined>, // complete
     // nostics keys its handles by the codes object, whose keys are exactly `Code`.
     diagnostics: defineNosticsDiagnostics({ codes }) as {
       readonly [Key in Code]: DoctorDiagnosticHandle;

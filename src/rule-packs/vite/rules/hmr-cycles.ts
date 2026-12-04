@@ -4,12 +4,13 @@ import {
   type ComponentNode,
   type ComponentUsageGraph,
   type ImportGraphEdge,
+  type ResolvedImportGraphEdge,
   type RuleContext,
 } from "../../../core/index.js";
 import { isTransformedAppFile } from "../../../core/internal/auto-import-edges.js";
 import { tagCandidates } from "../../../core/internal/component-facts.js";
 import { walkAstFacts } from "../../../core/internal/facts.js";
-import { computeSccs } from "../../../core/internal/import-graph.js";
+import { computeSccs, isResolvedEdge } from "../../../core/internal/import-graph.js";
 import { parseScriptResult } from "../../../core/internal/script.js";
 import { analyzeScript } from "../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
@@ -46,14 +47,19 @@ export const noCircularImportAtHmrBoundary = createRule({
         // and literal import() that survives TypeScript's type erasure.
         const successors = new Map<string, HmrImportEdge[]>();
         for (const edge of graph.edges) {
-          if (edge.clientReachable === false || !edge.to || edge.to === edge.from || edge.typeOnly)
+          if (
+            edge.clientReachable === false ||
+            !isResolvedEdge(edge) ||
+            edge.to === edge.from ||
+            edge.typeOnly
+          )
             continue;
           const list = successors.get(edge.from);
           if (list) list.push(edge);
           else successors.set(edge.from, [edge]);
         }
         const groups = computeSccs(graph.files, (file) =>
-          (successors.get(file) ?? []).map((edge) => edge.to!),
+          (successors.get(file) ?? []).map((edge) => edge.to),
         )
           .filter((group) => group.length > 1)
           .map((group) => [...group].sort())
@@ -70,7 +76,7 @@ export const noCircularImportAtHmrBoundary = createRule({
           const [edge, back] = [loop[0], loop[1]];
           const clientUnverified =
             ctx.project.nuxt && loop.some((item) => item.clientReachable === undefined);
-          const boundary = edge.to!;
+          const boundary = edge.to;
           const steps = [...loop.map((item) => path(item.from)), path(edge.from)].join(" → ");
           const kind = boundary.endsWith(".vue")
             ? "a Vue SFC, which @vitejs/plugin-vue makes accept its own updates in dev"
@@ -89,9 +95,9 @@ export const noCircularImportAtHmrBoundary = createRule({
               why: `Circular import through the HMR boundary ${path(boundary)}: ${steps}. ${path(boundary)} is ${kind}. ${clientUnverified ? "The source graph does not establish that this whole loop runs in the browser. If it does, an edit that reaches this boundary can trigger a circular HMR update." : `When an edit inside this cycle reaches it, Vite marks the update as within a circular import, and the browser re-imports ${path(boundary)}, which can re-run modules of the cycle.`} If that re-import throws, for example because a module reads a binding of the cycle before it is initialized, Vite reloads the whole page instead of applying the update.`,
               fix: componentRecursion
                 ? `Preserve the recursive render. If edits reload the page, ${ctx.project.nuxt ? "register one component globally in a Nuxt app plugin under a name Nuxt does not auto-import" : "register one component globally from an app entry"} and replace its local import with a render by that registered name. Vite tracks lazy imports for HMR too, so changing only the import to defineAsyncComponent does not break the cycle.`
-                : back.to!.endsWith(".vue")
+                : back.to.endsWith(".vue")
                   ? `Check how the component imported at ${backAt} is used before changing the cycle. Doctor did not establish the render path for the full loop. If edits reload the page, break an edge without changing what the app renders, for example by extracting shared logic into a module outside the cycle. Vite tracks lazy imports for HMR too, so making an import lazy does not break the cycle.`
-                  : `Remove the ${dependency} that leads from ${path(boundary)} back into the cycle: ${backAt} ${back.kind === "auto-import" ? EDGE_VERB[back.kind] : "imports"} '${back.specifier}'. Move what ${path(boundary)} needs from ${path(back.to!)} into a module that imports neither, or ${alternative}. Loading ${path(boundary)} lazily with import() does not help: Vite records dynamic imports as importers for HMR, so the loop stays. Do not decline HMR with import.meta.hot.decline() or suppress this Diagnostic to hide the cycle.`,
+                  : `Remove the ${dependency} that leads from ${path(boundary)} back into the cycle: ${backAt} ${back.kind === "auto-import" ? EDGE_VERB[back.kind] : "imports"} '${back.specifier}'. Move what ${path(boundary)} needs from ${path(back.to)} into a module that imports neither, or ${alternative}. Loading ${path(boundary)} lazily with import() does not help: Vite records dynamic imports as importers for HMR, so the loop stays. Do not decline HMR with import.meta.hot.decline() or suppress this Diagnostic to hide the cycle.`,
               sources: edge.range
                 ? [`${edge.from}:${edge.range.line}:${edge.range.column}`]
                 : undefined,
@@ -102,7 +108,7 @@ export const noCircularImportAtHmrBoundary = createRule({
               related: loop.map((item) => ({
                 file: item.from,
                 ...(item.range ? { range: item.range } : {}),
-                message: `${EDGE_VERB[item.kind]} '${item.specifier}' → ${path(item.to!)}`,
+                message: `${EDGE_VERB[item.kind]} '${item.specifier}' → ${path(item.to)}`,
               })),
               // Keyed on the group rather than the loop, so reordering imports keeps baselined findings.
               fingerprint: sha256(`${RULE_ID}:${files.map(path).join("\n")}`),
@@ -280,7 +286,7 @@ function renderChoice(node: Node, matches: (identifier: NodeOf<"Identifier">) =>
   }
 }
 
-type HmrImportEdge = ImportGraphEdge;
+type HmrImportEdge = ResolvedImportGraphEdge;
 
 const EDGE_VERB: Record<HmrImportEdge["kind"], string> = {
   import: "imports",
@@ -351,7 +357,7 @@ function loopThroughBoundary(
     if (found && (!loop || found.length < loop.length)) loop = found;
   }
   if (!loop?.length) return undefined;
-  const intoBoundary = (edge: ImportGraphEdge) => boundaries.has(edge.to!);
+  const intoBoundary = (edge: HmrImportEdge) => boundaries.has(edge.to);
   const fromLowerLayer = loop.findIndex((edge) => intoBoundary(edge) && !boundaries.has(edge.from));
   const start = fromLowerLayer >= 0 ? fromLowerLayer : loop.findIndex(intoBoundary);
   return [...loop.slice(start), ...loop.slice(0, start)];
@@ -368,12 +374,12 @@ function shortestLoopThrough(
     const next: string[] = [];
     for (const file of frontier) {
       for (const edge of successors.get(file) ?? []) {
-        const target = edge.to!;
+        const target = edge.to;
         if (!group.has(target)) continue;
         if (target === start) {
           const loop = [edge];
           for (let at = file; at !== start;) {
-            const previous = via.get(at)!;
+            const previous = via.get(at)!; // each file reached after `start` has its edge in `via`
             loop.unshift(previous);
             at = previous.from;
           }

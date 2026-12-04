@@ -27,7 +27,8 @@ function getLineStarts(source: string): number[] {
   if (!lineStarts) {
     lineStarts = computeLineStarts(source);
     if (lineStartsBySource.size >= MAX_CACHED_SOURCES) {
-      lineStartsBySource.delete(lineStartsBySource.keys().next().value!);
+      const oldest = lineStartsBySource.keys().next().value;
+      if (oldest !== undefined) lineStartsBySource.delete(oldest);
     }
     lineStartsBySource.set(source, lineStarts);
   }

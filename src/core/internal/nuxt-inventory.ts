@@ -272,7 +272,8 @@ function keyedComposables(root: string, entries: unknown[] = []): NuxtKeyedCompo
     const { name, source } =
       typeof entry === "string"
         ? { name: entry, source: undefined }
-        : ((entry ?? {}) as { name?: unknown; source?: unknown });
+        : // Boundary: manifest JSON; both fields are checked below.
+          ((entry ?? {}) as { name?: unknown; source?: unknown });
     if (typeof name !== "string" || !IDENTIFIER_RE.test(name)) return [];
     return typeof source === "string" ? [{ name, source: resolve(root, source) }] : [{ name }];
   });

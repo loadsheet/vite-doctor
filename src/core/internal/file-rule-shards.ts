@@ -243,8 +243,9 @@ export async function runFileRuleShard(
   const registry = await collectRulePacks(extensions);
   const offered = new Set(plan.ruleKeys);
   const keys = ruleKeys(registry, registry.rules, plan.contextKey);
+  // ruleKeys keyed every Rule in registry.rules.
   const rules = registry.rules.filter((rule) => offered.has(keys.get(rule)!));
-  send({ keys: rules.map((rule) => keys.get(rule)!) });
+  send({ keys: rules.map((rule) => keys.get(rule)!) }); // keyed, as above
 
   const cache = new CapturingCache(plan.root);
   const handlesByPath: ScanSession["handlesByPath"] = new Map();
@@ -295,7 +296,7 @@ export async function runFileRuleShard(
   send({
     files: [...cache.results].map(([path, results]) => ({
       path,
-      hash: handlesByPath.get(path)!.hash,
+      hash: handlesByPath.get(path)!.hash, // the cache records results only for parsed handles
       results: Object.fromEntries(results),
     })),
     ruleTimings: [...session.ruleTimings],

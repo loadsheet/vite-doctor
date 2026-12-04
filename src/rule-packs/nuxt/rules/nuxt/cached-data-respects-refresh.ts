@@ -168,7 +168,8 @@ function granularCachedDataGate(ctx: RuleContext): Gate | null {
       : null;
   }
   const nuxt = ctx.project.runtimeGraph?.packages.nuxt;
-  const version = nuxt?.state === "resolved" && valid(nuxt.version) ? nuxt.version! : undefined;
+  const version =
+    nuxt?.state === "resolved" && nuxt.version && valid(nuxt.version) ? nuxt.version : undefined;
   // Nuxt 3.17 added the flag; before it, getCachedData only ran for the first load.
   if (version && lt(version, "3.17.0")) return null;
   if (flag) {

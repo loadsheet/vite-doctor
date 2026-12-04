@@ -20,14 +20,14 @@ export function evaluateRuleApplicability(
   rule: DoctorRule,
   project: ProjectInfo,
 ): ApplicabilityResult {
-  const requirements = {
+  const requirements: Partial<Record<RuntimePackageName, string>> = {
     ...rule.meta.frameworkVersions,
     ...rule.meta.applicability?.runtimes,
-  } as Partial<Record<RuntimePackageName, string>>;
+  };
   const results = Object.entries(requirements).map(([runtime, range]) =>
     evaluateRuntimeRange(
       project,
-      runtime as RuntimePackageName,
+      runtime as RuntimePackageName, // Object.entries widens the keys of `requirements`
       range,
       rule.meta.applicability?.includePrerelease,
     ),
@@ -69,6 +69,7 @@ export function projectWorkspacePackages(project: ProjectInfo): WorkspacePackage
       {
         root: ".",
         framework: project.framework,
+        // Boundary: the inventory is untyped JSON; its `packages` entry maps names to versions.
         packages: (project.inventory?.packages ?? {}) as Record<string, string>,
         declaredRuntimes: declaredRuntimes({ dependencies: project.inventory?.packages }),
       },
@@ -99,14 +100,13 @@ function evaluateWorkspacePackageActivation(
 ): ApplicabilityResult {
   const activation = pack.activation;
   if (!activation) return active();
+  const frameworks = activation.frameworks;
   if (
-    activation.frameworks &&
-    !packageFrameworks(workspacePackage).some((framework) =>
-      activation.frameworks!.includes(framework),
-    )
+    frameworks &&
+    !packageFrameworks(workspacePackage).some((framework) => frameworks.includes(framework))
   ) {
     return inactive(
-      `Rule Pack ${pack.name} requires a ${activation.frameworks.join(" or ")} workspace package.`,
+      `Rule Pack ${pack.name} requires a ${frameworks.join(" or ")} workspace package.`,
     );
   }
   if (activation.nuxt && workspacePackage.framework !== "nuxt") {

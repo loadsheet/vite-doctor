@@ -6,9 +6,9 @@ export function isCachedFileFacts(value: unknown): value is FileFacts {
     integer(value.fileId) &&
     typeof value.path === "string" &&
     typeof value.relativePath === "string" &&
-    ["app", "layer", "module"].includes(value.sourceKind as string) &&
+    oneOf(value.sourceKind, ["app", "layer", "module"]) &&
     optionalString(value.moduleName) &&
-    ["ts", "tsx", "js", "jsx", "vue", "md", "mdc", "unknown"].includes(value.lang as string) &&
+    oneOf(value.lang, ["ts", "tsx", "js", "jsx", "vue", "md", "mdc", "unknown"]) &&
     typeof value.fileHash === "string" &&
     (value.sfc === undefined ||
       (record(value.sfc) &&
@@ -90,7 +90,7 @@ function componentFacts(value: unknown): boolean {
         facts(
           root.branches,
           (branch) =>
-            ["element", "component", "slot", "fragment", "text"].includes(branch.kind as string) &&
+            oneOf(branch.kind, ["element", "component", "slot", "fragment", "text"]) &&
             optionalString(branch.tag),
         ),
     ) &&
@@ -183,7 +183,11 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function integer(value: unknown, minimum = 0): boolean {
+function oneOf(value: unknown, options: readonly string[]): boolean {
+  return typeof value === "string" && options.includes(value);
+}
+
+function integer(value: unknown, minimum = 0): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
 }
 
@@ -216,7 +220,7 @@ function optionalRange(value: unknown): boolean {
     (record(value) &&
       integer(value.start) &&
       integer(value.end) &&
-      (value.end as number) >= (value.start as number) &&
+      value.end >= value.start &&
       integer(value.line, 1) &&
       integer(value.column, 1))
   );

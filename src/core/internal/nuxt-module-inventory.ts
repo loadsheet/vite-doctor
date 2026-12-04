@@ -182,7 +182,7 @@ function packageEntryTargets(packageJson: ModulePackageJson): string[] {
   const exportsField = packageJson.exports;
   const rootExport =
     exportsField && typeof exportsField === "object" && "." in exportsField
-      ? (exportsField as Record<string, unknown>)["."]
+      ? exportsField["."]
       : exportsField;
   collectStrings(rootExport, targets);
   return targets;

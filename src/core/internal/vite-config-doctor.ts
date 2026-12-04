@@ -8,6 +8,7 @@ import { analyzeScriptProgram, type ScopeReference } from "./script-scope.js";
 import {
   moduleExportName,
   propertyKeyOrIndex,
+  scopeNode,
   unwrapExpression,
   TYPE_AND_PARENS,
   type FunctionNode,
@@ -112,7 +113,7 @@ export function readViteConfigDoctor(
   if (property.kind !== "init" || property.method || property.shorthand) {
     throw notLiteral(source, property, "must be a plain property with a literal value");
   }
-  let value: Node = unwrapExpression(property.value as Node, TYPE_AND_PARENS);
+  let value: Node = unwrapExpression(property.value, TYPE_AND_PARENS);
   const argument = helperArgument(value, doctorHelpers);
   if (argument) value = unwrapExpression(argument, TYPE_AND_PARENS);
   const literal = toLiteral(value, source);
@@ -284,13 +285,13 @@ function topLevelConstValue(
       (reference) =>
         reference.isValueReference &&
         !reference.init &&
-        reference.identifier !== (identifier as unknown),
+        scopeNode(reference.identifier) !== identifier,
     )
   )
     return undefined;
-  const declaration = body.find((statement) => statement === (definition.parent as unknown));
+  const declaration = body.find((statement) => statement === scopeNode(definition.parent));
   if (declaration?.type !== "VariableDeclaration") return undefined;
-  const declarator = declaration.declarations.find((item) => item === (definition.node as unknown));
+  const declarator = declaration.declarations.find((item) => item === scopeNode(definition.node));
   if (declarator?.id.type !== "Identifier" || !declarator.init) return undefined;
   return unwrapExpression(declarator.init, TYPE_AND_PARENS);
 }

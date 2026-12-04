@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { relative } from "pathe";
 import { githubAnnotations as annotate, type DiagnosticRecord } from "readerly";
-import type { Diagnostic, DoctorReportFormat, DoctorRunResult } from "../primitives.js";
+import type {
+  Diagnostic,
+  DoctorReportFormat,
+  DoctorRunResult,
+  SourceRange,
+} from "../primitives.js";
 import type { ReportReader } from "./agent-runtime.js";
 import { lineColumnAt } from "./line-index.js";
 import { reportOrder } from "./report-order.js";
@@ -46,16 +51,15 @@ export function githubAnnotations(
 function location(diagnostic: Diagnostic): Partial<DiagnosticRecord> {
   if (!diagnostic.range) return {};
   const { line, column } = diagnostic.range;
-  const end = rangeEnd(diagnostic);
+  const end = rangeEnd(diagnostic.file, diagnostic.range);
   return { line, column, ...(end ? { endLine: end.line, endColumn: end.column } : {}) };
 }
 
-function rangeEnd(diagnostic: Diagnostic): { line: number; column: number } | undefined {
-  const range = diagnostic.range!;
+function rangeEnd(file: string, range: SourceRange): { line: number; column: number } | undefined {
   if (range.end <= range.start) return undefined;
   let source: string;
   try {
-    source = readFileSync(diagnostic.file, "utf8");
+    source = readFileSync(file, "utf8");
   } catch {
     return undefined;
   }

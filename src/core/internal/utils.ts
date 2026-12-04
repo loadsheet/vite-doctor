@@ -26,6 +26,7 @@ export function nativeMatch(value: string, pattern: string): boolean {
 
 /** Offsets of a script node (`start`/`end` or `range`) or a template node (`loc`). */
 export function nodeOffsets(node: unknown): { start: number; end: number } | undefined {
+  // Boundary: script and template nodes keep offsets in different fields; each is checked below.
   const value = node as {
     start?: number;
     end?: number;
