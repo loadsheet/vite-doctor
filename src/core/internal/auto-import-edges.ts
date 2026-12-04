@@ -223,16 +223,19 @@ function enqueueDependencies(
   }
 }
 
-/** Collects app edges of files neither walk reached, unless Nitro may run them on the server. */
+/** Collects app edges or possible shared uses for files neither runtime walk reached. */
 async function collectUnqueuedFiles(state: Collection): Promise<void> {
   for (const fact of state.session.facts) {
     if (state.appFiles.has(fact.fileId) || state.serverFiles.has(fact.fileId)) continue;
     const nuxt = projectOf(state, fact);
     if (!nuxt) continue;
-    if (hasUncertainRuntime(fact, nuxt, state.scanTargets.get(nuxt))) {
-      // Nuxt's shared directory is built into both the app and Nitro, so each registry reads the file.
-      if (nuxt.manifest?.sharedScanRoots.some((dir) => fact.path.startsWith(`${dir}/`))) {
-        await collectFile(state, fact, true, false);
+    if (isNitroScanned(fact, nuxt, state.scanTargets.get(nuxt))) {
+      if (isSharedAutoImportFile(fact, nuxt)) {
+        await collectFile(state, fact, true, false, true);
+        await collectFile(state, fact, false, false, true);
+        continue;
+      }
+      if (nuxt.manifest?.appScanRoots.some((dir) => fact.path.startsWith(`${dir}/`))) {
         await collectFile(state, fact, false, false);
         continue;
       }
@@ -271,6 +274,7 @@ async function collectFile(
   fact: FileFacts,
   server: boolean,
   followDependencies: boolean,
+  possibleRuntime = false,
 ): Promise<void> {
   const handle = state.session.handlesByPath.get(fact.path);
   const nuxt = handle?.project.nuxt;
@@ -314,12 +318,20 @@ async function collectFile(
       imports.filter(({ elidable }) => elidable).map(({ local }) => local),
     );
     for (const { name, local, start, end, elidable } of imports)
-      addEdge(state, file, name, start, end, elidable && !used.has(local));
+      addEdge(state, file, name, start, end, elidable && !used.has(local), possibleRuntime);
   }
   if (eligible !== false) {
     for (const reference of runtimeReads(scope, script.setup)) {
       const [start, end] = reference.identifier.range;
-      addEdge(state, file, reference.identifier.name, start, end, false, eligible === undefined);
+      addEdge(
+        state,
+        file,
+        reference.identifier.name,
+        start,
+        end,
+        false,
+        possibleRuntime || eligible === undefined,
+      );
     }
   }
 }
@@ -610,7 +622,14 @@ function isAppEntry(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
   ].some((dir) => /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, fact.path)));
 }
 
-function hasUncertainRuntime(
+function isSharedAutoImportFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
+  return nuxt.layers.some((layer) => {
+    const shared = resolve(layer.root, layer.sharedDir ?? "shared");
+    return fact.path.startsWith(`${shared}/utils/`) || fact.path.startsWith(`${shared}/types/`);
+  });
+}
+
+function isNitroScanned(
   fact: FileFacts,
   nuxt: NuxtProjectInfo,
   scanTargets: ReadonlySet<number | undefined> | undefined,
@@ -619,7 +638,6 @@ function hasUncertainRuntime(
   return Boolean(
     nitro?.enabled &&
     nuxt.manifest?.isCurrent &&
-    !nuxt.manifest.appScanRoots.some((dir) => fact.path.startsWith(`${dir}/`)) &&
     (scanTargets?.has(fact.fileId) ||
       nitro.scanDirs?.some((dir) => fact.path.startsWith(`${dir}/`))),
   );
