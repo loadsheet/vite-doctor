@@ -27,7 +27,10 @@ import {
 
 export { createRule };
 
-/** An `IsGlobal` for code that resolves no scopes: every `undefined` identifier is the global. */
+/**
+ * An `IsGlobal` that takes every `undefined` identifier as the global, for code that resolves no
+ * scopes or where no app shadows `undefined`.
+ */
 export const unscoped: IsGlobal = () => true;
 export { toPosixPath } from "../../../../core/project-paths.js";
 export {

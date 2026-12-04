@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
 import type { RuleFileSystem, SfcBlockHashes, SfcHandle, SourceRange } from "../primitives.js";
 import { loadTypeScript, loadVueCompilerSfc } from "./lazy-parsers.js";
@@ -6,6 +5,7 @@ import { lineColumnAt } from "./line-index.js";
 import { parseScriptResult, type ScriptParseLang } from "./script.js";
 import type { ScriptProgram } from "../syntax-types.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS, templateAstFromDescriptor } from "./template.js";
+import { sha256 } from "./utils.js";
 
 // Boundary: a dynamic `import()` of a computed specifier is typed `any`; callers name the module type.
 export const optionalImport = <T>(specifier: string) =>
@@ -315,8 +315,4 @@ function vueScriptLang(blocks: SFCScriptBlock[]): ScriptParseLang {
 
 function rangeFromOffset(source: string, offset: number): SourceRange {
   return { start: offset, end: offset, ...lineColumnAt(source, offset) };
-}
-
-function sha256(input: string): string {
-  return createHash("sha256").update(input).digest("hex");
 }

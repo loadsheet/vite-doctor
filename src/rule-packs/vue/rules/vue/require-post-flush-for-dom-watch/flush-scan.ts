@@ -1,5 +1,5 @@
 import { isFunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
-import { type Analysis, childNodes } from "./analysis.js";
+import { type Analysis, visitorChildNodes } from "./analysis.js";
 import { isDomRead } from "./dom-reads.js";
 import { waitsForFlush } from "./flush-waits.js";
 import { watchedTemplateRef } from "./watch-sources.js";
@@ -261,7 +261,7 @@ function scanOther(
   ready: boolean,
   parent: Node | undefined,
 ): FlushState {
-  const state = scanSequence(analysis, childNodes(analysis, node), ready, node);
+  const state = scanSequence(analysis, visitorChildNodes(analysis, node), ready, node);
   if (!state.ready) {
     const templateRef = watchedTemplateRef(analysis, node);
     if (templateRef) analysis.earlyTemplateRef ??= templateRef;

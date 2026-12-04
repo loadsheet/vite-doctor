@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
+import { basename, dirname, relative, resolve } from "pathe";
 import type { ViteDevServer } from "vite";
 import type { DoctorConfig, DoctorExtensionInput } from "./core/index.js";
 import type { HostImportResolver } from "./core/internal/host-imports.js";
@@ -29,6 +29,7 @@ import {
   surfaceRunInput,
   withHostPresentation,
 } from "./plugin-surface.js";
+import { isStrictlyInside } from "./core/project-paths.js";
 
 /**
  * A serve-mode Doctor Run belongs to one dev server and starts once that server listens, so it
@@ -317,7 +318,7 @@ function hotUpdateKind(
   file: string,
 ): "source" | "inventory" | undefined {
   if (packageInputs(root).includes(file)) return "inventory";
-  if (!isInside(root, file)) return undefined;
+  if (!isStrictlyInside(file, root)) return undefined;
   if (
     relative(root, file)
       .split("/")
@@ -325,14 +326,10 @@ function hotUpdateKind(
   )
     return undefined;
   // Doctor writes its cache during a run, which must not schedule another run.
-  if (isInside(resolve(root, config?.cache?.dir ?? ".vite-doctor/cache"), file)) return undefined;
+  if (isStrictlyInside(file, resolve(root, config?.cache?.dir ?? ".vite-doctor/cache")))
+    return undefined;
   if (basename(file) === "package.json") return "inventory";
   return SOURCE_FILE.test(file) ? "source" : undefined;
-}
-
-function isInside(directory: string, file: string): boolean {
-  const path = relative(directory, file);
-  return path !== "" && !path.startsWith("../") && path !== ".." && !isAbsolute(path);
 }
 
 function packageInputs(root: string): string[] {

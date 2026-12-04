@@ -8,6 +8,7 @@ import {
   hasNode,
   TYPE_AND_PARENS,
   unwrapExpression,
+  literalKeyValue,
 } from "../../ast.js";
 import {
   constInitializer,
@@ -26,7 +27,6 @@ import { getDoctorParents, type GuardContext, guardSfc } from "./guard-context.j
 import {
   functionResultIsEmptyOnServer,
   isVueUseCall,
-  literalKeyValue,
   verifiedCallSource,
 } from "./server-values.js";
 import { getFunctionLikeName } from "./client-context.js";

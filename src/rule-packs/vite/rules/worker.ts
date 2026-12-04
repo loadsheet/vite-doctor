@@ -1,4 +1,3 @@
-import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { analyzeScript } from "../../../core/internal/script-scope.js";
@@ -15,6 +14,7 @@ import {
 } from "./shared.js";
 import { staticString, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 import { diagnostics } from "../../../diagnostics.js";
+import { isNodeBuiltin } from "../../../core/internal/workspace-dependencies.js";
 
 export const requireWorkerUrlPattern = createRule({
   meta: {
@@ -109,7 +109,7 @@ export const noNodeApiInWorker = createRule({
       ImportDeclaration(node) {
         if (node.importKind === "type") return;
         const source = node.source.value;
-        if (!isNodeModule(source)) return;
+        if (!isNodeBuiltin(source)) return;
         ctx.report(
           diagnostics.VITE0020({
             why: `Browser worker "${ctx.file.relativePath}" imports Node module "${source}".`,
@@ -268,10 +268,6 @@ function isStaticNewUrlWithImportMeta(node: Node | undefined): boolean {
 
 function isStaticStringOrNewUrl(node: Node | undefined): boolean {
   return Boolean(staticString(node, TYPE_AND_PARENS) || node?.type === "NewExpression");
-}
-
-function isNodeModule(source: string): boolean {
-  return source.startsWith("node:") || isBuiltin(source);
 }
 
 function isExplicitWorkerEntry(path: string): boolean {

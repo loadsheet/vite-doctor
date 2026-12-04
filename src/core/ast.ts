@@ -316,6 +316,35 @@ export function moduleExportName(name: ModuleExportName): string {
   return name.type === "Literal" ? name.value : name.name;
 }
 
+/**
+ * The name or literal value a property key or import name spells as written: `a`, `#a`, `"a"`
+ * or `1`. Unlike `propertyKey`, it keeps number and boolean values and reads computed identifiers.
+ */
+export function literalKeyValue(key: Node): unknown {
+  if (key.type === "Identifier" || key.type === "PrivateIdentifier") return key.name;
+  return key.type === "Literal" ? key.value : undefined;
+}
+
+/** Whether `node` is the identifier `name`. */
+export function isIdentifierNamed(node: Node | null | undefined, name: string): boolean {
+  return node?.type === "Identifier" && node.name === name;
+}
+
+/**
+ * The nodes directly below `node`, in property order. Unlike `walk`, it follows own properties
+ * rather than visitor keys sorted by start, and skips the parent link.
+ */
+export function childNodes(node: Node): Node[] {
+  const children: Node[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    if (Array.isArray(value)) {
+      for (const child of value) if (isNode(child)) children.push(child);
+    } else if (isNode(value)) children.push(value);
+  }
+  return children;
+}
+
 /** The export an import specifier reads: `a` for `{ a as b }`, `default` for a default import. */
 export function importedName(specifier: NodeOf<"ImportSpecifier" | "ImportDefaultSpecifier">) {
   return specifier.type === "ImportDefaultSpecifier"

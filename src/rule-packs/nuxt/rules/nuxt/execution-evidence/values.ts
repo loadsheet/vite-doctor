@@ -16,6 +16,7 @@ import { type Parents, resolveLocalBinding, UNBOUNDED_REFERENCE } from "./bindin
 import { memoizeAnalysis, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { hasPriorAliasWrite } from "./returns.js";
 import { patternPath } from "./projection.js";
+import { isOneOf } from "../../../../../core/internal/utils.js";
 
 type LiteralValue = NodeOf<"Literal">["value"] | undefined;
 // A call or `new` expression: parameter values read only its callee and arguments.
@@ -163,10 +164,6 @@ export function parameterValue(
     return value.elements.at(index) ?? null;
   }
   return undefined;
-}
-
-export function isOneOf(value: unknown, names: readonly string[]): boolean {
-  return typeof value === "string" && names.includes(value);
 }
 
 function callbackParameterValue(

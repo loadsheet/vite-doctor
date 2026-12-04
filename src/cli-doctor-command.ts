@@ -8,7 +8,7 @@ import {
   type DoctorRunOptions,
 } from "./core/index.js";
 import { selectDoctorPresentation } from "./core/internal/agent-runtime.js";
-import { applyDoctorOptions, stringFlag } from "./core/internal/cli.js";
+import { applyDoctorOptions } from "./core/internal/cli.js";
 import { evidenceSourceFlags, evidenceSourceInputs } from "./core/internal/evidence-sources.js";
 import { githubAnnotations } from "./core/internal/github-annotations.js";
 import type { prepareViteDoctorEvidenceSources } from "./doctor.js";
@@ -32,6 +32,7 @@ import {
   type CliSurfaceOptions,
 } from "./cli-options.js";
 import { writeStdout } from "./cli-stdout.js";
+import { stringOrUndefined } from "./core/internal/utils.js";
 
 const sourceArgumentBoundary = "--doctorSourceArgument=1";
 
@@ -102,10 +103,6 @@ function applyEvidenceSourceArgs(
     runOptions.evidenceSourceCliFlags = source;
   }
   return runOptions;
-}
-
-export function kebabFlag(name: string): string {
-  return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 }
 
 export function addDoctorRunCommand(
@@ -179,7 +176,7 @@ export function addDoctorRunCommand(
         formatFlag: explicitFormat,
         reader,
       };
-      const explicitConfig = stringFlag(options.config);
+      const explicitConfig = stringOrUndefined(options.config);
       const declarative = explicitConfig ? undefined : declarativeConfig(root);
       const configFile = explicitConfig ? resolve(root, explicitConfig) : declarative?.file;
       runOptions.config = explicitConfig

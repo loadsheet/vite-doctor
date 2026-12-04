@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +23,7 @@ import {
   type DoctorProcessState,
   type OutputChunk,
 } from "./protocol.js";
+import { sha256 } from "../core/internal/utils.js";
 
 export { doctorProcessRoot };
 
@@ -264,10 +264,6 @@ function stringEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) if (value !== undefined) result[name] = value;
   return result;
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }
 
 function sleep(ms: number): Promise<void> {

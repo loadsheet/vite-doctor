@@ -1,5 +1,5 @@
 import type { Expression, Node, Statement } from "oxc-parser";
-import { isNode, type NodeOf } from "../../../../core/ast.js";
+import { type NodeOf, childNodes } from "../../../../core/ast.js";
 
 type NodeInput = Node | null | undefined;
 type ReturnVisitor = (value: Expression) => void;
@@ -36,18 +36,6 @@ function isFunctionLike(node: Node): boolean {
     node.type === "FunctionExpression" ||
     node.type === "FunctionDeclaration"
   );
-}
-
-/** The nodes directly below `node`, in property order; `parent` links are not children. */
-export function childNodes(node: Node): Node[] {
-  const children: Node[] = [];
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "parent") continue;
-    if (Array.isArray(value)) {
-      for (const child of value) if (isNode(child)) children.push(child);
-    } else if (isNode(value)) children.push(value);
-  }
-  return children;
 }
 
 /** The body of a `while`, `do` or `for` loop whose test is `true` or missing. */

@@ -51,12 +51,9 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
   if (!ctx.fs.stat(config)?.isFile()) return null;
   const ts = loadTypeScript();
   const directory = dirname(config);
-  const readFile = (file: string) => ctx.fs.readText(file);
-  const fileExists = (file: string) => ctx.fs.stat(file)?.isFile() ?? false;
-  const directoryExists = (dir: string) => ctx.fs.stat(dir)?.isDirectory() ?? false;
-  const realpath = (file: string) => ctx.fs.realpath(file) ?? file;
-  const entries = (dir: string) => directoryEntries(ctx, dir);
-  const parsed = parseTypeConfig(ctx, ts, config);
+  const reads = typeFiles(ctx);
+  const { readFile, fileExists, directoryExists, realpath, entries } = reads;
+  const parsed = parseTypeConfig(ts, config, reads);
   if (!parsed) return null;
   const options = { ...parsed.options, noEmit: true, noLib: true, allowNonTsExtensions: true };
   const vueFiles = new Map<string, string>();
@@ -166,13 +163,24 @@ function directoryEntries(ctx: RuleContext, dir: string) {
   return { files, directories };
 }
 
+/** The file system reads a TypeScript host makes, answered from `ctx.fs`. */
+function typeFiles(ctx: RuleContext) {
+  return {
+    readFile: (file: string) => ctx.fs.readText(file),
+    fileExists: (file: string) => ctx.fs.stat(file)?.isFile() ?? false,
+    directoryExists: (dir: string) => ctx.fs.stat(dir)?.isDirectory() ?? false,
+    realpath: (file: string) => ctx.fs.realpath(file) ?? file,
+    entries: (dir: string) => directoryEntries(ctx, dir),
+  };
+}
+
 function parseTypeConfig(
-  ctx: RuleContext,
   typescript: typeof ts,
   config: string,
+  files: ReturnType<typeof typeFiles>,
 ): ts.ParsedCommandLine | null {
   const directory = dirname(config);
-  const readFile = (file: string) => ctx.fs.readText(file);
+  const { readFile } = files;
   // `matchFiles` is TypeScript's internal directory walker; the public API does not expose it.
   const internal = typescript as typeof ts & {
     matchFiles(
@@ -201,11 +209,11 @@ function parseTypeConfig(
           true,
           directory,
           depth,
-          (dir) => directoryEntries(ctx, dir),
-          (file) => ctx.fs.realpath(file) ?? file,
+          files.entries,
+          files.realpath,
         ),
       readFile,
-      fileExists: (file) => ctx.fs.stat(file)?.isFile() ?? false,
+      fileExists: files.fileExists,
       useCaseSensitiveFileNames: true,
     },
     directory,

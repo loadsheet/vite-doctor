@@ -1,5 +1,5 @@
 import type { ClassElement, NumericLiteral } from "oxc-parser";
-import { isNode, type Node, type NodeOf } from "../../../core/ast.js";
+import { type Node, type NodeOf, childNodes, isIdentifierNamed } from "../../../core/ast.js";
 
 // Nodes here carry the `parent` links linkParents sets, with TypeScript-shaped ancestry, so
 // ancestor walks read `node.parent` instead of core `parentOf`.
@@ -54,22 +54,6 @@ const destructuringTypes: ReadonlySet<string> = new Set([
   "AssignmentPattern",
   "RestElement",
 ]);
-
-/**
- * Kept local instead of core `walk`: visits own keys in property order rather than visitor keys
- * sorted by start, and skips the `parent` link that linkParents sets.
- */
-export function childNodes(node: Node): Node[] {
-  const children: Node[] = [];
-  for (const key in node) {
-    if (key === "parent") continue;
-    const value: unknown = Reflect.get(node, key);
-    if (Array.isArray(value)) {
-      for (const item of value) if (isNode(item)) children.push(item);
-    } else if (isNode(value)) children.push(value);
-  }
-  return children;
-}
 
 /**
  * Whether `test` holds for `root` or a node below it, searched in `walk` order. `enter` returning
@@ -174,15 +158,11 @@ export function accessName(node: Node | null | undefined): string | undefined {
   return node.property.type === "PrivateIdentifier" ? `#${node.property.name}` : node.property.name;
 }
 
-export function isIdentifier(node: Node | null | undefined, name: string): boolean {
-  return node?.type === "Identifier" && node.name === name;
-}
-
 export function isPromiseAll(node: Node): boolean {
   return (
     node.type === "MemberExpression" &&
     accessName(node) === "all" &&
-    isIdentifier(node.object, "Promise")
+    isIdentifierNamed(node.object, "Promise")
   );
 }
 

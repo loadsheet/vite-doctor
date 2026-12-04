@@ -6,6 +6,7 @@ import {
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
+  literalKeyValue,
 } from "../../../../core/ast.js";
 import { knownLiteral, knownNullish } from "./evaluate.js";
 import {
@@ -23,18 +24,9 @@ const h3Sources = new Set(["h3", "nitro/h3"]);
 type Call = NodeOf<"CallExpression" | "NewExpression">;
 type ObjectExpression = NodeOf<"ObjectExpression">;
 
-/**
- * What a non-computed key or an import name spells: an identifier's name, else a literal's value
- * (a number key stays a number). Local: core `propertyKey` drops number keys.
- */
-export function nameOrValue(node: Node): unknown {
-  if (node.type === "Identifier" || node.type === "PrivateIdentifier") return node.name;
-  return node.type === "Literal" ? node.value : undefined;
-}
-
 /** The key an object property spells: the known value of a computed key, else its name or value. */
 export function objectPropertyKey(property: ObjectProperty, path: Path): unknown {
-  return property.computed ? knownLiteral(property.key, path) : nameOrValue(property.key);
+  return property.computed ? knownLiteral(property.key, path) : literalKeyValue(property.key);
 }
 
 /** The property of a member expression: the known value of a computed one, else its name. */
@@ -72,7 +64,7 @@ export function isH3Reference(
   const declaration = parentOf(specifier);
   return (
     specifier?.type === "ImportSpecifier" &&
-    nameOrValue(specifier.imported) === name &&
+    literalKeyValue(specifier.imported) === name &&
     specifier.importKind !== "type" &&
     declaration?.type === "ImportDeclaration" &&
     declaration.importKind !== "type" &&
@@ -136,7 +128,7 @@ export function isHttpErrorInstance(node: Subject | null | undefined, path: Path
     call?.type === "CallExpression" &&
     resolvedObject(call.arguments[0], path)?.properties.every((property) => {
       if (property.type === "SpreadElement" || property.computed) return false;
-      const key = nameOrValue(property.key);
+      const key = literalKeyValue(property.key);
       return key !== "constructor" && key !== "__proto__";
     }),
   );
@@ -341,7 +333,7 @@ function detailsStatus(node: Subject, path: Path): number | undefined {
     (property) =>
       property.type === "SpreadElement" ||
       property.computed ||
-      nameOrValue(property.key) === "cause",
+      literalKeyValue(property.key) === "cause",
   );
   return hasCause ? undefined : 500;
 }

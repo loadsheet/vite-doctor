@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import type { DoctorFramework, WorkspacePackage } from "../primitives.js";
 import { detectPackageModule } from "./nuxt-module-inventory.js";
 import { declaredRuntimes } from "./runtime-packages.js";
-import { isRecord } from "./utils.js";
+import { isRecord, isStringRecord } from "./utils.js";
 
 const FRAMEWORK_PRECEDENCE: DoctorFramework[] = ["nuxt", "nitro", "vue", "vite"];
 
@@ -339,10 +339,6 @@ function detectPackageFramework(
  * devDependencies to build and test against it, which says nothing about their own code.
  * A Nuxt module package is Nuxt too, so the module-authoring Rules read its module definition.
  */
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return isRecord(value) && Object.values(value).every((item) => typeof item === "string");
-}
-
 function isNuxtApp(
   directory: string,
   manifest: PackageManifest | null,

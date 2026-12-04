@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, relative, resolve } from "pathe";
+import { dirname, relative, resolve } from "pathe";
 import {
   createRule,
   type NuxtProjectInfo,
@@ -19,6 +19,7 @@ import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import { isFunctionNode, parentOf, staticString, type Node } from "../../../../core/ast.js";
+import { isInsideOrSame } from "../../../../core/project-paths.js";
 
 const RULE_ID = "nuxt/state/no-diverging-usestate-init";
 const NUXT_SOURCE_RE = /^(?:#app|nuxt\/app|nuxt)$/;
@@ -124,8 +125,11 @@ async function collectStateInits(ctx: RuleContext): Promise<StateInit[]> {
   const inits: StateInit[] = [];
   for (const file of await ctx.inventory.sourcePaths()) {
     if (!SCRIPT_RE.test(file) || /\.d\.[cm]?ts$/.test(file)) continue;
-    const root = appRoots.find((root) => isInside(root, file));
-    if (!root || otherRoots.some((other) => isInside(root, other) && isInside(other, file)))
+    const root = appRoots.find((root) => isInsideOrSame(file, root));
+    if (
+      !root ||
+      otherRoots.some((other) => isInsideOrSame(other, root) && isInsideOrSame(file, other))
+    )
       continue;
     if ([...layerRoots, appRoot].some((root) => ctx.helpers.isNuxtServerFile(relative(root, file))))
       continue;
@@ -202,11 +206,6 @@ async function stateScripts(file: string, text: string): Promise<StateScript[]> 
 
 function topLevelBindings(scope: ScriptScope | null) {
   return scope?.scopeManager.scopes.find((scope) => scope.type === "module")?.set;
-}
-
-function isInside(root: string, file: string): boolean {
-  const path = relative(root, file);
-  return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
 }
 
 function isNuxtUseState(

@@ -5,6 +5,7 @@ import type {
   EvidenceSourceRun,
   ProjectInfo,
 } from "../primitives.js";
+import { kebabCase } from "./utils.js";
 
 export const REDACTED = "<redacted>";
 
@@ -31,7 +32,7 @@ export function evidenceSourceFlags(
 ): EvidenceSourceFlag[] {
   return sources.flatMap((source) =>
     Object.entries(source.options ?? {}).map(([option, definition]) => {
-      const flag = `--${kebab(source.name)}-${kebab(option)}`;
+      const flag = `--${kebabCase(source.name)}-${kebabCase(option)}`;
       return { source, option, definition, flag };
     }),
   );
@@ -61,10 +62,10 @@ export function evidenceSourceInputs(
     for (const [option] of values) {
       const required = source.options?.[option]?.requires;
       if (!required || values.has(required)) continue;
-      const requiredFlag = `--${source.name}-${kebab(required)}`;
+      const requiredFlag = `--${source.name}-${kebabCase(required)}`;
       const placeholder = source.options?.[required]?.value ?? "value";
       throw new Error(
-        `--${source.name}-${kebab(option)} requires ${requiredFlag} <${placeholder}>.`,
+        `--${source.name}-${kebabCase(option)} requires ${requiredFlag} <${placeholder}>.`,
       );
     }
     if (!source.fromOptions)
@@ -151,8 +152,4 @@ function sourceArgs(
 function redact(option: EvidenceSourceOption, value: string): string {
   if (typeof option.secret === "function") return option.secret(value, REDACTED);
   return option.secret ? REDACTED : value;
-}
-
-function kebab(value: string): string {
-  return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 }

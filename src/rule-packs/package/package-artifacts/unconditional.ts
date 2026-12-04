@@ -5,6 +5,8 @@ import {
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
+  isIdentifierNamed,
+  childNodes,
 } from "../../../core/ast.js";
 import {
   isImmediateInvocation,
@@ -13,7 +15,6 @@ import {
   shadowsName,
 } from "./bindings.js";
 import {
-  childNodes,
   isWithin,
   isFunctionLike,
   isFunctionExpression,
@@ -25,7 +26,6 @@ import {
   isPropertyAssignment,
   isOptionalChain,
   accessName,
-  isIdentifier,
   isPromiseAll,
   argumentsOf,
   isNullLiteral,
@@ -145,19 +145,19 @@ function isExportsTarget(left: Node, assignment: Node): boolean {
   const moduleExports =
     object.type === "MemberExpression" &&
     accessName(object) === "exports" &&
-    isIdentifier(object.object, "module") &&
+    isIdentifierNamed(object.object, "module") &&
     !shadowsName(assignment, "module");
   if (!left.computed)
     return (
-      (isIdentifier(object, "exports") && !shadowsName(assignment, "exports")) ||
-      (isIdentifier(object, "module") &&
+      (isIdentifierNamed(object, "exports") && !shadowsName(assignment, "exports")) ||
+      (isIdentifierNamed(object, "module") &&
         accessName(left) === "exports" &&
         !shadowsName(assignment, "module")) ||
       moduleExports
     );
   return (
     isNonAbruptElement(left.property) &&
-    ((isIdentifier(object, "exports") && !shadowsName(assignment, "exports")) || moduleExports)
+    ((isIdentifierNamed(object, "exports") && !shadowsName(assignment, "exports")) || moduleExports)
   );
 }
 

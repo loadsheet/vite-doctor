@@ -9,7 +9,7 @@ import {
   type CacheStatus,
   type DoctorRunOptions,
 } from "./core/index.js";
-import { applyDoctorOptions, stringFlag } from "./core/internal/cli.js";
+import { applyDoctorOptions } from "./core/internal/cli.js";
 import type { DoctorProcessStatus } from "./doctor-process/client.js";
 import { DOCTOR_PROCESS_ENV } from "./doctor-process/protocol.js";
 import { loadCliConfig, loadCliRulePacks } from "./cli-config.js";
@@ -24,6 +24,7 @@ import {
   type MetadataReportFormat,
 } from "./cli-options.js";
 import { writeStdout } from "./cli-stdout.js";
+import { stringOrUndefined } from "./core/internal/utils.js";
 
 /** The commands that describe Doctor rather than run it: migrate, rules, explain, cache, server. */
 export function addMetadataCommands(
@@ -61,7 +62,7 @@ export function addMetadataCommands(
       applyDoctorOptions(runOptions, options);
       applyHostExtensions(runOptions, surface, options);
       validateCliRunOptions(runOptions);
-      const packs = await loadCliRulePacks(cwd, stringFlag(options.config), runOptions);
+      const packs = await loadCliRulePacks(cwd, stringOrUndefined(options.config), runOptions);
       writeStdout(createRulesReport(packs, format));
     });
   cli
@@ -76,7 +77,7 @@ export function addMetadataCommands(
       applyDoctorOptions(runOptions, options);
       applyHostExtensions(runOptions, surface, options);
       validateCliRunOptions(runOptions);
-      const packs = await loadCliRulePacks(cwd, stringFlag(options.config), runOptions);
+      const packs = await loadCliRulePacks(cwd, stringOrUndefined(options.config), runOptions);
       const report = explainRule(packs, diagnostic, format);
       if (!report) {
         writeCliError(`Unknown Diagnostic Code or Rule: ${diagnostic}`, format);
@@ -99,7 +100,7 @@ export function addMetadataCommands(
         const { viteDoctorCacheStatus } = await import("./doctor.js");
         const status = await viteDoctorCacheStatus(
           cwd,
-          await loadCliConfig(cwd, stringFlag(options.config)),
+          await loadCliConfig(cwd, stringOrUndefined(options.config)),
           runOptions.framework === "auto" ? undefined : runOptions.framework,
         );
         writeStdout(formatCacheStatus(status, format));
@@ -112,7 +113,7 @@ export function addMetadataCommands(
         const { cleanViteDoctorCache } = await import("./doctor.js");
         await cleanViteDoctorCache(
           cwd,
-          await loadCliConfig(cwd, stringFlag(options.config)),
+          await loadCliConfig(cwd, stringOrUndefined(options.config)),
           runOptions.framework === "auto" ? undefined : runOptions.framework,
         );
         writeStdout("Doctor cache cleaned\n");

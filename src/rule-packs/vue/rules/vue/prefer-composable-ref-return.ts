@@ -1,11 +1,9 @@
-import { createRule, walkScriptLocal } from "./shared.js";
+import { createRule, walkScriptLocal, nearestFunctionAncestor } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
-  isFunctionNode,
   parentOf,
   propertyIdentifier,
   type FunctionNode,
-  type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
 import { isRecord } from "../../../../core/internal/utils.js";
@@ -27,7 +25,7 @@ export const preferComposableRefReturn = createRule({
 
     return {
       ReturnStatement(node) {
-        const fn = nearestFunction(node);
+        const fn = nearestFunctionAncestor(node);
         if (!fn || !isExportedUseComposable(fn)) return;
         const { argument } = node;
         if (argument?.type !== "ObjectExpression") return;
@@ -52,12 +50,6 @@ export const preferComposableRefReturn = createRule({
     };
   },
 });
-
-function nearestFunction(node: Node): FunctionNode | undefined {
-  for (let current = parentOf(node); current; current = parentOf(current))
-    if (isFunctionNode(current)) return current;
-  return undefined;
-}
 
 function isExportedUseComposable(fn: FunctionNode): boolean {
   const name = functionName(fn);
@@ -84,7 +76,7 @@ function reactiveStateBindings(fn: FunctionNode): Set<string> {
   const bindings = new Set<string>();
   if (!fn.body) return bindings;
   walkScriptLocal(fn.body, (node) => {
-    if (nearestFunction(node) !== fn) return;
+    if (nearestFunctionAncestor(node) !== fn) return;
     if (node.type !== "VariableDeclarator" || node.id.type !== "Identifier") return;
     if (node.init?.type === "CallExpression" && calledName(node.init) === "reactive")
       bindings.add(node.id.name);

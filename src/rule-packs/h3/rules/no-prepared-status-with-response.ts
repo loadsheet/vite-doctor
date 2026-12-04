@@ -4,6 +4,7 @@ import {
   TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
   type Node,
+  isIdentifierNamed,
 } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
@@ -42,13 +43,13 @@ function responseInit(ctx: RuleContext, node: Node | null | undefined): Set<stri
   const value = unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT);
   if (value?.type !== "NewExpression" && value?.type !== "CallExpression") return;
   const callee = unwrapExpression(value.callee, TYPE_PARENS_CHAIN_AWAIT);
-  const isConstructor = value.type === "NewExpression" && isName(callee, "Response");
+  const isConstructor = value.type === "NewExpression" && isIdentifierNamed(callee, "Response");
   const isJson =
     value.type === "CallExpression" &&
     callee.type === "MemberExpression" &&
     !callee.computed &&
-    isName(callee.object, "Response") &&
-    isName(callee.property, "json");
+    isIdentifierNamed(callee.object, "Response") &&
+    isIdentifierNamed(callee.property, "json");
   if (!isConstructor && !isJson) return;
   if (responseShadowed(ctx)) return;
   const init = unwrapExpression(value.arguments.at(1), TYPE_PARENS_CHAIN_AWAIT);
@@ -123,10 +124,6 @@ function containsReturn(node: unknown): boolean {
     if (containsReturn(value)) return true;
   }
   return false;
-}
-
-function isName(node: Node | null | undefined, name: string): boolean {
-  return node?.type === "Identifier" && node.name === name;
 }
 
 export const noPreparedStatusWithResponse = createRule({

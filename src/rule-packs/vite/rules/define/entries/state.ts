@@ -11,7 +11,7 @@ import type {
 } from "oxc-parser";
 import type { Node } from "../../../../../core/ast.js";
 import type { RuleContext, SourceRange } from "../../../../../core/index.js";
-import { childNodes } from "../control-flow.js";
+import { childNodes } from "../../../../../core/ast.js";
 
 export type MaybeNode = Node | null | undefined;
 

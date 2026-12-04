@@ -9,9 +9,10 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  moduleExportName,
 } from "../../../../../core/ast.js";
 import { restoresInitialValue } from "./reset.js";
-import { exportedName, type ExportedState } from "./states.js";
+import { type ExportedState } from "./states.js";
 
 export interface Mutator {
   label: string;
@@ -53,7 +54,10 @@ export function exportedFunctions(program: Program): Mutator[] {
       if (!statement.source)
         for (const specifier of statement.specifiers)
           if (specifier.exportKind !== "type" && specifier.local.type === "Identifier")
-            exported.push({ local: specifier.local.name, name: exportedName(specifier.exported) });
+            exported.push({
+              local: specifier.local.name,
+              name: moduleExportName(specifier.exported),
+            });
     } else if (statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrapExpression(statement.declaration, TYPE_WRAPPERS);
       if (isFunctionNode(declaration)) {

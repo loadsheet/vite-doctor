@@ -10,6 +10,7 @@ import {
   TYPE_AND_PARENS,
   unwrapExpression,
   walk,
+  literalKeyValue,
 } from "../../ast.js";
 import {
   type CallExpression,
@@ -33,7 +34,6 @@ import {
   isClientGuardAncestor,
   isShortCircuitedByClientGuard,
 } from "./guard-context.js";
-import { literalKeyValue } from "./server-values.js";
 import { isValueReference } from "./client-context.js";
 
 export function isClientOnlyCallback(functionNode: FunctionNode, source: string): boolean {

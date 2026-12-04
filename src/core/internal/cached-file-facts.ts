@@ -1,25 +1,27 @@
 import type { FileFacts } from "../primitives.js";
+import { isRecord, isOneOf, isStringArray } from "./utils.js";
 
 export function isCachedFileFacts(value: unknown): value is FileFacts {
-  if (!record(value)) return false;
+  if (!isRecord(value)) return false;
   return (
     integer(value.fileId) &&
     typeof value.path === "string" &&
     typeof value.relativePath === "string" &&
-    oneOf(value.sourceKind, ["app", "layer", "module"]) &&
+    isOneOf(value.sourceKind, ["app", "layer", "module"]) &&
     optionalString(value.moduleName) &&
-    oneOf(value.lang, ["ts", "tsx", "js", "jsx", "vue", "md", "mdc", "unknown"]) &&
+    isOneOf(value.lang, ["ts", "tsx", "js", "jsx", "vue", "md", "mdc", "unknown"]) &&
     typeof value.fileHash === "string" &&
     (value.sfc === undefined ||
-      (record(value.sfc) &&
+      (isRecord(value.sfc) &&
         optionalString(value.sfc.template) &&
         optionalString(value.sfc.script) &&
         optionalString(value.sfc.scriptSetup) &&
-        strings(value.sfc.styles) &&
-        strings(value.sfc.custom))) &&
+        isStringArray(value.sfc.styles) &&
+        isStringArray(value.sfc.custom))) &&
     facts(
       value.imports,
-      (item) => typeof item.source === "string" && strings(item.specifiers) && factKind(item.kind),
+      (item) =>
+        typeof item.source === "string" && isStringArray(item.specifiers) && factKind(item.kind),
     ) &&
     facts(
       value.exports,
@@ -40,7 +42,7 @@ export function isCachedFileFacts(value: unknown): value is FileFacts {
     facts(value.calls, named) &&
     facts(value.macros, named) &&
     facts(value.templateRefs, (item) => named(item) && optionalString(item.value)) &&
-    strings(value.diagnosticsHints) &&
+    isStringArray(value.diagnosticsHints) &&
     (value.component === undefined || componentFacts(value.component))
   );
 }
@@ -57,7 +59,7 @@ function componentImports(value: unknown): boolean {
 
 function componentFacts(value: unknown): boolean {
   return (
-    record(value) &&
+    isRecord(value) &&
     (value.props === undefined ||
       facts(
         value.props,
@@ -72,25 +74,25 @@ function componentFacts(value: unknown): boolean {
           (item.localFallback === undefined || typeof item.localFallback === "boolean"),
       )) &&
     optionalString(value.propsBinding) &&
-    (value.propAliases === undefined || record(value.propAliases)) &&
-    (value.emits === undefined || strings(value.emits)) &&
+    (value.propAliases === undefined || isRecord(value.propAliases)) &&
+    (value.emits === undefined || isStringArray(value.emits)) &&
     optionalString(value.emitBinding) &&
     facts(value.models, (item) => named(item) && typeof item.default === "boolean") &&
     componentImports(value.imports) &&
     componentImports(value.registeredComponentImports) &&
-    strings(value.registeredComponentNames) &&
-    strings(value.setupBindings) &&
+    isStringArray(value.registeredComponentNames) &&
+    isStringArray(value.setupBindings) &&
     typeof value.ownLogic === "boolean" &&
     typeof value.ownMarkup === "boolean" &&
     integer(value.rootNodes) &&
     Array.isArray(value.roots) &&
     value.roots.every(
       (root) =>
-        record(root) &&
+        isRecord(root) &&
         facts(
           root.branches,
           (branch) =>
-            oneOf(branch.kind, ["element", "component", "slot", "fragment", "text"]) &&
+            isOneOf(branch.kind, ["element", "component", "slot", "fragment", "text"]) &&
             optionalString(branch.tag),
         ),
     ) &&
@@ -99,7 +101,7 @@ function componentFacts(value: unknown): boolean {
     facts(value.nuxtAttrsReferences, (item) => named(item) && typeof item.explicit === "boolean") &&
     Array.isArray(value.comparisons) &&
     value.comparisons.every(
-      (item) => record(item) && typeof item.left === "string" && typeof item.right === "string",
+      (item) => isRecord(item) && typeof item.left === "string" && typeof item.right === "string",
     ) &&
     facts(
       value.usages,
@@ -116,15 +118,15 @@ function componentFacts(value: unknown): boolean {
         Array.isArray(item.spreads) &&
         facts(
           item.listeners,
-          (listener) => typeof listener.vnodeKey === "string" && strings(listener.modifiers),
+          (listener) => typeof listener.vnodeKey === "string" && isStringArray(listener.modifiers),
         ) &&
-        strings(item.directives) &&
+        isStringArray(item.directives) &&
         typeof item.hasSlotContent === "boolean" &&
-        strings(item.scope) &&
+        isStringArray(item.scope) &&
         placement(item) &&
         componentWrappers(item.wrappers) &&
         (item.parent === undefined ||
-          (record(item.parent) &&
+          (isRecord(item.parent) &&
             typeof item.parent.tag === "string" &&
             typeof item.parent.element === "boolean" &&
             (item.parent.foreign === undefined || item.parent.foreign === true))),
@@ -133,9 +135,9 @@ function componentFacts(value: unknown): boolean {
       value.slotOutlets,
       (item) => (item.name === null || typeof item.name === "string") && placement(item),
     ) &&
-    strings(value.bindingReferences) &&
+    isStringArray(value.bindingReferences) &&
     (value.doctorOption === undefined ||
-      (record(value.doctorOption) &&
+      (isRecord(value.doctorOption) &&
         optionalRange(value.doctorOption.range) &&
         (value.doctorOption.unreadable === undefined ||
           value.doctorOption.cause === "computed" ||
@@ -149,7 +151,7 @@ function componentFacts(value: unknown): boolean {
         optionalString(render.binding) &&
         optionalString(render.name),
     ) &&
-    (value.localComponents === undefined || strings(value.localComponents)) &&
+    (value.localComponents === undefined || isStringArray(value.localComponents)) &&
     typeof value.localComponentLookupKnown === "boolean" &&
     optionalString(value.runtimeComponentName)
   );
@@ -171,20 +173,12 @@ function placement(item: Record<string, unknown>): boolean {
   return (
     typeof item.inFor === "boolean" &&
     typeof item.conditional === "boolean" &&
-    strings(item.builtInHosts) &&
+    isStringArray(item.builtInHosts) &&
     (item.host === undefined ||
-      (record(item.host) &&
+      (isRecord(item.host) &&
         integer(item.host.usage) &&
         (item.host.slot === null || typeof item.host.slot === "string")))
   );
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function oneOf(value: unknown, options: readonly string[]): boolean {
-  return typeof value === "string" && options.includes(value);
 }
 
 function integer(value: unknown, minimum = 0): value is number {
@@ -193,10 +187,6 @@ function integer(value: unknown, minimum = 0): value is number {
 
 function optionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
-}
-
-function strings(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
 function named(value: Record<string, unknown>): boolean {
@@ -210,14 +200,14 @@ function factKind(value: unknown): boolean {
 function facts(value: unknown, valid: (item: Record<string, unknown>) => boolean): boolean {
   return (
     Array.isArray(value) &&
-    value.every((item) => record(item) && valid(item) && optionalRange(item.range))
+    value.every((item) => isRecord(item) && valid(item) && optionalRange(item.range))
   );
 }
 
 function optionalRange(value: unknown): boolean {
   return (
     value === undefined ||
-    (record(value) &&
+    (isRecord(value) &&
       integer(value.start) &&
       integer(value.end) &&
       value.end >= value.start &&

@@ -2,7 +2,6 @@ import { cac } from "cac";
 import { addMetadataCommands } from "./cli-commands.js";
 import {
   addDoctorRunCommand,
-  kebabFlag,
   splitEvidenceSourceArgs,
   unknownOption,
   type EvidenceArgs,
@@ -15,6 +14,7 @@ import {
 } from "./cli-options.js";
 import { holdStdout, writeStdout } from "./cli-stdout.js";
 import { viteDoctorVersion } from "./version.js";
+import { kebabCase } from "./core/internal/utils.js";
 
 const removedCommands = new Set(["run", "ci", "scan", "check"]);
 
@@ -104,6 +104,6 @@ function validateSingleValueOptions(cli: ReturnType<typeof cac>): void {
   for (const option of [...cli.globalCommand.options, ...(cli.matchedCommand?.options ?? [])]) {
     if (option.isBoolean || option.config.type) continue;
     if (!option.names.some((name) => Array.isArray(cli.options[name]))) continue;
-    throw new Error(`Option --${kebabFlag(option.name)} may only be provided once.`);
+    throw new Error(`Option --${kebabCase(option.name)} may only be provided once.`);
   }
 }
