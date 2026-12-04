@@ -85,6 +85,8 @@ export default defineConfig({
           "src/rule-packs/vue/*.ts",
           "src/rule-packs/vue/rules/vue/{require-v-for-key,require-watcher-cleanup,restrict-v-html,script,shared,ssr-evidence,template-reads,vue-api}.ts",
           "src/rule-packs/vue/rules/vue/{require-use-prefix,resource-cleanup-evidence,ssr-values}/*.ts",
+          "src/rule-packs/vue/rules/vue/{component-state,component-usage,data-allow-mismatch-surgical,define-props-watch-getter,first-render,html-button-has-type,html-nesting,i18n,i18n-imports,i18n-locales,i18n-usage,index}.ts",
+          "src/rule-packs/vue/rules/vue/html-source/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",

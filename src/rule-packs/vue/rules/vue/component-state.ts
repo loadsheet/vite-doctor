@@ -1,7 +1,7 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
 import { subset, validRange } from "semver";
-import type { RuleContext, TemplateAstNode, TemplateRootNode } from "../../../../core/index.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { RuleContext, TemplateElementNode, TemplateRootNode } from "../../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createVueScriptForParsing, parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import {
@@ -23,8 +23,19 @@ import {
   stateCollections,
 } from "../../../../core/internal/shared-state-writes.js";
 import { propertyName, unwrapTs, vueApiCall } from "./vue-api.js";
-import { isNode, scopeNode } from "../../../../core/ast.js";
-import { camelize } from "../../../../core/internal/component-facts.js";
+import {
+  acquireScope,
+  declaredVariables,
+  isFunctionNode,
+  isNode,
+  isNodeOf,
+  scopeNode,
+  scopeProgram,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { camelize, pascalCase } from "../../../../core/internal/component-facts.js";
+import { componentName } from "./component-usage.js";
 import { collectTemplateNames } from "./template-reads.js";
 import { walkScriptLocal } from "./shared.js";
 
@@ -77,7 +88,7 @@ const LAYOUT_NAME_SUFFIXES = new Set(["Label", "Wrapper"]);
 const MAX_DEPTH = 4;
 
 /** Whether a native element is a form control that keeps typed text, a choice, or focus. */
-export function isStatefulControl(element: AnyNode): boolean {
+export function isStatefulControl(element: TemplateElementNode): boolean {
   if (element.tagType !== 0 || !FORM_CONTROLS.has(element.tag)) return false;
   if (element.tag !== "input") return true;
   const type = findTemplateAttribute(element, "type")?.value?.content.trim().toLowerCase();
@@ -85,7 +96,7 @@ export function isStatefulControl(element: AnyNode): boolean {
 }
 
 /** Whether a native element keeps state of its own, such as typed text or an open `<details>`. */
-function nativeElementState(element: AnyNode): string | undefined {
+function nativeElementState(element: TemplateElementNode): string | undefined {
   if (element.tagType !== 0) return undefined;
   if (isStatefulControl(element)) return `<${element.tag}>`;
   if (element.tag === "details") return "<details>";
@@ -108,27 +119,25 @@ export function nameSuggestsState(tag: string): boolean {
  */
 export function resolveComponentFile(
   ctx: RuleContext,
-  program: AnyNode,
+  program: unknown,
   fromFile: string,
   tag: string,
 ): string | undefined {
   const candidates = new Set([tag, camelize(tag), pascalCase(tag)]);
-  for (const statement of program?.body ?? []) {
+  for (const statement of isNodeOf(program, "Program") ? program.body : []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    const source = statement.source?.value;
-    const specifier = (statement.specifiers ?? []).find((item: AnyNode) =>
-      candidates.has(item.local?.name),
-    );
+    const source = statement.source.value;
+    const specifier = statement.specifiers.find((item) => candidates.has(item.local.name));
     if (!specifier) continue;
     if (specifier.type !== "ImportDefaultSpecifier") return undefined;
-    if (typeof source !== "string" || !source.endsWith(".vue")) return undefined;
+    if (!source.endsWith(".vue")) return undefined;
     if (source.startsWith(".")) return resolve(dirname(fromFile), source);
     return isAbsolute(source) ? source : undefined;
   }
   if (!/^[A-Z]|-/.test(tag)) return undefined;
-  const name = pascalCase(tag).replace(/^Lazy(?=[A-Z])/, "");
+  const name = componentName(tag);
   for (const entry of ctx.project.nuxt?.components.values() ?? []) {
-    if (typeof entry?.name !== "string" || typeof entry.file !== "string") continue;
+    if (typeof entry.name !== "string" || typeof entry.file !== "string") continue;
     if (pascalCase(entry.name) !== name || !entry.file.endsWith(".vue")) continue;
     return isAbsolute(entry.file) ? entry.file : resolve(ctx.project.root, entry.file);
   }
@@ -175,7 +184,7 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
 
   const templateRefs = new Set<string>();
   if (template)
-    walkTemplate(template as TemplateAstNode, (node) => {
+    walkTemplate(template, (node) => {
       if (node.type !== TemplateNodeType.ELEMENT) return;
       const ref = findTemplateAttribute(node, "ref")?.value?.content;
       if (ref) templateRefs.add(ref);
@@ -192,7 +201,7 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
   let unknown: string | undefined;
   let stateful: string | undefined;
   if (template)
-    walkTemplate(template as TemplateAstNode, (node) => {
+    walkTemplate(template, (node) => {
       if (stateful || node.type !== TemplateNodeType.ELEMENT) return;
       if (findTemplateDirective(node, "model")) {
         stateful = "v-model";
@@ -229,12 +238,12 @@ function scriptState(
   file: string,
   text: string,
   scope: ScriptScope,
-  descriptor: AnyNode,
+  descriptor: SFCDescriptor,
   templateRefs: Set<string>,
   template: TemplateRootNode | null,
 ): string | undefined {
   const setup = descriptor.scriptSetup?.loc;
-  const inSetupBlock = (node: AnyNode) =>
+  const inSetupBlock = (node: Node) =>
     !!setup && node.start >= setup.start.offset && node.end <= setup.end.offset;
   let templateWrites: ReturnType<typeof collectTemplateNames>["writes"] | undefined;
   const hasTemplateWrite = (name: string) =>
@@ -244,15 +253,15 @@ function scriptState(
   const hasReactivePropsDestructure = () =>
     (propsDestructure ??= { value: reactivePropsDestructure(ctx, file) }).value !== false;
   let evidence: string | undefined;
-  const visit = (node: AnyNode, parent: AnyNode, perInstance: boolean) => {
-    if (evidence || !node || typeof node.type !== "string") return;
+  const visit = (node: Node, parent: Node | undefined, perInstance: boolean) => {
+    if (evidence) return;
+    const key = node.type === "Property" && !node.computed ? propertyName(node.key) : undefined;
     if (
       node.type === "Property" &&
-      !node.computed &&
-      ["setup", "data"].includes(node.key?.name ?? node.key?.value) &&
-      isFunction(node.value)
+      (key === "setup" || key === "data") &&
+      isFunctionNode(node.value)
     ) {
-      if ((node.key.name ?? node.key.value) === "data" && !inSetupBlock(node)) {
+      if (key === "data" && !inSetupBlock(node)) {
         evidence = "data()";
         return;
       }
@@ -261,6 +270,7 @@ function scriptState(
     const api =
       node.type === "CallExpression" ? vueApiCall(scope, node.callee, STATE_APIS) : undefined;
     if (
+      node.type === "CallExpression" &&
       api &&
       (perInstance || inSetupBlock(node)) &&
       !isTemplateRef(node, parent, templateRefs, api) &&
@@ -286,10 +296,10 @@ function scriptState(
     for (const [key, value] of Object.entries(node)) {
       if (key === "parent" || key.startsWith("_")) continue;
       for (const child of Array.isArray(value) ? value : [value])
-        if (child && typeof child === "object") visit(child, node, perInstance);
+        if (isNode(child)) visit(child, node, perInstance);
     }
   };
-  visit(scope.ast, undefined, false);
+  visit(scopeProgram(scope), undefined, false);
   return evidence;
 }
 
@@ -364,7 +374,7 @@ function combineSettings(settings: (boolean | undefined)[]): boolean | undefined
   return settings.includes(undefined) ? undefined : true;
 }
 
-function literalSetting(value: AnyNode): boolean | undefined {
+function literalSetting(value: Node | null | undefined): boolean | undefined {
   const node = unwrapTs(value);
   return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : undefined;
 }
@@ -378,11 +388,11 @@ function vitePropsDestructure(
     // @vitejs/plugin-vue prefers `features.propsDestructure` over `script.propsDestructure`.
     const features: (boolean | undefined)[] = [];
     const others: (boolean | undefined)[] = [];
-    const owners = new Map<AnyNode, string | undefined>();
-    walkScriptLocal(parseScriptScope(source, { sourceType: "module" }).ast, (node) => {
+    const owners = new Map<Node, string | undefined>();
+    walkScriptLocal(scopeProgram(parseScriptScope(source, { sourceType: "module" })), (node) => {
       if (node.type !== "Property") return;
       const value = unwrapTs(node.value);
-      if (value?.type === "ObjectExpression")
+      if (value.type === "ObjectExpression")
         for (const child of value.properties) owners.set(child, propertyName(node.key));
       if (propertyName(node.key) === "propsDestructure")
         (owners.get(node) === "features" ? features : others).push(literalSetting(node.value));
@@ -482,16 +492,13 @@ function nuxtConfigPropsDestructure(
   if (source === undefined) return undefined;
   const option = (name: string, ...path: string[]) =>
     readExportedNuxtOption(file, source, name, path, true);
-  const values = NUXT_PROPS_DESTRUCTURE_PATHS.map(([name, ...path]) => {
-    const value = option(name, ...path);
-    if (value === undefined) return undefined;
-    const node = isNode(value) ? unwrapTs(value) : undefined;
-    return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : null;
-  });
+  const values = NUXT_PROPS_DESTRUCTURE_PATHS.map(([name, ...path]) =>
+    optionBoolean(option(name, ...path)),
+  );
   const extensible =
     ["extends", "modules", "_modules"].some((name) => {
       const value = option(name);
-      return value !== undefined && !(value?.type === "ArrayExpression" && !value.elements.length);
+      return value !== undefined && !(isNodeOf(value, "ArrayExpression") && !value.elements.length);
     }) ||
     option("hooks") !== undefined ||
     (!isLayer && option("dir", "modules") !== undefined);
@@ -500,46 +507,48 @@ function nuxtConfigPropsDestructure(
   const viteBuilder =
     builderName?.type === "Literal" &&
     (builderName.value === "vite" || builderName.value === "@nuxt/vite-builder");
-  const literal = (value: AnyNode, type: "boolean" | "number") => {
-    if (value === undefined) return undefined;
-    const node = value && unwrapTs(value);
-    return node?.type === "Literal" && typeof node.value === type ? node.value : null;
-  };
   return {
     values,
     extensible,
     builder: builder !== undefined && !viteBuilder,
-    environmentApi: literal(option("experimental", "viteEnvironmentApi"), "boolean"),
+    environmentApi: optionBoolean(option("experimental", "viteEnvironmentApi")),
   };
+}
+
+/** A Nuxt option's boolean literal, `null` when it is not one, or `undefined` when it is absent. */
+function optionBoolean(value: unknown): boolean | null | undefined {
+  if (value === undefined) return undefined;
+  const node = isNode(value) ? unwrapTs(value) : undefined;
+  return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : null;
 }
 
 function isDerivedGetter(
   scope: ScriptScope,
-  getter: AnyNode,
-  inSetupBlock: (node: AnyNode) => boolean,
+  getter: Node | undefined,
+  inSetupBlock: (node: Node) => boolean,
   hasReactivePropsDestructure: () => boolean,
-  seen = new Set<AnyNode>(),
+  seen = new Set<Node>(),
 ): boolean {
-  if (!isFunction(getter) || seen.has(getter)) return false;
-  const functionScope = scope.scopeManager.acquire(getter, true);
+  if (!isFunctionNode(getter) || seen.has(getter)) return false;
+  const functionScope = acquireScope(scope, getter, true);
   if (!functionScope) return false;
   if (
-    getter.params.some((param: AnyNode) => param.type !== "Identifier") ||
+    getter.params.some((param) => param.type !== "Identifier") ||
     functionScope.set.get("arguments")?.references.some((reference) => reference.isRead()) ||
-    scope.scopeManager
-      .getDeclaredVariables(getter)
-      .some(
-        (variable) =>
-          variable.defs.some((def) => def.type === "Parameter") &&
-          variable.references.some((reference) => reference.isRead()),
-      )
+    declaredVariables(scope, getter).some(
+      (variable) =>
+        variable.defs.some((def) => def.type === "Parameter") &&
+        variable.references.some((reference) => reference.isRead()),
+    )
   )
     return false;
   seen.add(getter);
   const derived = functionScope.through.every((reference) => {
     const binding = reference.resolved;
     if (!reference.isValueReference || !binding) return true;
-    const def = binding.defs.find((def) => def.type !== "ImportBinding" && inSetupBlock(def.node));
+    const def = binding.defs.find(
+      (def) => def.type !== "ImportBinding" && inSetupBlock(scopeNode(def.node)),
+    );
     if (!def) return true;
     if (def.type !== "Variable" || def.parent.kind !== "const") return false;
     const initial = unwrapTs(scopeNode(def.node.init));
@@ -550,7 +559,7 @@ function isDerivedGetter(
         initial.callee.type === "Identifier" &&
         initial.callee.name === "defineProps" &&
         vueApiCall(scope, initial.callee, PROPS_MACROS) === "defineProps" &&
-        def.node.id.properties.some((prop: AnyNode) => {
+        def.node.id.properties.some((prop) => {
           if (prop.type !== "Property") return false;
           const local = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
           return local === def.name;
@@ -564,7 +573,7 @@ function isDerivedGetter(
     const macro = vueApiCall(scope, initial.callee, PROPS_MACROS);
     if (macro === "defineProps") return true;
     if (macro === "withDefaults") {
-      const props = unwrapTs(initial.arguments[0]);
+      const props = unwrapTs(initial.arguments.at(0));
       return (
         props?.type === "CallExpression" &&
         vueApiCall(scope, props.callee, PROPS_MACROS) === "defineProps"
@@ -574,7 +583,7 @@ function isDerivedGetter(
       vueApiCall(scope, initial.callee, DERIVED_REFS) === "computed" &&
       isDerivedGetter(
         scope,
-        unwrapTs(initial.arguments[0]),
+        unwrapTs(initial.arguments.at(0)),
         inSetupBlock,
         hasReactivePropsDestructure,
         seen,
@@ -590,46 +599,50 @@ function isDerivedContainer(
   file: string,
   text: string,
   scope: ScriptScope,
-  call: AnyNode,
-  parent: AnyNode,
-  inSetupBlock: (node: AnyNode) => boolean,
+  call: NodeOf<"CallExpression">,
+  parent: Node | undefined,
+  inSetupBlock: (node: Node) => boolean,
   hasTemplateWrite: (name: string) => boolean,
   hasReactivePropsDestructure: () => boolean,
 ): boolean {
-  const initial = unwrapTs(call.arguments[0]);
+  const initial = unwrapTs(call.arguments.at(0));
   if (
     initial?.type !== "ObjectExpression" ||
     !initial.properties.length ||
     parent?.type !== "VariableDeclarator" ||
-    parent.id?.type !== "Identifier"
+    parent.id.type !== "Identifier"
   )
     return false;
-  const [binding] = scope.scopeManager.getDeclaredVariables(parent);
+  const binding = declaredVariables(scope, parent).at(0);
   if (
     binding?.scope.type !== "module" ||
     binding.references.some((reference) => reference.isWrite() && !reference.init)
   )
     return false;
   if (
-    !initial.properties.every((prop: AnyNode) => {
+    !initial.properties.every((prop) => {
       if (prop.type !== "Property" || prop.kind !== "init" || prop.computed) return false;
       const value = unwrapTs(prop.value);
-      if (value?.type !== "CallExpression") return false;
+      if (value.type !== "CallExpression") return false;
       const api = vueApiCall(scope, value.callee, DERIVED_REFS);
       if (api === "computed")
         return isDerivedGetter(
           scope,
-          unwrapTs(value.arguments[0]),
+          unwrapTs(value.arguments.at(0)),
           inSetupBlock,
           hasReactivePropsDestructure,
         );
       if (api === "useTemplateRef") return true;
-      const imported = scope.references.get(value.callee)?.resolved?.defs[0];
+      const imported = scope.references.get(value.callee)?.resolved?.defs.at(0);
+      if (imported?.type !== "ImportBinding") return false;
+      const declaration = scopeNode(imported.parent);
+      const specifier = scopeNode(imported.node);
       return (
-        imported?.type === "ImportBinding" &&
-        (imported.parent as AnyNode).source.value === "@vueuse/core" &&
-        (imported.node as AnyNode).type === "ImportSpecifier" &&
-        (imported.node as AnyNode).imported.name === "templateRef"
+        declaration.type === "ImportDeclaration" &&
+        declaration.source.value === "@vueuse/core" &&
+        specifier.type === "ImportSpecifier" &&
+        specifier.imported.type === "Identifier" &&
+        specifier.imported.name === "templateRef"
       );
     })
   )
@@ -650,13 +663,13 @@ function isDerivedContainer(
 
 // `const root = ref<HTMLElement>()` with `<div ref="root">` holds the element, not item state.
 function isTemplateRef(
-  call: AnyNode,
-  parent: AnyNode,
+  call: NodeOf<"CallExpression">,
+  parent: Node | undefined,
   templateRefs: Set<string>,
   api: string,
 ): boolean {
   if (api !== "ref" && api !== "shallowRef") return false;
-  const initial = call.arguments?.[0];
+  const initial = call.arguments.at(0);
   const empty =
     !initial ||
     (initial.type === "Literal" && initial.value === null) ||
@@ -664,16 +677,7 @@ function isTemplateRef(
   return (
     empty &&
     parent?.type === "VariableDeclarator" &&
-    parent.id?.type === "Identifier" &&
+    parent.id.type === "Identifier" &&
     templateRefs.has(parent.id.name)
   );
-}
-
-function isFunction(node: AnyNode): boolean {
-  return node?.type === "FunctionExpression" || node?.type === "ArrowFunctionExpression";
-}
-
-function pascalCase(tag: string): string {
-  const camel = camelize(tag);
-  return camel.charAt(0).toUpperCase() + camel.slice(1);
 }

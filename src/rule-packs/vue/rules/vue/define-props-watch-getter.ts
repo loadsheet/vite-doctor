@@ -1,6 +1,7 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
-import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { scriptScope } from "../../../../core/internal/script-scope.js";
+import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
+import { scriptScope, type ScopeVariable } from "../../../../core/internal/script-scope.js";
+import { isNode, scopeProgram, type Node, type NodeOf } from "../../../../core/ast.js";
+import { memberName } from "./vue-api.js";
 import { type RuleContext } from "../../../../core/index.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
@@ -17,16 +18,18 @@ export const definePropsWatchGetter = createRule({
     requires: { script: true, vue: true },
   },
   create(ctx) {
+    // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
     const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
-    if (!descriptor?.scriptSetup) return;
+    const setup = descriptor?.scriptSetup;
+    if (!setup) return;
     let propArguments: Set<number> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
+        const id = node.arguments.at(0);
         if (
-          node.arguments?.[0]?.type === "Identifier" &&
-          (propArguments ??= propWatchArguments(ctx, descriptor)).has(node.arguments[0].start)
+          id?.type === "Identifier" &&
+          (propArguments ??= propWatchArguments(ctx, setup, descriptor.script)).has(id.start)
         ) {
-          const id = node.arguments[0];
           ctx.report(
             diagnostics.VUE0005({
               why: `watch(${id.name}, ...) passes the current prop value. Use a getter so Vue tracks the destructured prop.`,
@@ -50,26 +53,28 @@ export const definePropsWatchGetter = createRule({
   },
 });
 
-function propWatchArguments(ctx: RuleContext, descriptor: SFCDescriptor): Set<number> {
-  const setup = descriptor.scriptSetup!;
+function propWatchArguments(
+  ctx: RuleContext,
+  setup: SFCScriptBlock,
+  script: SFCScriptBlock | null,
+): Set<number> {
   const setupScope = scriptScope(
     ctx,
     setup.content,
     ["jsx", "tsx"].includes(setup.lang ?? "") ? "tsx" : "ts",
   );
-  const moduleScope = descriptor.script
-    ? scriptScope(ctx, descriptor.script.content, "ts")
-    : undefined;
+  const moduleScope = script ? scriptScope(ctx, script.content, "ts") : undefined;
   if (!setupScope || moduleScope === null) return new Set();
   try {
-    const { ast, references, visitorKeys } = setupScope;
+    const { references, visitorKeys } = setupScope;
+    const ast = scopeProgram(setupScope);
     const moduleVariables = moduleScope
       ? moduleScope.scopeManager.scopes.find((scope) => scope.type === "module")?.variables
       : [];
-    const variableFor = (node: AnyNode) =>
+    const variableFor = (node: NodeOf<"Identifier">) =>
       references.get(node)?.resolved ??
       moduleVariables?.find((variable) => variable.name === node.name);
-    const isVueImport = (node: AnyNode, name: string, namespace = false) =>
+    const isVueImport = (node: NodeOf<"Identifier">, name: string, namespace = false) =>
       variableFor(node)?.defs.some((definition) => {
         if (definition.type !== "ImportBinding") return false;
         const declaration = definition.parent;
@@ -88,10 +93,10 @@ function propWatchArguments(ctx: RuleContext, descriptor: SFCDescriptor): Set<nu
                 ? definition.node.imported.name
                 : definition.node.imported.value) === name;
       });
-    const isVueFunction = (node: AnyNode, name: string): boolean =>
-      node?.type === "Identifier" &&
+    const isVueFunction = (node: Node, name: string): boolean =>
+      node.type === "Identifier" &&
       (isVueImport(node, name) || (node.name === name && !variableFor(node)));
-    const props = new Set<AnyNode>();
+    const props = new Set<ScopeVariable>();
     for (const statement of ast.body) {
       if (statement.type !== "VariableDeclaration") continue;
       for (const declaration of statement.declarations) {
@@ -113,27 +118,24 @@ function propWatchArguments(ctx: RuleContext, descriptor: SFCDescriptor): Set<nu
       }
     }
     const result = new Set<number>();
-    const visit = (node: AnyNode) => {
-      if (!node?.type) return;
-      const argument = node.arguments?.[0];
-      if (
-        node.type === "CallExpression" &&
-        argument?.type === "Identifier" &&
-        props.has(variableFor(argument))
-      ) {
+    const visit = (node: Node) => {
+      const argument = node.type === "CallExpression" ? node.arguments.at(0) : undefined;
+      const variable = argument?.type === "Identifier" ? variableFor(argument) : undefined;
+      if (node.type === "CallExpression" && argument && variable && props.has(variable)) {
         const callee = node.callee;
         const namespaceWatch =
           callee.type === "MemberExpression" &&
           callee.object.type === "Identifier" &&
-          (callee.computed ? callee.property.value : callee.property.name) === "watch" &&
+          memberName(callee) === "watch" &&
           isVueImport(callee.object, "watch", true);
         if (isVueFunction(callee, "watch") || namespaceWatch)
-          result.add(setup.loc.start.offset + argument.range[0]);
+          result.add(setup.loc.start.offset + argument.start);
       }
       for (const key of visitorKeys[node.type] ?? []) {
-        const value = node[key];
-        if (Array.isArray(value)) value.forEach(visit);
-        else visit(value);
+        const value: unknown = Reflect.get(node, key);
+        if (Array.isArray(value)) {
+          for (const child of value) if (isNode(child)) visit(child);
+        } else if (isNode(value)) visit(value);
       }
     };
     visit(ast);

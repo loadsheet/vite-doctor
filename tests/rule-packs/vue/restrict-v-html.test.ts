@@ -836,3 +836,32 @@ text += escaped
     [16, 17, 18].map((line) => [line, "error"]),
   );
 });
+
+test.each([
+  [
+    "a default export that is not a function",
+    "export default { html: '' }",
+    "import render from './render'",
+  ],
+  [
+    "an overloaded function",
+    "export function render(value: string): string\nexport function render(value: unknown) { return String(value) }",
+    "import { render } from './render'",
+  ],
+  [
+    "a declared function",
+    "export declare function render(value: string): string",
+    "import { render } from './render'",
+  ],
+  [
+    "an import-equals binding",
+    "export = (value: string) => value",
+    "import render = require('./render')",
+  ],
+])("warns on a call to %s from a local module", async (_shape, module, importLine) => {
+  const diagnostics = await vHtml({
+    "src/render.ts": module,
+    "src/Page.vue": `<script setup lang="ts">\n${importLine}\n</script>\n<template><div v-html="render($route.query.x)" /></template>`,
+  });
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(["warn"]);
+});

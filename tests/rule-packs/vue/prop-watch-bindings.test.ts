@@ -82,3 +82,13 @@ test("finds a captured prop when the callback precedes its declaration", async (
   const result = await runVueSfcRuleFixture(definePropsWatchGetter, source);
   expect(result.diagnostics).toHaveLength(1);
 });
+
+test.each([
+  ['Vue["watch"](count, () => {})', 1],
+  ["Vue[`watch`](count, () => {})", 0],
+  ["Vue[watch](count, () => {})", 0],
+])("reads a namespace watch member: %s", async (call, count) => {
+  const source = `<script setup lang="ts">import * as Vue from 'vue'; ${props}; ${call}</script>`;
+  const result = await runVueSfcRuleFixture(definePropsWatchGetter, source);
+  expect(result.diagnostics).toHaveLength(count);
+});

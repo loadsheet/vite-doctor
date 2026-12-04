@@ -1,21 +1,17 @@
-import type { ScriptAstNode } from "../../../../core/index.js";
+import { propertyKey, type Node } from "../../../../core/ast.js";
 import { startTagEnd, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "vue/template/html-button-has-type";
 
-function mayBindType(expression: ScriptAstNode | null): boolean {
+function mayBindType(expression: Node | null): boolean {
   if (expression?.type !== "ObjectExpression") return true;
   return expression.properties.some((property) => {
     if (property.type === "SpreadElement") return true;
     const { key } = property;
-    let name: string | undefined;
-    if (!property.computed && key.type === "Identifier") name = key.name;
-    else if (key.type === "Literal") name = String(key.value);
-    else if (key.type === "TemplateLiteral" && key.expressions.length === 0)
-      name = key.quasis[0]?.value.cooked ?? undefined;
-
+    // Vue names a number key too: `{ 1: x }` binds the attribute `1`.
+    const name = key.type === "Literal" ? String(key.value) : propertyKey(key, property.computed);
     return (
       name === undefined ||
       name === ".type" ||
