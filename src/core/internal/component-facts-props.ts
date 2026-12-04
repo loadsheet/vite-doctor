@@ -147,7 +147,7 @@ function readProps(
 }
 
 /** The string elements of an array such as `["a", "b"]`; `undefined` when any element is not one. */
-function stringElements(array: NodeOf<"ArrayExpression">) {
+function allStringElements(array: NodeOf<"ArrayExpression">) {
   const elements: Array<{ value: string; start: number; end: number }> = [];
   for (const element of array.elements) {
     if (element?.type !== "Literal" || typeof element.value !== "string") return undefined;
@@ -163,7 +163,7 @@ function propsFromRuntime(
 ): ComponentPropFact[] | undefined {
   if (!argument) return [];
   if (argument.type === "ArrayExpression") {
-    return stringElements(argument)?.map((element) => ({
+    return allStringElements(argument)?.map((element) => ({
       name: camelize(element.value),
       default: false,
       omittedValue: "undefined",
@@ -392,7 +392,7 @@ function readEmits(call: CallExpression, types: TypeTable): string[] | undefined
   const argument = call.arguments.at(0);
   if (!argument) return [];
   if (argument.type === "ArrayExpression")
-    return stringElements(argument)?.map((element) => element.value);
+    return allStringElements(argument)?.map((element) => element.value);
   if (argument.type !== "ObjectExpression") return undefined;
   const events: string[] = [];
   for (const property of argument.properties) {

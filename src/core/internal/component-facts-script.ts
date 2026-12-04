@@ -153,7 +153,7 @@ export function readScriptDeclarations(
     facts,
     body,
     blockRange(descriptor.scriptSetup),
-    typeDeclarations(body),
+    uniqueTypeDeclarations(body),
     rangeOf,
     globalChecker(descriptor, program),
   );
@@ -175,7 +175,7 @@ function globalChecker(descriptor: SFCDescriptor, program: Program | null): IsGl
   };
 }
 
-function typeDeclarations(body: readonly Node[]): TypeTable {
+function uniqueTypeDeclarations(body: readonly Node[]): TypeTable {
   const types: TypeTable = new Map();
   for (const statement of body) {
     const declaration =
