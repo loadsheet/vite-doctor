@@ -1,12 +1,21 @@
 import { relative } from "pathe";
+import type { Program } from "oxc-parser";
 import type { RuleContext } from "../../../../../core/index.js";
 import { expression } from "../../../../typescript/rules/local-evidence.js";
-import { nearestFunctionOrProgram, type AnyNode } from "../../../../../core/rule-authoring.js";
+import { nearestFunctionOrProgram } from "../../../../../core/rule-authoring.js";
 import {
   requestImportName,
   staticRequestString,
 } from "../../../../../core/internal/request-values.js";
-import { parentOf } from "../../../../../core/ast.js";
+import {
+  hasNode,
+  isFunctionNode,
+  isNode,
+  parentOf,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { resolveSourceImport } from "./module-links.js";
 import {
   AUTO_IMPORTED_PATH,
@@ -28,7 +37,7 @@ import {
   nearestProgram,
   propertyName,
   staticMemberName,
-  topLevelDeclarations,
+  topLevelBinding,
   walk,
 } from "./syntax.js";
 
@@ -38,15 +47,21 @@ const NUXT_STATE_SOURCE =
 /** The `useState()` behind a state access, and the composable that returns it, if any. */
 export interface SharedState {
   source: Source;
-  binding: AnyNode;
-  call: AnyNode;
-  composable?: { fn: AnyNode; name: string; key: string };
+  binding: NodeOf<"Identifier">;
+  call: NodeOf<"CallExpression">;
+  composable?: { fn: FunctionNode; name: string; key: string };
 }
 
 const provingEmptyState = new Set<string>();
 
+/**
+ * Whether `state.value` or `state.value.field` is falsy while Nuxt renders on the server: `state`
+ * comes from `useState()` with a falsy initial value there, and every truthy write to it, in the
+ * composable that returns it and in every caller of that composable, has no SSR caller.
+ */
 export function stateEmptyOnServer(ctx: RuleContext, file = ctx.file.path) {
-  return (node: AnyNode, initialRender = false) => {
+  return (node: unknown, initialRender = false) => {
+    if (!isNode(node)) return false;
     const program = nearestProgram(node);
     if (!program) return false;
     const source: Source = {
@@ -78,21 +93,21 @@ export function stateEmptyOnServer(ctx: RuleContext, file = ctx.file.path) {
   };
 }
 
-function stateAccess(node: AnyNode): { ref: AnyNode; field: string | null } | null {
-  if (node?.type !== "MemberExpression") return null;
+function stateAccess(node: Node): { ref: Node; field: string | null } | null {
+  if (node.type !== "MemberExpression") return null;
   if (staticMemberName(node) === "value") return { ref: node.object, field: null };
   const field = staticMemberName(node);
   const value = node.object;
-  if (!field || value?.type !== "MemberExpression" || staticMemberName(value) !== "value")
+  if (!field || value.type !== "MemberExpression" || staticMemberName(value) !== "value")
     return null;
   return { ref: value.object, field };
 }
 
-function resolveSharedState(ctx: RuleContext, source: Source, ref: AnyNode): SharedState | null {
-  if (ref?.type === "MemberExpression") {
+function resolveSharedState(ctx: RuleContext, source: Source, ref: Node): SharedState | null {
+  if (ref.type === "MemberExpression") {
     const key = staticMemberName(ref);
     const holder = ref.object;
-    if (!key || holder?.type !== "Identifier") return null;
+    if (!key || holder.type !== "Identifier") return null;
     const binding = localEvidence(source.program).binding(holder);
     const declarator = binding && parentOf(binding.node);
     if (
@@ -104,7 +119,7 @@ function resolveSharedState(ctx: RuleContext, source: Source, ref: AnyNode): Sha
       return null;
     return composableState(ctx, source, declarator.init, key);
   }
-  if (ref?.type !== "Identifier") return null;
+  if (ref.type !== "Identifier") return null;
   const binding = localEvidence(source.program).binding(ref);
   if (!binding || binding.kind !== "const") return null;
   const declarator = parentOf(binding.node);
@@ -127,9 +142,14 @@ function resolveSharedState(ctx: RuleContext, source: Source, ref: AnyNode): Sha
 }
 
 /** `const state = useState(...)`, returned or not by the composable that declares it. */
-function localState(ctx: RuleContext, source: Source, binding: AnyNode): SharedState | null {
-  const call = parentOf(binding).init;
-  if (!isNuxtUseState(ctx, source, call)) return null;
+function localState(
+  ctx: RuleContext,
+  source: Source,
+  binding: NodeOf<"Identifier">,
+): SharedState | null {
+  const declarator = parentOf(binding);
+  const call = declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
+  if (call?.type !== "CallExpression" || !isNuxtUseState(ctx, source, call)) return null;
   const fn = nearestFunctionOrProgram(binding);
   if (!fn || fn.type === "Program") return { source, binding, call };
   const owner = functionOwner(fn);
@@ -143,41 +163,52 @@ function localState(ctx: RuleContext, source: Source, binding: AnyNode): SharedS
 function composableState(
   ctx: RuleContext,
   source: Source,
-  call: AnyNode,
+  call: NodeOf<"CallExpression">,
   key: string,
 ): SharedState | null {
-  if (call.callee?.type !== "Identifier" || call.arguments?.length) return null;
+  if (call.callee.type !== "Identifier" || call.arguments.length) return null;
   const definition = composableDefinition(ctx, source, call.callee);
   if (!definition) return null;
-  let binding: AnyNode = null;
+  const returns: NodeOf<"ReturnStatement">[] = [];
+  walk(definition.fn.body, (node) => {
+    if (node.type === "ReturnStatement" && nearestFunctionOrProgram(node) === definition.fn)
+      returns.push(node);
+  });
+  let binding: NodeOf<"Identifier"> | null = null;
   let unknown = definition.fn.body?.type !== "BlockStatement";
   const evidence = localEvidence(definition.source.program);
-  walk(definition.fn.body, (node) => {
-    if (node.type !== "ReturnStatement" || nearestFunctionOrProgram(node) !== definition.fn) return;
+  for (const node of returns) {
     const object = expression(node.argument, true);
     if (
       object?.type !== "ObjectExpression" ||
-      object.properties.some((item: AnyNode) => item.type !== "Property" || item.computed)
+      object.properties.some((item) => item.type !== "Property" || item.computed)
     ) {
       unknown = true;
-      return;
+      continue;
     }
-    const property = object.properties.findLast((item: AnyNode) => propertyName(item.key) === key);
-    const value = property?.kind === "init" && property.value;
+    const property = object.properties.findLast(
+      (item) => item.type === "Property" && propertyName(item.key) === key,
+    );
+    const value =
+      property?.type === "Property" && property.kind === "init" ? property.value : undefined;
     const resolved = value?.type === "Identifier" ? evidence.binding(value) : undefined;
     if (!resolved || resolved.kind !== "const" || (binding && binding !== resolved.node))
       unknown = true;
     else binding = resolved.node;
-  });
-  if (unknown || !binding || parentOf(binding)?.id !== binding) return null;
+  }
+  const declarator = parentOf(binding);
+  if (unknown || !binding || declarator?.type !== "VariableDeclarator" || declarator.id !== binding)
+    return null;
   const state = localState(ctx, definition.source, binding);
   const composable = state?.composable;
   return composable && composable.fn === definition.fn && composable.key === key ? state : null;
 }
 
 /** The property a composable returns the binding under, `null` when it is not returned. */
-function returnedKey(fn: AnyNode, binding: AnyNode): string | null | false {
-  const evidence = localEvidence(nearestProgram(binding));
+function returnedKey(fn: FunctionNode, binding: NodeOf<"Identifier">): string | null | false {
+  const program = nearestProgram(binding);
+  if (!program) return null;
+  const evidence = localEvidence(program);
   let key: string | null | false = null;
   walk(fn.body, (node) => {
     if (node.type !== "Identifier" || node === binding || node.name !== binding.name) return;
@@ -200,11 +231,11 @@ function returnedKey(fn: AnyNode, binding: AnyNode): string | null | false {
 function composableDefinition(
   ctx: RuleContext,
   source: Source,
-  callee: AnyNode,
-): { source: Source; fn: AnyNode; name: string } | null {
+  callee: NodeOf<"Identifier">,
+): { source: Source; fn: FunctionNode; name: string } | null {
   const binding = localEvidence(source.program).binding(callee);
   let target: Source | null = null;
-  let name = callee.name;
+  let name: string | null = callee.name;
   if (binding) {
     const specifier = parentOf(binding.node);
     if (specifier?.type === "ImportSpecifier") {
@@ -221,7 +252,8 @@ function composableDefinition(
     if (nuxt && !nuxt.autoImportEnabled) return null;
     const entry = nuxt?.autoImportsAuthoritative ? nuxt.autoImports.get(callee.name) : undefined;
     if (nuxt?.autoImportsAuthoritative && (!entry || entry.type)) return null;
-    if (entry) name = entry.name;
+    const wanted = entry ? entry.name : callee.name;
+    name = wanted;
     const root = sourceRoot(ctx, source.file);
     const files = sourceFiles(ctx, root).filter((file) =>
       entry
@@ -231,24 +263,28 @@ function composableDefinition(
     );
     const candidates = files.flatMap((file) => {
       const parsed = readSource(ctx, file);
-      return parsed && composableFunction(parsed.program, name) ? [parsed] : [];
+      return parsed && composableFunction(parsed.program, wanted) ? [parsed] : [];
     });
-    target = candidates.length === 1 ? candidates[0]! : null;
+    target = candidates.length === 1 ? candidates[0] : null;
   }
-  const fn = target && name ? composableFunction(target.program, name) : null;
-  return fn ? { source: target!, fn, name } : null;
+  if (!target || !name) return null;
+  const fn = composableFunction(target.program, name);
+  return fn ? { source: target, fn, name } : null;
 }
 
-function composableFunction(program: AnyNode, name: string): AnyNode {
-  const id = topLevelDeclarations(program).find((node: AnyNode) => node?.name === name);
-  const parent = parentOf(id);
-  const fn = parent?.type === "FunctionDeclaration" ? parent : parent?.init;
-  if (!fn || !/Function/.test(fn.type)) return null;
+function composableFunction(program: Program, name: string): FunctionNode | null {
+  const parent = parentOf(topLevelBinding(program, name));
+  const fn =
+    parent?.type === "FunctionDeclaration"
+      ? parent
+      : parent?.type === "VariableDeclarator"
+        ? parent.init
+        : undefined;
+  if (!isFunctionNode(fn)) return null;
   return functionOwner(fn)?.exports.includes(name) ? fn : null;
 }
 
-function isNuxtUseState(ctx: RuleContext, source: Source, call: AnyNode): boolean {
-  if (call?.type !== "CallExpression") return false;
+function isNuxtUseState(ctx: RuleContext, source: Source, call: NodeOf<"CallExpression">): boolean {
   const imported = requestImportName(
     call.callee,
     (path) => path === "#imports" || NUXT_STATE_SOURCE.test(path),
@@ -256,8 +292,8 @@ function isNuxtUseState(ctx: RuleContext, source: Source, call: AnyNode): boolea
   if (imported !== undefined) return imported === "useState";
   const nuxt = callerNuxt(ctx, source.file);
   if (nuxt?.autoImportEnabled === false) return false;
-  const name = call.callee?.name;
-  const entry = nuxt?.autoImports.get(name);
+  const name = call.callee.type === "Identifier" ? call.callee.name : undefined;
+  const entry = name === undefined ? undefined : nuxt?.autoImports.get(name);
   return entry
     ? !entry.type &&
         entry.name === "useState" &&
@@ -265,10 +301,10 @@ function isNuxtUseState(ctx: RuleContext, source: Source, call: AnyNode): boolea
     : name === "useState" && !nuxt?.autoImportsAuthoritative;
 }
 
-function stateKey(source: Source, call: AnyNode): string | null | undefined {
-  let first = expression(call.arguments?.[0], true);
+function stateKey(source: Source, call: NodeOf<"CallExpression">): string | null | undefined {
+  let first: Node | null | undefined = expression(call.arguments.at(0), true);
   if (/^(?:ArrowFunctionExpression|FunctionExpression)$/.test(first?.type ?? "")) return null;
-  const seen = new Set<AnyNode>();
+  const seen = new Set<Node>();
   while (first?.type === "Identifier") {
     const binding = localEvidence(source.program).binding(first);
     if (!binding || binding.kind !== "const" || seen.has(binding.node)) return undefined;
@@ -283,10 +319,10 @@ function stateKey(source: Source, call: AnyNode): string | null | undefined {
   return staticRequestString(first);
 }
 
-function startsEmpty(call: AnyNode, field: string | null): boolean {
+function startsEmpty(call: NodeOf<"CallExpression">, field: string | null): boolean {
   const init = expression(call.arguments.at(-1), true);
-  if (!/^(?:ArrowFunctionExpression|FunctionExpression)$/.test(init?.type ?? "")) return false;
-  let value = init.body;
+  if (init?.type !== "ArrowFunctionExpression" && init?.type !== "FunctionExpression") return false;
+  let value: Node | null | undefined = init.body;
   if (value?.type === "BlockStatement") {
     const statement = value.body.length === 1 ? value.body[0] : null;
     value = statement?.type === "ReturnStatement" ? statement.argument : null;
@@ -294,14 +330,19 @@ function startsEmpty(call: AnyNode, field: string | null): boolean {
   value = expression(value, true);
   if (field === null) return isFalsyLiteral(value);
   if (value?.type !== "ObjectExpression") return false;
-  if (value.properties.some((item: AnyNode) => item.type !== "Property" || item.computed))
-    return false;
-  const property = value.properties.findLast((item: AnyNode) => propertyName(item.key) === field);
-  return property?.kind === "init" && isFalsyLiteral(expression(property.value, true));
+  if (value.properties.some((item) => item.type !== "Property" || item.computed)) return false;
+  const property = value.properties.findLast(
+    (item) => item.type === "Property" && propertyName(item.key) === field,
+  );
+  return (
+    property?.type === "Property" &&
+    property.kind === "init" &&
+    isFalsyLiteral(expression(property.value, true))
+  );
 }
 
-export function isFalsyLiteral(node: AnyNode): boolean {
-  if (node?.type === "Literal") return !node.regex && !node.value;
+export function isFalsyLiteral(node: Node | null | undefined): boolean {
+  if (node?.type === "Literal") return !("regex" in node) && !node.value;
   return node?.type === "Identifier" && node.name === "undefined";
 }
 
@@ -315,16 +356,15 @@ function sharesStateKey(ctx: RuleContext, state: SharedState): boolean {
     if (!text) continue;
     const other = file === state.source.file ? state.source : parsedSource(ctx, file, text);
     if (!other) return true;
-    let shared = false;
-    walk(other.program, (node) => {
+    const shared = hasNode(other.program, (node) => {
       if (
-        shared ||
         (file === state.source.file && node.start === state.call.start) ||
+        node.type !== "CallExpression" ||
         !isNuxtUseState(ctx, other, node)
       )
-        return;
+        return false;
       const otherKey = stateKey(other, node);
-      if (otherKey === undefined || otherKey === key) shared = true;
+      return otherKey === undefined || otherKey === key;
     });
     if (shared) return true;
   }

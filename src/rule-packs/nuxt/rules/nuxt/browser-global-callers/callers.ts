@@ -6,21 +6,26 @@ import type {
 } from "../../../../../core/index.js";
 import { isFrameworkApiReference } from "../../../../../core/internal/doctor-helpers/framework-calls.js";
 import { expression } from "../../../../typescript/rules/local-evidence.js";
-import { type AnyNode } from "../../../../../core/rule-authoring.js";
 import { isClientOnlyPath, isClientPluginRegistration } from "../client-only-files.js";
 import { isExplicitPlugin, isNuxtSsrEntryPath, isNuxtStoryPath } from "../file-classification.js";
 import { escapeRegExp } from "../../../../../core/internal/utils.js";
-import { parentOf } from "../../../../../core/ast.js";
+import {
+  defaultExportOf,
+  parentOf,
+  type FunctionNode,
+  type Node,
+} from "../../../../../core/ast.js";
 import { ssrCallSite } from "./call-sites.js";
 import {
   autoImportNames,
   hasNamespaceReference,
   importedNames,
+  importMatcher,
   reexportedName,
-  resolvesTo,
 } from "./module-links.js";
 import {
   callerNuxt,
+  fileSource,
   MAX_DEPTH,
   moduleName,
   type Owner,
@@ -41,7 +46,7 @@ import {
   outermostFunction,
   pluginProperty,
   pluginPropertyName,
-  topLevelDeclarations,
+  topLevelBinding,
   walk,
 } from "./syntax.js";
 import { usesOf } from "./uses.js";
@@ -64,20 +69,14 @@ export interface SsrCaller {
  */
 export function browserGlobalSsrCaller(
   ctx: RuleContext,
-  node: AnyNode,
+  node: Node,
   graph?: ImportGraph,
   initialRender = false,
 ): SsrCaller | null | undefined {
-  if (!ctx.file.scriptAst) return undefined;
+  const source = fileSource(ctx);
+  if (!source) return undefined;
   const fn = outermostFunction(node);
   if (!fn) return undefined;
-  const source: Source = {
-    file: ctx.file.path,
-    text: ctx.file.text,
-    program: ctx.file.scriptAst,
-    template: ctx.file.templateAst ?? null,
-    isModule: !ctx.file.isVueSfc,
-  };
   const entry = clientPluginEntryOwner(ctx, source, fn);
   const owner = entry ?? functionOwner(fn);
   if (
@@ -90,15 +89,9 @@ export function browserGlobalSsrCaller(
   return entry ? (caller ?? null) : caller;
 }
 
-export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode, graph?: ImportGraph) {
-  if (!ctx.file.scriptAst) return undefined;
-  const source: Source = {
-    file: ctx.file.path,
-    text: ctx.file.text,
-    program: ctx.file.scriptAst,
-    template: ctx.file.templateAst ?? null,
-    isModule: !ctx.file.isVueSfc,
-  };
+export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: Node, graph?: ImportGraph) {
+  const source = fileSource(ctx);
+  if (!source) return undefined;
   return ssrCallSite(ctx, { source, node, callee: "" }, new Set(), 0, false, graph, true);
 }
 
@@ -120,6 +113,7 @@ export function ssrImportPath(
     if (isClientOnlyPath(path)) continue;
     if (isNuxtSsrEntryPath(ctx, path)) {
       const imports = [];
+      // Each stored edge imports the path it was stored under, so `to` is set.
       for (let edge = nextEdge.get(path); edge; edge = nextEdge.get(edge.to!)) imports.push(edge);
       return imports;
     }
@@ -141,13 +135,10 @@ export function ssrImportPath(
 export function clientPluginEntryOwner(
   ctx: RuleContext,
   source: Source,
-  fn: AnyNode,
+  fn: FunctionNode,
 ): Owner | null {
   if (!source.isModule) return null;
-  const exported = source.program.body.find(
-    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
-  );
-  const entry = expression(exported?.declaration, true);
+  const entry = expression(defaultExportOf(source.program), true);
   const wrapped =
     entry?.type === "CallExpression" &&
     isFrameworkApiReference(
@@ -160,7 +151,7 @@ export function clientPluginEntryOwner(
   const setup =
     plugin?.type === "ObjectExpression" && wrapped ? pluginProperty(plugin, "setup") : plugin;
   const owner = functionOwner(fn);
-  const matches = (value: AnyNode) => {
+  const matches = (value: Node | null | undefined) => {
     const callback = expression(value, true);
     if (callback === fn) return true;
     if (callback?.type !== "Identifier" || !owner?.target) return false;
@@ -168,21 +159,24 @@ export function clientPluginEntryOwner(
     return binding !== null && binding.node === owner.target && !binding.written;
   };
   const paths: string[][] = [];
-  const registrationReferences = new Set<AnyNode>();
-  const register = (callback: AnyNode, ...exportPaths: string[][]) => {
+  const registrationReferences = new Set<Node>();
+  const register = (callback: Node | null | undefined, ...exportPaths: string[][]) => {
     if (!matches(callback)) return;
     paths.push(...exportPaths);
     const reference = expression(callback, true);
     if (reference?.type === "Identifier") registrationReferences.add(reference);
   };
-  const objectPlugin = wrapped && plugin?.type === "ObjectExpression";
-  if (objectPlugin) {
+  if (wrapped && plugin?.type === "ObjectExpression") {
     register(setup, [], ["setup"]);
     const hooks = pluginProperty(plugin, "hooks");
     if (hooks?.type === "ObjectExpression") {
       for (const property of hooks.properties) {
         const name = pluginPropertyName(property);
-        if (name !== null && pluginProperty(hooks, name) === property.value)
+        if (
+          name !== null &&
+          property.type === "Property" &&
+          pluginProperty(hooks, name) === property.value
+        )
           register(property.value, ["hooks", name]);
       }
     }
@@ -288,8 +282,7 @@ function* exportedFunctionConsumers(
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
     const callerInventory = callerNuxt(ctx, file);
-    const matchesImport = (specifier: string) =>
-      resolvesTo(ctx, specifier, file, source.file, callerInventory);
+    const matchesImport = importMatcher(ctx, file, source.file, callerInventory);
     for (const name of owner.exports) {
       const reexported = caller.isModule && reexportedName(caller.program, name, matchesImport);
       const locals = importedNames(caller.program, name, matchesImport);
@@ -310,20 +303,15 @@ function* exportedFunctionConsumers(
   }
 }
 
-export function storageComposableCallSites(ctx: RuleContext, fn: AnyNode) {
+export function storageComposableCallSites(ctx: RuleContext, fn: Node) {
   const owner =
     functionOwner(fn) ??
     (parentOf(fn)?.type === "ExportDefaultDeclaration"
       ? { name: "default", exports: ["default"] }
       : null);
-  if (!owner?.exports.length || !ctx.file.scriptAst) return undefined;
-  const source: Source = {
-    file: ctx.file.path,
-    text: ctx.file.text,
-    program: ctx.file.scriptAst,
-    template: null,
-    isModule: true,
-  };
+  const file = fileSource(ctx);
+  if (!owner?.exports.length || !file) return undefined;
+  const source: Source = { ...file, template: null, isModule: true };
   const trace: Trace = { ctx, seen: new Set(), hops: 0 };
   const sites = new Map<string, Use>();
   let partial = owner.target ? usesOf(trace, source, owner.name, owner.target).length > 0 : false;
@@ -331,8 +319,7 @@ export function storageComposableCallSites(ctx: RuleContext, fn: AnyNode) {
     partial ||= Boolean(consumer.reexported || consumer.untraced) || consumer.source.isModule;
     for (const local of consumer.locals) {
       const { source: caller } = consumer;
-      const binding =
-        topLevelDeclarations(caller.program).find((node) => node?.name === local) ?? null;
+      const binding = topLevelBinding(caller.program, local) ?? null;
       const evidence = localEvidence(caller.program);
       walk(caller.program, (node) => {
         if (

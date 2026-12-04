@@ -1,17 +1,19 @@
 import { relative, resolve } from "pathe";
+import type { Program } from "oxc-parser";
 import type {
   ComponentUsageGraph,
   RuleContext,
   NuxtProjectInfo,
+  TemplateElementNode,
 } from "../../../../../core/index.js";
 import { isFrameworkApiReference } from "../../../../../core/internal/doctor-helpers/framework-calls.js";
 import { expression } from "../../../../typescript/rules/local-evidence.js";
 import { parseTemplateExpression } from "../../../../../core/internal/template.js";
 import { tagCandidates } from "../../../../../core/internal/component-facts.js";
-import { TemplateNodeType, type AnyNode } from "../../../../../core/rule-authoring.js";
+import { TemplateNodeType } from "../../../../../core/rule-authoring.js";
 import { pageNeverRendersOnServer } from "../../../../../core/internal/route-rules.js";
 import { isClientOnlyPath } from "../client-only-files.js";
-import { parentOf } from "../../../../../core/ast.js";
+import { defaultExportOf, parentOf, type Node, type NodeOf } from "../../../../../core/ast.js";
 import { resolveSourceImport, resolvesTo } from "./module-links.js";
 import {
   callerNuxt,
@@ -38,7 +40,7 @@ import { COMPONENT, walkTemplate } from "./template-uses.js";
 export function componentOnlyRendersOnClient(
   ctx: RuleContext,
   file: string,
-  clientOnlyPage: (file: string, program: AnyNode) => boolean,
+  clientOnlyPage: (file: string, program: Program) => boolean,
 ): boolean {
   const seen = new Set<string>();
   function visit(component: Source, depth: number): boolean {
@@ -70,7 +72,10 @@ export function componentOnlyRendersOnClient(
                 consumer,
                 binding.name,
                 declarations.find(
-                  (node: AnyNode) => node?.name === binding.name && !isTypeImport(node),
+                  (node): node is NodeOf<"Identifier"> =>
+                    node?.type === "Identifier" &&
+                    node.name === binding.name &&
+                    !isTypeImport(node),
                 ),
                 component.file,
               ),
@@ -159,9 +164,7 @@ function componentSetupBindings(source: Source): Set<string> {
       const specifier = parentOf(node);
       const statement = parentOf(specifier);
       if (statement?.type === "ImportDeclaration")
-        return statement.importKind !== "type" && specifier.importKind !== "type"
-          ? [node.name]
-          : [];
+        return statement.importKind !== "type" && !isTypeSpecifier(specifier) ? [node.name] : [];
       return node.start >= range[0] && node.end <= range[1] ? [node.name] : [];
     }),
   );
@@ -170,21 +173,18 @@ function componentSetupBindings(source: Source): Set<string> {
 function optionsComponentRegistrations(
   source: Source,
   nuxt?: NuxtProjectInfo,
-): Map<string, AnyNode> {
-  const registrations = new Map<string, AnyNode>();
+): Map<string, NodeOf<"Identifier">> {
+  const registrations = new Map<string, NodeOf<"Identifier">>();
   if (!source.template) return registrations;
-  const exported = source.program.body.find(
-    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
-  );
-  let options = expression(exported?.declaration, true);
+  let options: Node | undefined = expression(defaultExportOf(source.program), true);
   if (
     options?.type === "CallExpression" &&
     isFrameworkApiReference(options.callee, "defineComponent", /^vue$/, nuxt)
   )
-    options = expression(options.arguments[0], true);
+    options = expression(options.arguments.at(0), true);
   if (options?.type !== "ObjectExpression") return registrations;
   if (
-    options.properties.some((property: AnyNode) => {
+    options.properties.some((property) => {
       const name = pluginPropertyName(property);
       return name === null || name === "render";
     })
@@ -194,9 +194,10 @@ function optionsComponentRegistrations(
   if (components?.type !== "ObjectExpression") return registrations;
   for (const property of components.properties) {
     const name = pluginPropertyName(property);
-    if (name === null) return new Map();
+    // A named property is a `Property`; the type check only narrows it.
+    if (name === null || property.type !== "Property") return new Map();
     const tag = normalizeTag(name);
-    if (registrations.has(tag) || property.kind !== "init" || property.value?.type !== "Identifier")
+    if (registrations.has(tag) || property.kind !== "init" || property.value.type !== "Identifier")
       return new Map();
     registrations.set(tag, property.value);
   }
@@ -207,16 +208,16 @@ function scriptUsesComponent(
   ctx: RuleContext,
   consumer: Source,
   file: string,
-  registrations: Set<AnyNode>,
+  registrations: Set<Node>,
 ) {
   const evidence = localEvidence(consumer.program);
   const nuxt = callerNuxt(ctx, consumer.file);
-  return (consumer.program.body as AnyNode[]).some((statement) => {
+  return consumer.program.body.some((statement) => {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") return false;
-    const path = statement.source?.value;
-    const direct = typeof path === "string" && resolvesTo(ctx, path, consumer.file, file, nuxt);
-    return statement.specifiers.some((specifier: AnyNode) => {
-      if (specifier.importKind === "type") return false;
+    const path = statement.source.value;
+    const direct = resolvesTo(ctx, path, consumer.file, file, nuxt);
+    return statement.specifiers.some((specifier) => {
+      if (isTypeSpecifier(specifier)) return false;
       if (
         !direct &&
         !(
@@ -237,22 +238,23 @@ export function resolveComponent(
   ctx: RuleContext,
   source: Source,
   tag: string,
-  local: AnyNode = declarationForTag(source.program, tag),
+  local: TagBinding = declarationForTag(source.program, tag),
 ): Source | null {
+  if (local?.type === "UnresolvedBinding") return null;
   const specifier = parentOf(local);
   const statement = parentOf(specifier);
   if (local && (statement?.type !== "ImportDeclaration" || statement.importKind === "type"))
     return null;
-  const path = statement?.source?.value;
+  const path = statement?.type === "ImportDeclaration" ? statement.source.value : undefined;
   if (path && path !== "#components") {
-    if (specifier.type !== "ImportDefaultSpecifier") return null;
+    if (specifier?.type !== "ImportDefaultSpecifier") return null;
     const child = resolveSourceImport(ctx, source, path);
     return child?.file.endsWith(".vue") ? child : null;
   }
-  const name = path === "#components" ? propertyName(specifier.imported) : tag;
-  if (!name || specifier?.importKind === "type") return null;
+  const name = path === "#components" ? importedName(specifier) : tag;
+  if (!name || isTypeSpecifier(specifier)) return null;
   const matches = registeredComponentFiles(ctx, name);
-  return matches.length === 1 ? readSource(ctx, matches[0]!) : null;
+  return matches.length === 1 ? readSource(ctx, matches[0]) : null;
 }
 
 function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
@@ -276,21 +278,30 @@ function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
  * constant binding wins over a ref or `let` whose name is a closer spelling of the tag. When the
  * kinds do not single one out, the result is an unresolved local rather than a guess.
  */
-function declarationForTag(program: AnyNode, tag: string): AnyNode {
+function declarationForTag(program: Program, tag: string): TagBinding {
   const names = tagCandidates(tag);
   const matches = topLevelDeclarations(program).filter(
-    (node: AnyNode) => names.includes(node?.name) && !isTypeImport(node),
+    (node): node is NodeOf<"Identifier"> =>
+      node?.type === "Identifier" && names.includes(node.name) && !isTypeImport(node),
   );
-  if (matches.length < 2) return matches[0];
-  const kinds = matches.map((node: AnyNode) => bindingKind(program, node));
+  if (matches.length < 2) return matches.at(0);
+  const kinds = matches.map((node) => bindingKind(program, node));
   if (kinds.includes("unknown")) return unresolvedBinding(matches);
-  const constant = matches.filter((_: AnyNode, index: number) => kinds[index] === "constant");
+  const constant = matches.filter((_, index) => kinds[index] === "constant");
   const tier = constant.length ? constant : matches;
   return tier.length > 1 ? unresolvedBinding(tier) : tier[0];
 }
 
+/** The local Vue binds a tag to, an unresolved choice between locals, or none. */
+type TagBinding = NodeOf<"Identifier"> | UnresolvedBinding | undefined;
+
 /** A tag Vue could bind to any of `candidates`: it proves neither a render nor its absence. */
-function unresolvedBinding(candidates: AnyNode[]) {
+interface UnresolvedBinding {
+  type: "UnresolvedBinding";
+  candidates: NodeOf<"Identifier">[];
+}
+
+function unresolvedBinding(candidates: NodeOf<"Identifier">[]): UnresolvedBinding {
   return { type: "UnresolvedBinding", candidates };
 }
 
@@ -305,43 +316,75 @@ const NEVER_REF = new Set([
 ]);
 
 /** Whether Vue compiles `local` as a constant setup binding, a possible ref or `let`, or neither is known. */
-function bindingKind(program: AnyNode, local: AnyNode): "constant" | "variable" | "unknown" {
+function bindingKind(
+  program: Program,
+  local: NodeOf<"Identifier">,
+): "constant" | "variable" | "unknown" {
   const parent = parentOf(local);
   const statement = parentOf(parent);
   if (statement?.type === "ImportDeclaration") {
-    const source = String(statement.source?.value ?? "");
-    const imported = parent.type === "ImportSpecifier" ? propertyName(parent.imported) : "default";
-    return parent.type === "ImportNamespaceSpecifier" ||
+    const source = statement.source.value;
+    const imported = parent?.type === "ImportSpecifier" ? propertyName(parent.imported) : "default";
+    return parent?.type === "ImportNamespaceSpecifier" ||
       source === "vue" ||
       (imported === "default" && source.endsWith(".vue"))
       ? "constant"
       : "variable";
   }
-  if (["FunctionDeclaration", "ClassDeclaration"].includes(parent?.type)) return "constant";
+  if (parent?.type === "FunctionDeclaration" || parent?.type === "ClassDeclaration")
+    return "constant";
   if (parent?.type !== "VariableDeclarator" || parent.id !== local) return "unknown";
-  if (statement?.kind !== "const") return "variable";
+  if (statement?.type !== "VariableDeclaration" || statement.kind !== "const") return "variable";
   let init = parent.init;
-  while (/^TS(?:As|Satisfies|NonNull)Expression$/.test(init?.type ?? "")) init = init.expression;
-  if (NEVER_REF.has(init?.type)) return "constant";
-  if (init?.type !== "CallExpression" || init.callee?.type !== "Identifier") return "unknown";
+  while (
+    init?.type === "TSAsExpression" ||
+    init?.type === "TSSatisfiesExpression" ||
+    init?.type === "TSNonNullExpression"
+  )
+    init = init.expression;
+  if (init && NEVER_REF.has(init.type)) return "constant";
+  if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") return "unknown";
   // Vue recognizes `reactive` and `ref` only through their import from `vue`.
-  const fromVue = topLevelDeclarations(program).find(
-    (node: AnyNode) =>
-      node?.name === init.callee.name && parentOf(parentOf(node))?.source?.value === "vue",
-  );
+  const callee = init.callee.name;
+  const fromVue = topLevelDeclarations(program).find((node) => {
+    const declaration = parentOf(parentOf(node));
+    return (
+      node?.type === "Identifier" &&
+      node.name === callee &&
+      declaration?.type === "ImportDeclaration" &&
+      declaration.source.value === "vue"
+    );
+  });
   if (!fromVue) return "unknown";
-  return propertyName(parentOf(fromVue).imported) === "reactive" ? "constant" : "variable";
+  return importedName(parentOf(fromVue)) === "reactive" ? "constant" : "variable";
 }
 
-function isTypeImport(local: AnyNode) {
+function isTypeImport(local: NodeOf<"Identifier">) {
   const specifier = parentOf(local);
-  return specifier?.importKind === "type" || parentOf(specifier)?.importKind === "type";
+  const declaration = parentOf(specifier);
+  return (
+    isTypeSpecifier(specifier) ||
+    (specifier?.type === "TSImportEqualsDeclaration" && specifier.importKind === "type") ||
+    (declaration?.type === "ImportDeclaration" && declaration.importKind === "type")
+  );
 }
+
+function isTypeSpecifier(specifier: Node | undefined): boolean {
+  return specifier?.type === "ImportSpecifier" && specifier.importKind === "type";
+}
+
+/** `x` for `import { x as y }`; `null` for any other node. */
+function importedName(specifier: Node | undefined): string | null {
+  return specifier?.type === "ImportSpecifier" ? propertyName(specifier.imported) : null;
+}
+
+/** The parts of a template element that pick the component it renders. */
+type ComponentTag = Pick<TemplateElementNode, "tag" | "tagType">;
 
 export function rendersComponent(
   ctx: RuleContext,
   consumer: Source,
-  element: AnyNode,
+  element: ComponentTag,
   file: string,
 ) {
   return componentRenderMatch(ctx, consumer, element, file) !== undefined;
@@ -351,14 +394,14 @@ export function rendersComponent(
 function componentRenderMatch(
   ctx: RuleContext,
   consumer: Source,
-  element: AnyNode,
+  element: ComponentTag,
   file: string,
 ): "definite" | "possible" | undefined {
   if (element.tagType !== COMPONENT) return undefined;
   const local = declarationForTag(consumer.program, element.tag);
   if (local?.type !== "UnresolvedBinding")
     return rendersDeclaration(ctx, consumer, element.tag, local, file) ? "definite" : undefined;
-  return local.candidates.some((candidate: AnyNode) =>
+  return local.candidates.some((candidate) =>
     rendersDeclaration(ctx, consumer, element.tag, candidate, file),
   )
     ? "possible"
@@ -369,14 +412,19 @@ function rendersDeclaration(
   ctx: RuleContext,
   consumer: Source,
   tag: string,
-  local: AnyNode,
+  local: NodeOf<"Identifier"> | undefined,
   file: string,
 ) {
   const child = resolveComponent(ctx, consumer, tag, local);
   if (child) return sameSource(ctx, child.file, file);
   const specifier = parentOf(local);
-  if (local && parentOf(specifier)?.source?.value !== "#components") return false;
-  const name = local ? propertyName(specifier.imported) : tag;
+  const declaration = parentOf(specifier);
+  if (
+    local &&
+    (declaration?.type !== "ImportDeclaration" || declaration.source.value !== "#components")
+  )
+    return false;
+  const name = local ? importedName(specifier) : tag;
   if (!name) return false;
   const registered = registeredComponentFiles(ctx, name);
   if (ctx.project.nuxt?.manifest?.resolvedComponents)
@@ -424,11 +472,12 @@ function nuxtComponentNames(ctx: RuleContext, file: string): Set<string> {
   const app = ctx.project.nuxt?.appDir ?? ctx.project.root;
   const match = /^components\/(.+)\.vue$/.exec(relative(app, resolve(ctx.project.root, file)));
   if (match) {
-    const parts = match[1]!
+    const parts = match[1]
       .replace(/(?:\.(?:client|server|global))+$/, "")
       .split("/")
       .map(normalizeTag);
     if (parts.length > 1 && parts.at(-1) === "index") parts.pop();
+    // `split` returns at least one part, and the `index` pop above leaves one.
     const base = parts.pop()!;
     for (let index = 0; index <= parts.length; index++) {
       const prefix = parts.slice(index).join("");
@@ -441,11 +490,6 @@ function nuxtComponentNames(ctx: RuleContext, file: string): Set<string> {
   return names;
 }
 
-/**
- * Whether `state.value` or `state.value.field` is falsy while Nuxt renders on the server: `state`
- * comes from `useState()` with a falsy initial value there, and every truthy write to it, in the
- * composable that returns it and in every caller of that composable, has no SSR caller.
- */
 /**
  * A component that only `ssr: false` pages render, directly or through other components, never
  * runs during SSR. Any other consumer, such as a layout, `app.vue` or an SSR page, keeps it

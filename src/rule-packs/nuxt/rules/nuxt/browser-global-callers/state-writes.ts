@@ -1,9 +1,15 @@
+import type { Program } from "oxc-parser";
 import type { RuleContext } from "../../../../../core/index.js";
 import { expression } from "../../../../typescript/rules/local-evidence.js";
-import { type AnyNode } from "../../../../../core/rule-authoring.js";
-import { parentOf } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  parentOf,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { ssrCallSite } from "./call-sites.js";
-import { autoImportNames, importedNames, resolvesTo } from "./module-links.js";
+import { autoImportNames, importedNames, importMatcher } from "./module-links.js";
 import {
   callerNuxt,
   parsedSource,
@@ -30,16 +36,16 @@ export function onlyClientWrites(
   field: string | null,
   initialRender: boolean,
 ): boolean {
-  const refs = bindingReferences(state.source.program, state.binding, state.composable?.fn);
+  const { composable } = state;
+  const refs = bindingReferences(state.source.program, state.binding, composable?.fn);
   if (!refs.every((ref) => clientWritesOnly(ctx, state, state.source, ref, field, initialRender)))
     return false;
-  if (!state.composable) return true;
-  const calls = composableCalls(ctx, state.source, state.composable.name);
+  if (!composable) return true;
+  const calls = composableCalls(ctx, state.source, composable.name);
   if (!calls) return false;
-  return calls.every(({ source, call }) => {
-    const declarator = parentOf(call);
-    if (declarator.id.type === "ObjectPattern") {
-      const local = destructured(declarator.id, state.composable!.key);
+  return calls.every(({ source, id }) => {
+    if (id.type === "ObjectPattern") {
+      const local = destructured(id, composable.key);
       return (
         !local ||
         bindingReferences(source.program, local).every((ref) =>
@@ -47,22 +53,26 @@ export function onlyClientWrites(
         )
       );
     }
-    return bindingReferences(source.program, declarator.id).every((ref) => {
+    return bindingReferences(source.program, id).every((ref) => {
       const member = parentOf(ref);
       if (member?.type !== "MemberExpression" || member.object !== ref) return false;
       const name = staticMemberName(member);
       if (!name) return false;
       return (
-        name !== state.composable!.key ||
+        name !== composable.key ||
         clientWritesOnly(ctx, state, source, member, field, initialRender)
       );
     });
   });
 }
 
-function bindingReferences(program: AnyNode, binding: AnyNode, scope = program): AnyNode[] {
+function bindingReferences(
+  program: Program,
+  binding: NodeOf<"Identifier">,
+  scope: Node | null | undefined = program,
+): Node[] {
   const evidence = localEvidence(program);
-  const refs: AnyNode[] = [];
+  const refs: Node[] = [];
   walk(scope, (node) => {
     if (node.type !== "Identifier" || node === binding || node.name !== binding.name) return;
     if (isReference(node) && evidence.binding(node)?.node === binding) refs.push(node);
@@ -70,39 +80,45 @@ function bindingReferences(program: AnyNode, binding: AnyNode, scope = program):
   return refs;
 }
 
+/** A composable call and the `const` name or `{ key }` pattern it initializes. */
+type ComposableCall = {
+  source: Source;
+  call: NodeOf<"CallExpression">;
+  id: NodeOf<"Identifier"> | NodeOf<"ObjectPattern">;
+};
+
 /** Calls of the composable, each the initializer of a `const` the caller reads it through. */
 function composableCalls(
   ctx: RuleContext,
   definition: Source,
   name: string,
-): Array<{ source: Source; call: AnyNode }> | null {
+): ComposableCall[] | null {
   const root = sourceRoot(ctx, definition.file);
   const publicNames = autoImportNames(ctx, definition.file, root, name);
-  const calls: Array<{ source: Source; call: AnyNode }> = [];
+  const calls: ComposableCall[] = [];
   for (const file of stateSourceFiles(ctx, definition.file)) {
     const text = ctx.fs.readText(file);
     if (!text) continue;
     const source = file === definition.file ? definition : parsedSource(ctx, file, text);
     if (!source) return null;
-    const nuxt = callerNuxt(ctx, file);
-    const matchesDefinition = (specifier: string) =>
-      resolvesTo(ctx, specifier, file, definition.file, nuxt);
-    for (const statement of source.program.body ?? []) {
-      if (statement.importKind === "type" || statement.exportKind === "type") continue;
-      const path = statement.source?.value;
-      if (typeof path !== "string") continue;
-      if (matchesDefinition(path)) {
-        if (
-          statement.type.startsWith("Export") ||
-          statement.specifiers?.some((item: AnyNode) => item.type === "ImportNamespaceSpecifier")
-        )
-          return null;
-      } else if (
-        path === "#imports" &&
-        publicNames.length &&
-        statement.specifiers?.some((item: AnyNode) => item.type === "ImportNamespaceSpecifier")
+    const matchesDefinition = importMatcher(ctx, file, definition.file);
+    for (const statement of source.program.body) {
+      if (
+        statement.type !== "ImportDeclaration" &&
+        statement.type !== "ExportNamedDeclaration" &&
+        statement.type !== "ExportAllDeclaration"
       )
-        return null;
+        continue;
+      const kind =
+        statement.type === "ImportDeclaration" ? statement.importKind : statement.exportKind;
+      const path = statement.source?.value;
+      if (kind === "type" || path === undefined) continue;
+      const namespace =
+        statement.type === "ImportDeclaration" &&
+        statement.specifiers.some((item) => item.type === "ImportNamespaceSpecifier");
+      if (matchesDefinition(path)) {
+        if (statement.type !== "ImportDeclaration" || namespace) return null;
+      } else if (path === "#imports" && publicNames.length && namespace) return null;
     }
     const locals =
       file === definition.file ? [name] : importedNames(source.program, name, matchesDefinition);
@@ -114,14 +130,15 @@ function composableCalls(
         if (!declares(source.program, publicName)) locals.push(publicName);
       }
     const evidence = localEvidence(source.program);
-    let escaped = false;
+    const escapes: Node[] = [];
     walk(source.program, (node) => {
       if (
         node.type === "ImportExpression" &&
-        typeof node.source?.value === "string" &&
+        node.source.type === "Literal" &&
+        typeof node.source.value === "string" &&
         matchesDefinition(node.source.value)
       )
-        escaped = true;
+        escapes.push(node);
       if (node.type !== "Identifier" || !locals.includes(node.name) || !isReference(node)) return;
       const binding = evidence.binding(node);
       if (binding && parentOf(binding.node)?.type !== "FunctionDeclaration") {
@@ -130,24 +147,23 @@ function composableCalls(
       }
       const call = parentOf(node);
       const declarator = parentOf(call);
+      const declaration = parentOf(declarator);
+      const id = declarator?.type === "VariableDeclarator" ? declarator.id : undefined;
       if (
-        call?.type !== "CallExpression" ||
-        call.callee !== node ||
-        declarator?.type !== "VariableDeclarator" ||
-        declarator.init !== call ||
-        parentOf(declarator)?.kind !== "const" ||
-        !(
-          declarator.id.type === "Identifier" ||
-          (declarator.id.type === "ObjectPattern" &&
-            declarator.id.properties.every(
-              (item: AnyNode) => item.type === "Property" && !item.computed,
-            ))
-        )
+        call?.type === "CallExpression" &&
+        call.callee === node &&
+        declarator?.type === "VariableDeclarator" &&
+        declarator.init === call &&
+        declaration?.type === "VariableDeclaration" &&
+        declaration.kind === "const" &&
+        (id?.type === "Identifier" ||
+          (id?.type === "ObjectPattern" &&
+            id.properties.every((item) => item.type === "Property" && !item.computed)))
       )
-        escaped = true;
-      else calls.push({ source, call });
+        calls.push({ source, call, id });
+      else escapes.push(node);
     });
-    if (escaped) return null;
+    if (escapes.length) return null;
   }
   return calls;
 }
@@ -157,7 +173,7 @@ function clientWritesOnly(
   ctx: RuleContext,
   state: SharedState,
   source: Source,
-  ref: AnyNode,
+  ref: Node,
   field: string | null,
   initialRender: boolean,
 ): boolean {
@@ -188,13 +204,16 @@ function clientWritesOnly(
   return writeHasNoSsrCaller(ctx, state, source, target, initialRender);
 }
 
-function isAssigned(node: AnyNode): boolean {
+function isAssigned(node: Node): boolean {
   return Boolean(assignmentOf(node));
 }
 
-function assignmentOf(node: AnyNode): AnyNode {
-  for (let child = node; parentOf(child); child = parentOf(child)) {
-    const parent = parentOf(child);
+function assignmentOf(node: Node): Node | null {
+  for (
+    let child = node, parent = parentOf(node);
+    parent;
+    child = parent, parent = parentOf(parent)
+  ) {
     switch (parent.type) {
       case "AssignmentExpression":
       case "ForInStatement":
@@ -225,34 +244,37 @@ function writeHasNoSsrCaller(
   ctx: RuleContext,
   state: SharedState,
   source: Source,
-  write: AnyNode,
+  write: Node,
   initialRender: boolean,
 ): boolean {
-  const fn = state.composable && source === state.source ? state.composable.fn : null;
-  let command: AnyNode = null;
-  for (let node = parentOf(write); fn && node && node !== fn; node = parentOf(node))
-    if (/Function/.test(node.type)) command = node;
-  if (!command || commandDeclarator(command, fn) === null)
+  const composable = source === state.source ? state.composable : undefined;
+  let command: FunctionNode | null = null;
+  if (composable)
+    for (let node = parentOf(write); node && node !== composable.fn; node = parentOf(node))
+      if (isFunctionNode(node)) command = node;
+  if (!composable || !command || commandDeclarator(command, composable.fn) === null)
     return (
       ssrCallSite(ctx, { source, node: write, callee: "write" }, new Set(), 0, initialRender) ===
       null
     );
-  return commandHasNoSsrCaller(ctx, state, command, initialRender, new Set());
+  return commandHasNoSsrCaller(ctx, state, composable, command, initialRender, new Set());
 }
 
 /** The name a function declared directly in the composable's body is bound to. */
-function commandDeclarator(command: AnyNode, fn: AnyNode): AnyNode {
-  const holder = command.type === "FunctionDeclaration" ? command : parentOf(command);
-  const id = command.type === "FunctionDeclaration" ? command.id : holder?.id;
-  const statement = command.type === "FunctionDeclaration" ? command : parentOf(holder);
+function commandDeclarator(command: FunctionNode, fn: FunctionNode): NodeOf<"Identifier"> | null {
+  if (command.type === "FunctionDeclaration")
+    return command.id && parentOf(command) === fn.body ? command.id : null;
+  const holder = parentOf(command);
+  const statement = parentOf(holder);
   if (
-    id?.type !== "Identifier" ||
-    (command.type !== "FunctionDeclaration" &&
-      (holder?.type !== "VariableDeclarator" || statement?.kind !== "const")) ||
+    holder?.type !== "VariableDeclarator" ||
+    holder.id.type !== "Identifier" ||
+    statement?.type !== "VariableDeclaration" ||
+    statement.kind !== "const" ||
     parentOf(statement) !== fn.body
   )
     return null;
-  return id;
+  return holder.id;
 }
 
 /**
@@ -262,25 +284,26 @@ function commandDeclarator(command: AnyNode, fn: AnyNode): AnyNode {
 function commandHasNoSsrCaller(
   ctx: RuleContext,
   state: SharedState,
-  command: AnyNode,
+  composable: NonNullable<SharedState["composable"]>,
+  command: FunctionNode,
   initialRender: boolean,
-  seen: Set<AnyNode>,
+  seen: Set<Node>,
 ): boolean {
   if (seen.has(command)) return true;
   seen.add(command);
-  const { fn, name } = state.composable!;
+  const { fn, name } = composable;
   const id = commandDeclarator(command, fn);
   if (!id) return false;
   const exported = new Set<string>();
   for (const ref of bindingReferences(state.source.program, id, fn.body)) {
     const parent = parentOf(ref);
     if (parent?.type === "CallExpression" && parent.callee === ref) {
-      let caller: AnyNode = null;
+      let caller: FunctionNode | null = null;
       for (let node = parentOf(parent); node && node !== fn; node = parentOf(node))
-        if (/Function/.test(node.type)) caller = node;
+        if (isFunctionNode(node)) caller = node;
       const ok =
         caller && commandDeclarator(caller, fn)
-          ? commandHasNoSsrCaller(ctx, state, caller, initialRender, seen)
+          ? commandHasNoSsrCaller(ctx, state, composable, caller, initialRender, seen)
           : ctx.helpers.isClientOnlyExecutionContext(parent, state.source.text, {
               initialRender,
               vueSfc: !state.source.isModule,

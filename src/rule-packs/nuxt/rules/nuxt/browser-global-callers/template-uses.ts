@@ -1,4 +1,11 @@
-import type { TemplateAstNode } from "../../../../../core/index.js";
+import type { Node, NodeOf } from "../../../../../core/ast.js";
+import type {
+  TemplateAstNode,
+  TemplateAttributeNode,
+  TemplateDirectiveNode,
+  TemplateElementNode,
+  TemplateExpressionNode,
+} from "../../../../../core/index.js";
 import {
   parseTemplateExpression,
   parseTemplateParameter,
@@ -6,7 +13,6 @@ import {
 import {
   TemplateNodeType,
   templateExpressionReferences,
-  type AnyNode,
 } from "../../../../../core/rule-authoring.js";
 import {
   componentConsumers,
@@ -14,7 +20,7 @@ import {
   rendersComponent,
   resolveComponent,
 } from "./components.js";
-import { type Root, type Source, type Trace, type Use } from "./sources.js";
+import { type Root, type Source, type TemplateSpan, type Trace, type Use } from "./sources.js";
 import {
   calleeName,
   destructured,
@@ -77,7 +83,7 @@ export function templateUses(
         expressionUses(trace, source, arg, roots, null, uses);
       if (prop.name === "slot" || (prop.name === "on" && (arg || node.tagType !== COMPONENT)))
         continue;
-      const expression = prop.name === "for" ? (prop as AnyNode).forParseResult?.source : prop.exp;
+      const expression = prop.name === "for" ? prop.forParseResult?.source : prop.exp;
       if (expression)
         expressionUses(
           trace,
@@ -94,19 +100,19 @@ export function templateUses(
 function expressionUses(
   trace: Trace,
   source: Source,
-  expression: AnyNode,
+  expression: TemplateExpressionNode,
   roots: Root[],
-  binding: { node: AnyNode; prop: AnyNode } | null,
+  binding: TemplateBinding | null,
   uses: Use[],
 ) {
   const parsed = parseTemplateExpression(expression);
   if (!parsed) return;
-  const parents = new Map<AnyNode, AnyNode>();
+  const parents = new Map<Node, Node>();
   walkWithParent(parsed, null, (node, parent) => parent && parents.set(node, parent));
   for (const { id } of templateExpressionReferences(parsed)) {
     const root = roots.find((item) => item.name === id.name);
     if (!root) continue;
-    let value: AnyNode = id;
+    let value: Node | null = id;
     let path = root.path;
     for (;;) {
       const parent = parents.get(value);
@@ -124,11 +130,10 @@ function expressionUses(
     }
     if (!value) continue;
     const parent = parents.get(value);
-    const rendered = (node: AnyNode) =>
-      uses.push({ source, node, callee: root.name, rendered: true });
+    const rendered = (node: Node) => uses.push({ source, node, callee: root.name, rendered: true });
     if (
       parent?.type === "CallExpression" &&
-      (parent.callee === value || parent.arguments?.includes(value))
+      (parent.callee === value || parent.arguments.some((argument) => argument === value))
     ) {
       if (parent.callee === value && path.length) continue;
       if (trace.positive && parent.callee !== value) continue;
@@ -141,18 +146,24 @@ function expressionUses(
       const fnParent = parents.get(fn);
       if (
         fnParent?.type === "CallExpression" &&
-        (fnParent.callee === fn || (!trace.positive && fnParent.arguments?.includes(fn)))
+        (fnParent.callee === fn ||
+          (!trace.positive && fnParent.arguments.some((argument) => argument === fn)))
       )
         rendered(fn);
-      else if (binding && fn === parsed) boundUses(fn, [], rendered);
+      else if (binding && fn === parsed) boundUses(binding, fn, [], rendered);
       continue;
     }
-    if (binding && value === parsed) boundUses(value, path, rendered);
+    if (binding && value === parsed) boundUses(binding, value, path, rendered);
   }
 
-  function boundUses(value: AnyNode, path: string[], rendered: (node: AnyNode) => void) {
-    const element = binding!.node;
-    const arg = binding!.prop.arg;
+  function boundUses(
+    binding: TemplateBinding,
+    value: Node,
+    path: string[],
+    rendered: (node: Node) => void,
+  ) {
+    const element = binding.node;
+    const arg = binding.prop.arg;
     const key = arg?.isStatic ? camelize(arg.content) : null;
     if (element.tagType === SLOT) {
       if (key) slotUses(trace, source, slotName(element), [key, ...path], value, uses);
@@ -164,8 +175,17 @@ function expressionUses(
   }
 }
 
-function outermostTemplateFunction(node: AnyNode, parents: Map<AnyNode, AnyNode>): AnyNode | null {
-  let fn = null;
+/** A `v-bind` directive and the element it sits on. */
+interface TemplateBinding {
+  node: TemplateElementNode;
+  prop: TemplateDirectiveNode;
+}
+
+function outermostTemplateFunction(
+  node: Node,
+  parents: Map<Node, Node>,
+): NodeOf<"ArrowFunctionExpression" | "FunctionExpression"> | null {
+  let fn: NodeOf<"ArrowFunctionExpression" | "FunctionExpression"> | null = null;
   for (let current = parents.get(node); current; current = parents.get(current))
     if (current.type === "ArrowFunctionExpression" || current.type === "FunctionExpression")
       fn = current;
@@ -176,9 +196,10 @@ export function camelize(name: string) {
   return name.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase());
 }
 
-function slotName(element: AnyNode): string {
+function slotName(element: TemplateElementNode): string {
   const name = element.props.find(
-    (prop: AnyNode) => prop.type === TemplateNodeType.ATTRIBUTE && prop.name === "name",
+    (prop): prop is TemplateAttributeNode =>
+      prop.type === TemplateNodeType.ATTRIBUTE && prop.name === "name",
   );
   return name?.value?.content ?? "default";
 }
@@ -192,11 +213,11 @@ function slotUses(
   source: Source,
   name: string,
   path: string[],
-  bound: AnyNode,
+  bound: Node,
   uses: Use[],
 ) {
   if (!consumerHop(trace)) {
-    uses.push({ source, node: bound, callee: path[0]!, rendered: true });
+    uses.push({ source, node: bound, callee: path[0], rendered: true });
     return;
   }
   for (const consumer of componentConsumers(trace.ctx, source)) {
@@ -208,10 +229,9 @@ function slotUses(
         !rendersComponent(trace.ctx, consumer, node, source.file)
       )
         return;
-      for (const element of [node, ...node.children] as AnyNode[]) {
-        const slot = element.props?.find(
-          (prop: AnyNode) => prop.type === TemplateNodeType.DIRECTIVE && prop.name === "slot",
-        );
+      for (const element of [node, ...node.children]) {
+        if (element.type !== TemplateNodeType.ELEMENT) continue;
+        const slot = slotDirective(element);
         if (!slot?.exp || (slot.arg?.isStatic && slot.arg.content !== name)) continue;
         if (!slot.arg && name !== "default") continue;
         const roots = slotRoots(parseTemplateParameter(slot.exp), path);
@@ -220,7 +240,7 @@ function slotUses(
           uses.push({
             source: consumer,
             node: templateNode(element),
-            callee: path[0]!,
+            callee: path[0],
             rendered: true,
           });
       }
@@ -229,21 +249,28 @@ function slotUses(
   trace.hops--;
 }
 
-function templateNode(element: AnyNode): AnyNode {
+function templateNode(element: TemplateElementNode): TemplateSpan {
   return { start: element.loc.start.offset, end: element.loc.end.offset };
 }
 
-function slotRoots(pattern: AnyNode, path: string[]): Root[] | null {
+function slotDirective(element: TemplateElementNode): TemplateDirectiveNode | undefined {
+  return element.props.find(
+    (prop): prop is TemplateDirectiveNode =>
+      prop.type === TemplateNodeType.DIRECTIVE && prop.name === "slot",
+  );
+}
+
+function slotRoots(pattern: Node | null, path: string[]): Root[] | null {
   if (pattern?.type === "AssignmentPattern") return slotRoots(pattern.left, path);
   if (pattern?.type === "Identifier") return [{ name: pattern.name, path }];
   if (pattern?.type !== "ObjectPattern") return null;
   const roots: Root[] = [];
-  for (const property of pattern.properties ?? []) {
+  for (const property of pattern.properties) {
     if (property.type !== "Property" || property.computed) return null;
     if (propertyName(property.key) !== path[0]) continue;
     const value =
-      property.value?.type === "AssignmentPattern" ? property.value.left : property.value;
-    if (value?.type !== "Identifier") return null;
+      property.value.type === "AssignmentPattern" ? property.value.left : property.value;
+    if (value.type !== "Identifier") return null;
     roots.push({ name: value.name, path: path.slice(1) });
   }
   return roots;
@@ -256,10 +283,10 @@ function slotRoots(pattern: AnyNode, path: string[]): Root[] | null {
 function propUses(
   trace: Trace,
   source: Source,
-  element: AnyNode,
+  element: TemplateElementNode,
   key: string,
   path: string[],
-  bound: AnyNode,
+  bound: Node,
   uses: Use[],
 ) {
   if (reusableTemplateUses(trace, source, element, key, path, bound, uses)) return;
@@ -280,7 +307,7 @@ function propUses(
   ];
   walk(child.program, (node) => {
     if (node.type !== "VariableDeclarator" || !isDefinePropsCall(node.init)) return;
-    if (node.id?.type === "Identifier")
+    if (node.id.type === "Identifier")
       bindingUses(trace, child, { name: node.id.name, path: [key, ...path] }, node.id, uses);
     const local = destructured(node.id, key);
     if (local) bindingUses(trace, child, { name: local.name, path }, local, uses);
@@ -296,10 +323,10 @@ function propUses(
 function reusableTemplateUses(
   trace: Trace,
   source: Source,
-  element: AnyNode,
+  element: TemplateElementNode,
   key: string,
   path: string[],
-  bound: AnyNode,
+  bound: Node,
   uses: Use[],
 ): boolean {
   const wanted = normalizeTag(element.tag);
@@ -307,17 +334,15 @@ function reusableTemplateUses(
   walk(source.program, (node) => {
     if (node.type !== "VariableDeclarator" || node.init?.type !== "CallExpression") return;
     if (calleeName(node.init) !== "createReusableTemplate") return;
-    const [first, second] = node.id?.type === "ArrayPattern" ? node.id.elements : [];
+    const [first, second] = node.id.type === "ArrayPattern" ? node.id.elements : [];
     if (first?.type === "Identifier" && second?.type === "Identifier")
       if (normalizeTag(second.name) === wanted) defines.push(normalizeTag(first.name));
   });
-  const define = defines[0];
+  const define = defines.at(0);
   if (!define || !source.template) return false;
   walkTemplate(source.template.children, false, (node) => {
     if (node.type !== TemplateNodeType.ELEMENT || normalizeTag(node.tag) !== define) return;
-    const slot = (node as AnyNode).props.find(
-      (prop: AnyNode) => prop.type === TemplateNodeType.DIRECTIVE && prop.name === "slot",
-    );
+    const slot = slotDirective(node);
     if (!slot?.exp) return false;
     const roots = slotRoots(parseTemplateParameter(slot.exp), [key, ...path]);
     if (roots) templateUses(trace, source, node.children, roots, false, uses);
@@ -327,18 +352,18 @@ function reusableTemplateUses(
   return true;
 }
 
-function isDefinePropsCall(node: AnyNode): boolean {
+function isDefinePropsCall(node: Node | null | undefined): boolean {
   if (node?.type !== "CallExpression") return false;
   const callee = calleeName(node);
   return (
     callee === "defineProps" ||
-    (callee === "withDefaults" && isDefinePropsCall(node.arguments?.[0]))
+    (callee === "withDefaults" && isDefinePropsCall(node.arguments.at(0)))
   );
 }
 
-function isServerFallbackSlot(element: AnyNode): boolean {
+function isServerFallbackSlot(element: TemplateElementNode): boolean {
   return element.props.some(
-    (prop: AnyNode) =>
+    (prop) =>
       prop.type === TemplateNodeType.DIRECTIVE &&
       prop.name === "slot" &&
       prop.arg?.isStatic &&

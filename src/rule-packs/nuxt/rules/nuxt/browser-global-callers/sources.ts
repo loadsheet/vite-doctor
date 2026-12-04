@@ -1,3 +1,5 @@
+import type { Program } from "oxc-parser";
+import { isNodeOf, setParent, walk, type Node } from "../../../../../core/ast.js";
 import { dirname, join, resolve } from "pathe";
 import type { RuleContext, NuxtProjectInfo, TemplateRootNode } from "../../../../../core/index.js";
 // oxlint-disable-next-line no-restricted-imports -- callers must respect the authored source exclusions.
@@ -9,8 +11,6 @@ import {
   templateAstFromDescriptor,
 } from "../../../../../core/internal/template.js";
 import { parseScript } from "../../../../../core/internal/script.js";
-import { getNodeVisitorKeys } from "../../../../../core/internal/visitor-keys.js";
-import { type AnyNode } from "../../../../../core/rule-authoring.js";
 import { aliasLayers, NUXT_CONFIG_FILES } from "../app-source-directory.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -25,19 +25,36 @@ export const MAX_DEPTH = 4;
 export interface Source {
   file: string;
   text: string;
-  program: AnyNode;
+  program: Program;
   template: TemplateRootNode | null;
   isModule: boolean;
   setupRange?: readonly [number, number];
 }
 
 /** Where a function runs or escapes: a call, an argument, a template render call, or a binding. */
-export interface Use {
+export type Use = ScriptUse | RenderedUse;
+
+interface ScriptUse {
   source: Source;
-  node: AnyNode;
+  node: Node;
   callee: string;
-  rendered?: boolean;
+  rendered?: undefined;
   passed?: boolean;
+}
+
+/** A call the template renders. `node` is the element's range when no script node holds it. */
+interface RenderedUse {
+  source: Source;
+  node: Node | TemplateSpan;
+  callee: string;
+  rendered: true;
+  passed?: undefined;
+}
+
+/** Source offsets of a template element, which is not an oxc node. */
+export interface TemplateSpan {
+  start: number;
+  end: number;
 }
 
 /** A name in scope whose value holds the traced function at `path`: `[]` is the function itself. */
@@ -51,17 +68,30 @@ export interface Trace {
   ctx: RuleContext;
   seen: Set<string>;
   hops: number;
-  registrationReferences?: Set<AnyNode>;
+  registrationReferences?: Set<Node>;
   positive?: boolean;
 }
 
 export interface Owner {
   name: string;
-  target?: AnyNode;
+  target?: Node;
   /** Names other modules import it by, `default` included. */
   exports: string[];
   exportPaths?: { name: string; paths: string[][] };
-  registrationReferences?: Set<AnyNode>;
+  registrationReferences?: Set<Node>;
+}
+
+/** The file the rule runs on, or `null` when it has no script. */
+export function fileSource(ctx: RuleContext): Source | null {
+  const program = ctx.file.scriptAst;
+  if (!isNodeOf(program, "Program")) return null;
+  return {
+    file: ctx.file.path,
+    text: ctx.file.text,
+    program,
+    template: ctx.file.templateAst ?? null,
+    isModule: !ctx.file.isVueSfc,
+  };
 }
 
 export function sameSource(ctx: RuleContext, left: string, right: string) {
@@ -172,7 +202,7 @@ export function parsedSource(ctx: RuleContext, file: string, text: string): Sour
 
 function parsedModule(file: string, text: string): Source | null {
   const program = parseScript(file, text);
-  return program
+  return isNodeOf(program, "Program")
     ? { file, text, program: withParents(program), template: null, isModule: true }
     : null;
 }
@@ -190,7 +220,16 @@ function parsedSfc(file: string, text: string): Source | null {
   return {
     file,
     text,
-    program: withParents(program ?? { type: "Program", body: [], start: 0, end: 0 }),
+    program: withParents(
+      program ?? {
+        type: "Program",
+        body: [],
+        sourceType: "module",
+        hashbang: null,
+        start: 0,
+        end: 0,
+      },
+    ),
     template,
     isModule: false,
     setupRange: descriptor.scriptSetup
@@ -199,21 +238,9 @@ function parsedSfc(file: string, text: string): Source | null {
   };
 }
 
-function withParents(program: AnyNode): AnyNode {
-  const visit = (node: AnyNode) => {
-    for (const key of getNodeVisitorKeys(node)) {
-      const value = node[key];
-      for (const child of Array.isArray(value) ? value : [value]) {
-        if (!child || typeof child.type !== "string") continue;
-        Object.defineProperty(child, "__doctorParent", {
-          value: node,
-          configurable: true,
-          enumerable: false,
-        });
-        visit(child);
-      }
-    }
-  };
-  visit(program);
+function withParents(program: Program): Program {
+  walk(program, (node, parent) => {
+    if (parent) setParent(node, parent);
+  });
   return program;
 }

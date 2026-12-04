@@ -1,9 +1,10 @@
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext, NuxtProjectInfo, TemplateRootNode } from "../../../../../core/index.js";
-import { TemplateNodeType, type AnyNode } from "../../../../../core/rule-authoring.js";
+import { TemplateNodeType } from "../../../../../core/rule-authoring.js";
 import { nuxtAliasBase } from "../app-source-directory.js";
 import { isExplicitPlugin, isNuxtStoryPath } from "../file-classification.js";
 import { escapeRegExp } from "../../../../../core/internal/utils.js";
+import type { Program } from "oxc-parser";
 import { parentOf } from "../../../../../core/ast.js";
 import {
   AUTO_IMPORTED_PATH,
@@ -16,7 +17,7 @@ import {
   sourceRoot,
   withoutExtension,
 } from "./sources.js";
-import { localEvidence, staticMemberName } from "./syntax.js";
+import { localEvidence, moduleExportName, staticMemberName } from "./syntax.js";
 import { camelize, walkTemplate } from "./template-uses.js";
 
 export function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
@@ -46,12 +47,12 @@ export function resolveSourceImport(
   const alias = /^([^/]+)\/(.+)$/.exec(specifier);
   const aliasRoot =
     alias &&
-    (nuxt?.manifest?.aliases[alias[1]!] ??
-      (["~", "@"].includes(alias[1]!) ? nuxt?.appDir : undefined) ??
-      (["~~", "@@"].includes(alias[1]!) ? root : undefined));
+    (nuxt?.manifest?.aliases[alias[1]] ??
+      (["~", "@"].includes(alias[1]) ? nuxt?.appDir : undefined) ??
+      (["~~", "@@"].includes(alias[1]) ? root : undefined));
   const path = specifier.startsWith(".")
     ? resolve(dirname(resolve(ctx.project.root, source.file)), specifier)
-    : aliasRoot && resolve(root, aliasRoot, alias![2]!);
+    : alias && aliasRoot && resolve(root, aliasRoot, alias[2]);
   if (!path) return null;
   const matches = sourceFiles(ctx, root).filter((file) => {
     const candidate = resolve(ctx.project.root, file);
@@ -61,25 +62,25 @@ export function resolveSourceImport(
         [path, `${path}/index`].includes(withoutExtension(candidate)))
     );
   });
-  return matches.length === 1 ? readSource(ctx, matches[0]!) : null;
+  return matches.length === 1 ? readSource(ctx, matches[0]) : null;
 }
 
 export function importedNames(
-  program: AnyNode,
+  program: Program,
   name: string,
   matchesImport: (specifier: string) => boolean,
 ): string[] {
   const locals: string[] = [];
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    if (!matchesImport(String(statement.source?.value ?? ""))) continue;
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.importKind === "type") continue;
+    if (!matchesImport(statement.source.value)) continue;
+    for (const specifier of statement.specifiers) {
       if (specifier.type === "ImportDefaultSpecifier" && name === "default")
         locals.push(specifier.local.name);
       if (
         specifier.type === "ImportSpecifier" &&
-        (specifier.imported?.name ?? specifier.imported?.value) === name
+        specifier.importKind !== "type" &&
+        moduleExportName(specifier.imported) === name
       )
         locals.push(specifier.local.name);
     }
@@ -92,16 +93,21 @@ export function hasNamespaceReference(
   name: string,
   matchesImport: (specifier: string) => boolean,
 ): boolean {
-  return (source.program.body as AnyNode[]).some((statement) => {
-    const path = statement.source?.value;
-    if (typeof path !== "string" || !matchesImport(path)) return false;
+  return source.program.body.some((statement) => {
+    const path =
+      statement.type === "ImportDeclaration" ||
+      statement.type === "ExportNamedDeclaration" ||
+      statement.type === "ExportAllDeclaration"
+        ? statement.source?.value
+        : undefined;
+    if (path === undefined || !matchesImport(path)) return false;
     return (
       (statement.type === "ExportAllDeclaration" &&
         statement.exportKind !== "type" &&
         Boolean(statement.exported)) ||
       (statement.type === "ImportDeclaration" &&
         statement.importKind !== "type" &&
-        statement.specifiers.some((specifier: AnyNode) => {
+        statement.specifiers.some((specifier) => {
           if (specifier.type !== "ImportNamespaceSpecifier") return false;
           if (templateMentionsNamespace(source.template, specifier.local.name)) return true;
           return localEvidence(source.program)
@@ -140,22 +146,31 @@ function templateMentionsNamespace(template: TemplateRootNode | null, name: stri
 
 /** The name a barrel re-exports `name` from `target` under, such as `export { x as y } from`. */
 export function reexportedName(
-  program: AnyNode,
+  program: Program,
   name: string,
   matchesImport: (specifier: string) => boolean,
 ): string | null {
-  for (const statement of program.body ?? []) {
-    if (statement.exportKind === "type") continue;
+  for (const statement of program.body) {
     if (statement.type !== "ExportNamedDeclaration" && statement.type !== "ExportAllDeclaration")
       continue;
-    if (!statement.source || !matchesImport(String(statement.source.value))) continue;
+    if (statement.exportKind === "type") continue;
+    if (!statement.source || !matchesImport(statement.source.value)) continue;
     if (statement.type === "ExportAllDeclaration")
       return statement.exported || name === "default" ? null : name;
-    for (const specifier of statement.specifiers ?? [])
-      if ((specifier.local?.name ?? specifier.local?.value) === name)
-        return specifier.exported?.name ?? specifier.exported?.value ?? name;
+    for (const specifier of statement.specifiers)
+      if (moduleExportName(specifier.local) === name) return moduleExportName(specifier.exported);
   }
   return null;
+}
+
+/** A test for the import specifiers in `from` that resolve to `target`. */
+export function importMatcher(
+  ctx: RuleContext,
+  from: string,
+  target: string,
+  nuxt = callerNuxt(ctx, from),
+): (specifier: string) => boolean {
+  return (specifier) => resolvesTo(ctx, specifier, from, target, nuxt);
 }
 
 export function resolvesTo(
@@ -174,9 +189,9 @@ export function resolvesTo(
   } else {
     const alias = /^(~~|@@|~|@)\/(.+)$/.exec(specifier);
     if (!alias) return false;
-    const base = nuxtAliasBase(ctx, from, alias[1]!, nuxt);
+    const base = nuxtAliasBase(ctx, from, alias[1], nuxt);
     if (!base) return false;
-    resolved = resolve(base, alias[2]!);
+    resolved = resolve(base, alias[2]);
   }
   if (resolved === file) return true;
   if (ctx.fs.stat(resolved)?.isFile()) return false;

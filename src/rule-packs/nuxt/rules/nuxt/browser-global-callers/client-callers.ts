@@ -1,19 +1,19 @@
 import { dirname, relative, resolve } from "pathe";
+import type { Program } from "oxc-parser";
 import type { RuleContext } from "../../../../../core/index.js";
-import { getNodeVisitorKeys } from "../../../../../core/internal/visitor-keys.js";
-import { nearestFunctionOrProgram, type AnyNode } from "../../../../../core/rule-authoring.js";
+import { nearestFunctionOrProgram } from "../../../../../core/rule-authoring.js";
 import { staticRequestString } from "../../../../../core/internal/request-values.js";
 import { isClientPluginRegistration } from "../client-only-files.js";
 import { nuxtSourcePath } from "../file-classification.js";
 import { escapeRegExp } from "../../../../../core/internal/utils.js";
-import { parentOf } from "../../../../../core/ast.js";
-import { autoImportNames, importedNames, resolvesTo } from "./module-links.js";
+import { hasNode, isNodeOf, parentOf, type Node } from "../../../../../core/ast.js";
+import { autoImportNames, importedNames, importMatcher, resolvesTo } from "./module-links.js";
 import {
   AUTO_IMPORTED_PATH,
   callerNuxt,
+  fileSource,
   moduleName,
   parsedSource,
-  type Source,
   sourceFiles,
   sourceRoot,
   type Trace,
@@ -21,9 +21,11 @@ import {
 import {
   declares,
   functionOwner,
+  moduleExportName,
   outermostFunction,
-  topLevelDeclarations,
+  topLevelBinding,
   walk,
+  walkWithParent,
 } from "./syntax.js";
 import { usesOf } from "./uses.js";
 
@@ -34,8 +36,9 @@ import { usesOf } from "./uses.js";
  * here, so a helper only they call has no caller. `undefined` means `node` is not directly inside
  * such a function, so the caller decides from the file alone.
  */
-export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): boolean | undefined {
-  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
+export function topLevelFunctionHasCaller(ctx: RuleContext, node: Node): boolean | undefined {
+  const program = ctx.file.scriptAst;
+  if (ctx.file.isVueSfc || !isNodeOf(program, "Program")) return undefined;
   const fn = nearestFunctionOrProgram(node);
   if (!fn || fn.type === "Program") return undefined;
   const declaration = fn.type === "FunctionDeclaration" ? fn : parentOf(parentOf(fn));
@@ -47,7 +50,7 @@ export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): bool
     return undefined;
   const owner = functionOwner(fn);
   if (!owner) return undefined;
-  if (namedOutsideDeclaration(ctx.file.scriptAst, owner.name)) return true;
+  if (namedOutsideDeclaration(program, owner.name)) return true;
   if (!owner.exports.length) return false;
   const target = ctx.file.path;
   const root = sourceRoot(ctx, target);
@@ -73,9 +76,7 @@ export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): bool
       if (mentionedNames.size || text.includes(moduleStem)) return true;
       continue;
     }
-    const callerInventory = callerNuxt(ctx, file);
-    const matchesImport = (specifier: string) =>
-      resolvesTo(ctx, specifier, file, target, callerInventory);
+    const matchesImport = importMatcher(ctx, file, target);
     if (
       owner.exports.some((name) => importedNames(caller.program, name, matchesImport).length) ||
       publicNames.some(
@@ -89,24 +90,16 @@ export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): bool
   return false;
 }
 
-function namedOutsideDeclaration(program: AnyNode, name: string): boolean {
+function namedOutsideDeclaration(program: Program, name: string): boolean {
   let found = false;
-  const visit = (node: AnyNode, parent: AnyNode) => {
-    if (found || !node || typeof node.type !== "string") return;
-    if (node.type === "Identifier" && node.name === name && !isBindingName(node, parent)) {
+  walkWithParent(program, null, (node, parent) => {
+    if (!found && node.type === "Identifier" && node.name === name && !isBindingName(node, parent))
       found = true;
-      return;
-    }
-    for (const key of getNodeVisitorKeys(node)) {
-      const value = node[key];
-      for (const child of Array.isArray(value) ? value : [value]) visit(child, node);
-    }
-  };
-  visit(program, null);
+  });
   return found;
 }
 
-function isBindingName(node: AnyNode, parent: AnyNode): boolean {
+function isBindingName(node: Node, parent: Node | null): boolean {
   switch (parent?.type) {
     case "FunctionDeclaration":
     case "VariableDeclarator":
@@ -123,24 +116,32 @@ function isBindingName(node: AnyNode, parent: AnyNode): boolean {
 }
 
 function moduleExposesFunction(
-  program: AnyNode,
+  program: Program,
   names: string[],
   matchesImport: (specifier: string) => boolean,
 ): boolean {
-  return (program.body ?? []).some((statement: AnyNode) => {
-    if (statement.importKind === "type" || statement.exportKind === "type") return false;
-    if (!matchesImport(String(statement.source?.value ?? ""))) return false;
+  return program.body.some((statement) => {
     switch (statement.type) {
       case "ImportDeclaration":
-        return statement.specifiers?.some(
-          (item: AnyNode) => item.type === "ImportNamespaceSpecifier",
+        return (
+          statement.importKind !== "type" &&
+          matchesImport(statement.source.value) &&
+          statement.specifiers.some((item) => item.type === "ImportNamespaceSpecifier")
         );
       case "ExportAllDeclaration":
-        return statement.exported || names.some((name) => name !== "default");
+        return (
+          statement.exportKind !== "type" &&
+          matchesImport(statement.source.value) &&
+          (statement.exported !== null || names.some((name) => name !== "default"))
+        );
       case "ExportNamedDeclaration":
-        return statement.specifiers?.some(
-          (item: AnyNode) =>
-            item.exportKind !== "type" && names.includes(item.local?.name ?? item.local?.value),
+        return (
+          statement.exportKind !== "type" &&
+          statement.source !== null &&
+          matchesImport(statement.source.value) &&
+          statement.specifiers.some(
+            (item) => item.exportKind !== "type" && names.includes(moduleExportName(item.local)),
+          )
         );
       default:
         return false;
@@ -148,32 +149,22 @@ function moduleExposesFunction(
   });
 }
 
-export function hasOnlyClientCallers(ctx: RuleContext, node: AnyNode): boolean {
-  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return false;
+export function hasOnlyClientCallers(ctx: RuleContext, node: Node): boolean {
+  const source = fileSource(ctx);
+  if (ctx.file.isVueSfc || !source) return false;
   const fn = outermostFunction(node);
   const owner = fn ? functionOwner(fn) : null;
   if (!owner?.exports.length) return false;
-  const source: Source = {
-    file: ctx.file.path,
-    text: ctx.file.text,
-    program: ctx.file.scriptAst,
-    template: null,
-    isModule: true,
-  };
   const trace: Trace = { ctx, seen: new Set(), hops: 0 };
-  const declaration = topLevelDeclarations(source.program).find(
-    (item) => item?.name === owner.name,
-  );
-  let localUse = false;
-  walk(source.program, (reference) => {
-    if (reference.type !== "Identifier" || reference.name !== owner.name) return;
+  const declaration = topLevelBinding(source.program, owner.name);
+  const localUse = hasNode(source.program, (reference) => {
+    if (reference.type !== "Identifier" || reference.name !== owner.name) return false;
     const parent = parentOf(reference);
-    if (
+    return (
       reference !== declaration &&
       parent?.type !== "ExportSpecifier" &&
       parent?.type !== "ExportDefaultDeclaration"
-    )
-      localUse = true;
+    );
   });
   if (localUse) return false;
   const root = resolve(ctx.project.root);
@@ -190,9 +181,7 @@ export function hasOnlyClientCallers(ctx: RuleContext, node: AnyNode): boolean {
     if (!isIsolatedClientPlugin(ctx, file, root)) return false;
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
-    const callerInventory = callerNuxt(ctx, file);
-    const matchesImport = (specifier: string) =>
-      resolvesTo(ctx, specifier, file, source.file, callerInventory);
+    const matchesImport = importMatcher(ctx, file, source.file);
     for (const name of owner.exports) {
       const locals = importedNames(caller.program, name, matchesImport);
       if (!locals.length && autoImported && name === owner.name && !declares(caller.program, name))
@@ -227,7 +216,7 @@ function hasDirectModuleReference(ctx: RuleContext, target: string, root: string
     const source = parsedSource(ctx, file, text);
     if (!source) return true;
     const callerInventory = callerNuxt(ctx, file);
-    let referencesPlugin = false;
+    const pluginReferences: Node[] = [];
     walk(source.program, (node) => {
       if (
         (node.type === "ImportDeclaration" && node.importKind === "type") ||
@@ -241,14 +230,16 @@ function hasDirectModuleReference(ctx: RuleContext, target: string, root: string
         node.type === "ExportAllDeclaration" ||
         node.type === "ImportExpression"
           ? node.source
-          : node.type === "CallExpression" && node.callee?.name === "require"
-            ? node.arguments[0]
+          : node.type === "CallExpression" &&
+              node.callee.type === "Identifier" &&
+              node.callee.name === "require"
+            ? node.arguments.at(0)
             : null;
       const specifier = staticRequestString(request);
       if (specifier && resolvesTo(ctx, specifier, file, target, callerInventory))
-        referencesPlugin = true;
+        pluginReferences.push(node);
     });
-    if (referencesPlugin) return true;
+    if (pluginReferences.length) return true;
   }
   return false;
 }

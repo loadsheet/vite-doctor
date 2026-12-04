@@ -5,7 +5,7 @@ import { isClientOnlyNuxtHookCallback } from "../../../../../core/internal/docto
 import { isDeferredVueUseWatcherCallback } from "../../../../../core/internal/doctor-helpers/watchers.js";
 import { isFrameworkApiReference } from "../../../../../core/internal/doctor-helpers/framework-calls.js";
 import { expression } from "../../../../typescript/rules/local-evidence.js";
-import { nearestFunctionOrProgram, type AnyNode } from "../../../../../core/rule-authoring.js";
+import { nearestFunctionOrProgram } from "../../../../../core/rule-authoring.js";
 import { isClientOnlyPath, isClientPluginRegistration } from "../client-only-files.js";
 import { isNuxtSsrEntryPath } from "../file-classification.js";
 import { isVueUseClientCallbackRegistration } from "../vueuse-callback-evidence.js";
@@ -13,7 +13,7 @@ import {
   initiallyInactiveTemplateBranches,
   isRenderedTemplateName,
 } from "../execution-evidence.js";
-import { parentOf } from "../../../../../core/ast.js";
+import { parentOf, type FunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
 import {
   clientPluginEntryOwner,
   findSsrCaller,
@@ -32,6 +32,12 @@ import {
   propertyName,
 } from "./syntax.js";
 
+const TYPE_WRAPPERS: ReadonlySet<string> = new Set([
+  "TSAsExpression",
+  "TSTypeAssertion",
+  "TSSatisfiesExpression",
+]);
+
 // Nuxt runs these callbacks while it renders a request on the server.
 const SSR_CALLBACK_CALLEES = new Set(["defineNuxtPlugin", "defineNuxtRouteMiddleware"]);
 
@@ -44,11 +50,10 @@ export function ssrCallSite(
   graph?: ImportGraph,
   positive = false,
 ): SsrCaller | null | undefined {
-  const { source, node } = use;
+  const { source, node, rendered, passed } = use;
   const nuxt = callerNuxt(ctx, source.file);
-  const prefetchRegistration =
-    positive && use.passed ? serverPrefetchRegistration(node, nuxt) : null;
-  if (positive && use.passed && !prefetchRegistration) return undefined;
+  const prefetchRegistration = positive && passed ? serverPrefetchRegistration(node, nuxt) : null;
+  if (positive && passed && !prefetchRegistration) return undefined;
   if (
     isClientOnlyPath(source.file) ||
     ctx.helpers.isNuxtServerFile(relative(ctx.project.root, source.file))
@@ -72,7 +77,7 @@ export function ssrCallSite(
     const imports = ssrImportPath(ctx, source.file, graph);
     return imports ? { ...site(), imports } : null;
   };
-  if (use.rendered) return reachableSite();
+  if (rendered) return reachableSite();
   if (
     positive &&
     isClientGuardedExecution(
@@ -123,8 +128,13 @@ export function ssrCallSite(
     const holder = objectHolding(fn);
     const parent = parentOf(holder);
     if (positive) {
-      let callee = fn;
-      while (expression(parentOf(callee), true) === fn) callee = parentOf(callee);
+      let callee: Node = fn;
+      for (
+        let wrapper = parentOf(callee);
+        wrapper && expression(wrapper, true) === fn;
+        wrapper = parentOf(wrapper)
+      )
+        callee = wrapper;
       const invocation = parentOf(callee);
       const directCall =
         (invocation?.type === "CallExpression" || invocation?.type === "NewExpression") &&
@@ -146,9 +156,9 @@ export function ssrCallSite(
     }
     if (
       (parent?.type === "CallExpression" || parent?.type === "NewExpression") &&
-      (parent.arguments?.includes(holder) || parent.callee === fn)
+      (parent.arguments.some((argument) => argument === holder) || parent.callee === fn)
     ) {
-      if (parent.callee?.type === "Identifier" && SSR_CALLBACK_CALLEES.has(parent.callee.name))
+      if (parent.callee.type === "Identifier" && SSR_CALLBACK_CALLEES.has(parent.callee.name))
         return !clientPlugin && (!requiresProof || isNuxtSsrEntryPath(ctx, source.file))
           ? site()
           : null;
@@ -178,10 +188,13 @@ export function ssrCallSite(
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
 }
 
-function serverPrefetchRegistration(callback: AnyNode, nuxt?: NuxtProjectInfo): AnyNode {
+function serverPrefetchRegistration(
+  callback: Node,
+  nuxt?: NuxtProjectInfo,
+): NodeOf<"CallExpression"> | null {
   const call = parentOf(callback);
   return call?.type === "CallExpression" &&
-    call.arguments[0] === callback &&
+    call.arguments.at(0) === callback &&
     isFrameworkApiReference(
       call.callee,
       "onServerPrefetch",
@@ -195,15 +208,18 @@ function serverPrefetchRegistration(callback: AnyNode, nuxt?: NuxtProjectInfo): 
 function isSsrPluginSetup(
   ctx: RuleContext,
   source: Source,
-  fn: AnyNode,
-  holder: AnyNode,
+  fn: FunctionNode,
+  holder: FunctionNode | NodeOf<"ObjectExpression">,
   nuxt?: NuxtProjectInfo,
 ) {
   if (!source.isModule || !isNuxtSsrEntryPath(ctx, source.file)) return false;
   const call = parentOf(holder);
   if (call?.type !== "CallExpression" || parentOf(call)?.type !== "ExportDefaultDeclaration")
     return false;
-  if (call.arguments[0] !== holder || (fn !== holder && pluginProperty(holder, "setup") !== fn))
+  if (
+    call.arguments.at(0) !== holder ||
+    (holder.type === "ObjectExpression" && pluginProperty(holder, "setup") !== fn)
+  )
     return false;
   return (
     isFrameworkApiReference(
@@ -212,7 +228,8 @@ function isSsrPluginSetup(
       /^(?:#app(?:\/nuxt)?|nuxt\/app)$/,
       nuxt,
     ) ||
-    (call.callee?.name === "defineNuxtPlugin" &&
+    (call.callee.type === "Identifier" &&
+      call.callee.name === "defineNuxtPlugin" &&
       !!nuxt?.autoImportEnabled &&
       !nuxt.autoImportsAuthoritative &&
       !nuxt.autoImports.has("defineNuxtPlugin") &&
@@ -220,14 +237,21 @@ function isSsrPluginSetup(
   );
 }
 
-function isSsrComponentSetup(fn: AnyNode, holder: AnyNode, nuxt?: NuxtProjectInfo) {
-  if (fn === holder || !["setup", "data"].some((name) => pluginProperty(holder, name) === fn))
+function isSsrComponentSetup(
+  fn: FunctionNode,
+  holder: FunctionNode | NodeOf<"ObjectExpression">,
+  nuxt?: NuxtProjectInfo,
+) {
+  if (
+    holder.type !== "ObjectExpression" ||
+    !["setup", "data"].some((name) => pluginProperty(holder, name) === fn)
+  )
     return false;
   const parent = parentOf(holder);
   if (parent?.type === "ExportDefaultDeclaration") return true;
   return (
     parent?.type === "CallExpression" &&
-    parent.arguments[0] === holder &&
+    parent.arguments.at(0) === holder &&
     parentOf(parent)?.type === "ExportDefaultDeclaration" &&
     (isFrameworkApiReference(
       parent.callee,
@@ -247,31 +271,34 @@ function isSsrComponentSetup(fn: AnyNode, holder: AnyNode, nuxt?: NuxtProjectInf
 function hasRenderedComputedGetter(
   ctx: RuleContext,
   source: Source,
-  fn: AnyNode,
+  fn: FunctionNode,
   nuxt?: NuxtProjectInfo,
 ) {
   if (source.file !== ctx.file.path || source.isModule) return false;
   const call = parentOf(fn);
   const declaration = parentOf(call);
+  const statement = parentOf(declaration);
   return (
     call?.type === "CallExpression" &&
-    call.arguments[0] === fn &&
+    call.arguments.at(0) === fn &&
     (isFrameworkApiReference(
       call.callee,
       "computed",
       /^(?:vue|@vue\/(?:runtime-core|runtime-dom))$/,
       nuxt,
     ) ||
-      (call.callee?.name === "computed" &&
+      (call.callee.type === "Identifier" &&
+        call.callee.name === "computed" &&
         !!nuxt?.autoImportEnabled &&
         !nuxt.autoImportsAuthoritative &&
         !nuxt.autoImports.has("computed") &&
         !localEvidence(source.program).binding(call.callee))) &&
     declaration?.type === "VariableDeclarator" &&
     declaration.init === call &&
-    declaration.id?.type === "Identifier" &&
-    parentOf(declaration)?.kind === "const" &&
-    parentOf(parentOf(declaration))?.type === "Program" &&
+    declaration.id.type === "Identifier" &&
+    statement?.type === "VariableDeclaration" &&
+    statement.kind === "const" &&
+    parentOf(statement)?.type === "Program" &&
     isRenderedTemplateName(
       ctx,
       declaration.id.name,
@@ -281,7 +308,7 @@ function hasRenderedComputedGetter(
   );
 }
 
-function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
+function isRouterScrollBehavior(source: Source, fn: FunctionNode): boolean {
   if (!/(?:^|\/)router\.options\.[cm]?[jt]s$/.test(source.file)) return false;
   const property = parentOf(fn);
   if (
@@ -292,10 +319,7 @@ function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
     propertyName(property.key) !== "scrollBehavior"
   )
     return false;
-  let value = parentOf(property);
-  while (
-    ["TSAsExpression", "TSTypeAssertion", "TSSatisfiesExpression"].includes(parentOf(value)?.type)
-  )
-    value = parentOf(value);
+  let value: Node | undefined = parentOf(property);
+  while (TYPE_WRAPPERS.has(parentOf(value)?.type ?? "")) value = parentOf(value);
   return parentOf(value)?.type === "ExportDefaultDeclaration";
 }
