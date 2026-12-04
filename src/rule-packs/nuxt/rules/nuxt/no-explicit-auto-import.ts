@@ -31,7 +31,10 @@ export const noExplicitAutoImport = createRule({
   async create(ctx) {
     const registry = autoImportRegistry(ctx);
     if (!registry) return;
-    if (registry.owner === "Nitro" && (await loadedOutsideNitro(ctx, registry.aliases))) return;
+    if (registry.owner === "Nitro") {
+      if (await loadedOutsideNitro(ctx, registry.aliases)) return;
+      if (!(await bundledByNitro(ctx, registry.aliases))) return;
+    }
     return {
       ImportDeclaration(node: NodeOf<"ImportDeclaration">) {
         const source = node.source.value;
@@ -121,7 +124,24 @@ function autoImportRegistry(ctx: RuleContext): AutoImportRegistry | undefined {
   return { owner: "Nitro", entries, aliases: { ...aliases, ...nitro.aliases } };
 }
 
-const outsideNitro = new WeakMap<ImportGraph, Set<string>>();
+type NuxtProject = NonNullable<RuleContext["project"]["nuxt"]>;
+type ReachabilityCache = WeakMap<ImportGraph, WeakMap<NuxtProject, Promise<Set<string>>>>;
+
+const outsideNitro: ReachabilityCache = new WeakMap();
+const nitroBundled: ReachabilityCache = new WeakMap();
+
+function projectReachability(
+  cache: ReachabilityCache,
+  graph: ImportGraph,
+  project: NuxtProject,
+  collect: () => Promise<Set<string>>,
+) {
+  let projects = cache.get(graph);
+  if (!projects) cache.set(graph, (projects = new WeakMap()));
+  let reached = projects.get(project);
+  if (!reached) projects.set(project, (reached = collect()));
+  return reached;
+}
 
 /**
  * Whether code that Nitro does not bundle also loads this server file, so its imports must stay
@@ -129,29 +149,66 @@ const outsideNitro = new WeakMap<ImportGraph, Set<string>>();
  * Nuxt modules load with jiti at build time.
  */
 async function loadedOutsideNitro(ctx: RuleContext, aliases: Record<string, string>) {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt) return false;
   const graph = await ctx.inventory.importGraph();
-  let reached = outsideNitro.get(graph);
-  if (!reached) {
-    const pending = [
+  const reached = await projectReachability(outsideNitro, graph, nuxt, async () =>
+    reachableFrom(ctx, graph, aliases, [
       ...graph.files.filter(
         (file) => !isServerRuntimePath(ctx, file) || /\.config\.[cm]?[jt]s$/.test(basename(file)),
       ),
       ...(await testImports(ctx, aliases)),
-    ];
-    reached = new Set(pending);
-    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
-      for (const edge of graph.importsOf(file)) {
-        if (edge.typeOnly) continue;
-        // The graph leaves `@@/` and Nuxt aliases such as `#server` unresolved.
-        const to = edge.to ?? (edge.kind === "auto-import" ? null : importedFile(edge));
-        if (!to || reached.has(to)) continue;
-        reached.add(to);
-        pending.push(to);
-      }
-    }
-    outsideNitro.set(graph, reached);
-  }
+    ]),
+  );
   return reached.has(resolve(ctx.project.root, ctx.file.path));
+}
+
+/**
+ * Require a path from a resolved Nitro entry, not a directory convention. Scan directories can
+ * be overridden and even a registered auto-import source need not be used by the bundle.
+ */
+async function bundledByNitro(ctx: RuleContext, aliases: Record<string, string>) {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt) return false;
+  const graph = await ctx.inventory.importGraph();
+  const reached = await projectReachability(nitroBundled, graph, nuxt, async () => {
+    const { manifest, nitroAutoImports } = nuxt;
+    const seeds = [
+      ...(manifest?.resolvedServerHandlers ?? []).map((entry) =>
+        resolve(ctx.project.root, entry.file),
+      ),
+      ...(nitroAutoImports?.plugins ?? []),
+      ...(nitroAutoImports?.taskHandlers ?? []),
+    ];
+    return reachableFrom(ctx, graph, aliases, seeds, true);
+  });
+  return reached.has(resolve(ctx.project.root, ctx.file.path));
+}
+
+function reachableFrom(
+  ctx: RuleContext,
+  graph: ImportGraph,
+  aliases: Record<string, string>,
+  seeds: string[],
+  nitroOnly = false,
+) {
+  const pending = [...seeds];
+  const reached = new Set(pending);
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    for (const edge of graph.importsOf(file)) {
+      if (
+        edge.typeOnly ||
+        (nitroOnly && edge.kind === "auto-import" && edge.autoImportBundle !== "nitro")
+      )
+        continue;
+      // The graph leaves `@@/` and Nuxt aliases such as `#server` unresolved.
+      const to = edge.to ?? (edge.kind === "auto-import" ? null : importedFile(edge));
+      if (!to || reached.has(to)) continue;
+      reached.add(to);
+      pending.push(to);
+    }
+  }
+  return reached;
 
   function importedFile({ specifier, from }: { specifier: string; from: string }) {
     const target = resolveImportSource(ctx, specifier, aliases, from);

@@ -17,7 +17,11 @@ import type {
   SetupState,
 } from "./evidence.js";
 import { collectExtensionEntries, collectModuleSources, writeManifest } from "./manifest.js";
-import { captureNitroAutoImports, createNitroRegistrationResolver } from "./nitro.js";
+import {
+  captureNitroAutoImports,
+  createNitroRegistrationResolver,
+  nitroTaskEvidencePlugin,
+} from "./nitro.js";
 import {
   capturePageInputs,
   captureRouteDiscoveryInputs,
@@ -129,10 +133,21 @@ async function captureNitroInit(state: SetupState, nitro: NitroInstanceView) {
   const captureHandlers = () => captureNitroHandlers(state, nitro);
   await captureHandlers();
   // Nitro 3 renamed `rollup:before` to `build:config`, and skips the old name for builders other than Rollup and Vite.
-  nitro.hooks.hook(
-    (nitro.meta?.majorVersion ?? 2) >= 3 ? "build:config" : "rollup:before",
-    captureHandlers,
-  );
+  if ((nitro.meta?.majorVersion ?? 2) >= 3) {
+    nitro.hooks.hook("build:config", captureHandlers);
+  } else {
+    nitro.hooks.hook("rollup:before", async (_nitro, config) => {
+      evidence.nitroTaskHandlers = undefined;
+      if (
+        config &&
+        nitro.options.experimental?.tasks &&
+        evidence.nitroAutoImports?.nitroAutoImportEnabled
+      ) {
+        (config.plugins ??= []).push(nitroTaskEvidencePlugin(evidence));
+      }
+      await captureHandlers();
+    });
+  }
   nitro.hooks.hook("compiled", captureHandlers);
 }
 

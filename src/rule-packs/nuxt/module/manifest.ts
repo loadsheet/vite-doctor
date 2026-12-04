@@ -294,6 +294,7 @@ function routeRuleSection({ nuxt, evidence, rootDir }: ManifestContext) {
       ? toArray(evidence.nitroOptions.scanDirs).map((dir) => resolve(dir))
       : undefined,
     ...(evidence?.nitroOptions && nitroPluginEvidence(evidence, evidence.nitroOptions, rootDir)),
+    nitroTaskHandlers: evidence?.nitroTaskHandlers,
     // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
     nitroStorage:
       evidence?.nitroOptions && !evidence.nitroOptions.dev
