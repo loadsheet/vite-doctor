@@ -78,7 +78,7 @@ export function readExportedCompatibilityVersion(file: string, text: string): Co
   }
   const exported = defaultExportOf(program);
   if (!exported) return { state: "absent" };
-  const config = exportedConfigObject(exported);
+  const config = nuxtConfigObject(exported);
   if (!config) {
     return {
       state: "unknown",
@@ -215,7 +215,7 @@ export function nuxtConfigMayRegisterAutoImport(
     if (!element) return false;
     const entry =
       element.type === "SpreadElement" ? element : unwrapExpression(element, CONFIG_WRAPPERS);
-    if (!hasStaticProperties(entry)) return true;
+    if (!isStaticObjectLiteral(entry)) return true;
     const alias = objectProperty(entry, "as");
     const exported = alias.state === "absent" ? objectProperty(entry, "name") : alias;
     const value =
@@ -231,7 +231,7 @@ export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCa
   if (!config) return { autoImport: true, includeWrappers: !hasAutoLayers };
   const options = exportedConfig(config);
   if (
-    !hasStaticProperties(options) ||
+    !isStaticObjectLiteral(options) ||
     ["hooks", ...NUXT_ENVIRONMENT_OVERRIDES].some(
       (key) => objectProperty(options, key).state !== "absent",
     )
@@ -242,7 +242,7 @@ export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCa
   if (imports.state === "absent") return { autoImport: true, includeWrappers: !hasLayers };
   if (imports.state !== "resolved") return null;
   const value = unwrapExpression(imports.value, CONFIG_WRAPPERS);
-  if (!hasStaticProperties(value)) return null;
+  if (!isStaticObjectLiteral(value)) return null;
   const includeWrappers =
     !hasLayers &&
     ["imports", "presets", "dirs"].every((key) => objectProperty(value, key).state === "absent");
@@ -293,7 +293,7 @@ export function readExportedNuxtOption(
   if (!program) return new RegExp(`\\b${leaf}\\b`).test(text) ? null : undefined;
   const exported = defaultExportOf(program);
   if (!exported) return requireReadableExport ? null : undefined;
-  const config = exportedConfigObject(exported);
+  const config = nuxtConfigObject(exported);
   if (!config) return null;
   // An override can set the option for one environment only, which a single answer cannot express.
   for (const name of NUXT_ENVIRONMENT_OVERRIDES) {
@@ -324,7 +324,7 @@ const CONFIG_WRAPPERS: WrapperSet = new Set([
 ]);
 
 /** The options object of `export default defineNuxtConfig({...})` or `export default {...}`. */
-function exportedConfigObject(
+function nuxtConfigObject(
   exported: NonNullable<ReturnType<typeof defaultExportOf>>,
 ): ObjectExpression | undefined {
   let config: Node | undefined = unwrapExpression(exported, CONFIG_WRAPPERS);
@@ -345,7 +345,7 @@ function exportedConfigObject(
 function exportedConfig(config: NuxtConfigSource): ObjectExpression | undefined {
   const program = parseScriptResult(config.file, config.text).ast;
   const exported = program ? defaultExportOf(program) : undefined;
-  return exported ? exportedConfigObject(exported) : undefined;
+  return exported ? nuxtConfigObject(exported) : undefined;
 }
 
 export function configOption(
@@ -357,7 +357,7 @@ export function configOption(
 }
 
 /** An object literal whose properties are all plain `key: value` entries with static keys. */
-function hasStaticProperties(node: Node | undefined): node is ObjectExpression {
+function isStaticObjectLiteral(node: Node | undefined): node is ObjectExpression {
   return (
     node?.type === "ObjectExpression" &&
     node.properties.every(

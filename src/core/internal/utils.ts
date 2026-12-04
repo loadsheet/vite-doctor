@@ -17,7 +17,9 @@ export function readJson<T>(file: string): T | null {
 
 /** The `code` of a Node.js system error, such as `ENOENT`. */
 export function errorCode(error: unknown): string | undefined {
-  return isRecord(error) && typeof error.code === "string" ? error.code : undefined;
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
 }
 
 export function sha256(input: string): string {

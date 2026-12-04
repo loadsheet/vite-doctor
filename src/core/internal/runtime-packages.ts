@@ -39,14 +39,14 @@ export function declaredRuntimes(
     return value && typeof value === "object" ? Object.keys(value) : [];
   };
   const peerMeta = fields?.peerDependenciesMeta;
-  const optionalPeer = (name: string) => {
+  const isOptionalPeer = (name: string) => {
     const meta = isRecord(peerMeta) ? peerMeta[name] : undefined;
     return isRecord(meta) && meta.optional === true;
   };
   const required = new Set([
     ...keys("dependencies"),
     ...keys("devDependencies"),
-    ...keys("peerDependencies").filter((name) => !optionalPeer(name)),
+    ...keys("peerDependencies").filter((name) => !isOptionalPeer(name)),
   ]);
   const optional = new Set(
     [...keys("optionalDependencies"), ...keys("peerDependencies")].filter(

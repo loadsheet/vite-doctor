@@ -21,6 +21,7 @@ import {
   type DoctorPresentation,
 } from "./core/internal/agent-runtime.js";
 import { applyDoctorOptions, stringFlag } from "./core/internal/cli.js";
+import { errorCode } from "./core/internal/utils.js";
 import { evidenceSourceFlags, evidenceSourceInputs } from "./core/internal/evidence-sources.js";
 import type { prepareViteDoctorEvidenceSources } from "./doctor.js";
 import { githubAnnotations } from "./core/internal/github-annotations.js";
@@ -819,12 +820,6 @@ function createCliConfigError(file: string, error: unknown): CliConfigError {
     `Could not load Doctor config at ${file}: ${reason}`,
     errorCode(error),
   );
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && "code" in error && typeof error.code === "string"
-    ? error.code
-    : undefined;
 }
 
 function isLoadedConfigValidationError(error: unknown, options: DoctorRunOptions): boolean {
