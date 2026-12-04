@@ -346,12 +346,12 @@ function nuxtConfigObject(
   }
   for (const statement of statements) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
-    let declaration: Node | undefined = unwrap(statement.declaration);
+    let declaration: Node | undefined = unwrapConfig(statement.declaration);
     if (declaration.type === "CallExpression") {
       const { callee } = declaration;
       if (strictObjects && !(callee.type === "Identifier" && callee.name === "defineNuxtConfig"))
         return;
-      declaration = unwrap(declaration.arguments.at(0));
+      declaration = unwrapConfig(declaration.arguments.at(0));
     }
     // Only an object literal evaluates to a record; anything else returns nothing below too.
     if (declaration?.type !== "ObjectExpression") return undefined;
@@ -361,7 +361,7 @@ function nuxtConfigObject(
     for (const property of declaration.properties) {
       if (property.type !== "Property" || staticKeyName(property.key) !== "modules") continue;
       if (property.computed && property.key.type === "Identifier") continue;
-      const modules = unwrap(property.value);
+      const modules = unwrapConfig(property.value);
       value.modules =
         modules.type === "ArrayExpression"
           ? modules.elements.map((entry) => staticModuleEntry(entry, imports, strictObjects))
@@ -378,12 +378,12 @@ function isStaticNuxtActivationConfig(config: ObjectExpression): boolean {
     const key = configPropertyKey(property);
     if (key === null) return false;
     if (key === "extends") {
-      const value = unwrap(property.value);
+      const value = unwrapConfig(property.value);
       if (value.type !== "ArrayExpression") return true;
       return value.elements.every((element) => {
-        const entry = unwrap(element);
+        const entry = unwrapConfig(element);
         if (entry?.type !== "ArrayExpression" || entry.elements.length < 2) return true;
-        const options = unwrap(entry.elements.at(1));
+        const options = unwrapConfig(entry.elements.at(1));
         return (
           options?.type === "ObjectExpression" &&
           options.properties.every((option) => {
@@ -394,7 +394,7 @@ function isStaticNuxtActivationConfig(config: ObjectExpression): boolean {
       });
     }
     if (!key.startsWith("$")) return true;
-    const value = unwrap(property.value);
+    const value = unwrapConfig(property.value);
     if (value.type !== "ObjectExpression") return false;
     return key === "$env"
       ? value.properties.every(
@@ -408,7 +408,7 @@ function isStaticNuxtActivationConfig(config: ObjectExpression): boolean {
 }
 
 function mayOverrideNuxtActivation(node: Expression): boolean {
-  const config = unwrap(node);
+  const config = unwrapConfig(node);
   return (
     config.type !== "ObjectExpression" ||
     config.properties.some((property) => {
@@ -429,9 +429,9 @@ function staticModuleEntry(
   imports: Set<string>,
   strictObjects: boolean,
 ): unknown {
-  const entry = unwrap(element);
+  const entry = unwrapConfig(element);
   const tuple = entry?.type === "ArrayExpression" ? entry : undefined;
-  const head = tuple ? unwrap(tuple.elements.at(0)) : entry;
+  const head = tuple ? unwrapConfig(tuple.elements.at(0)) : entry;
   if (head?.type !== "Identifier" || !imports.has(head.name))
     return evaluateStaticValue(entry, strictObjects);
   return tuple
@@ -476,7 +476,7 @@ function evaluateStaticObject(node: Node | null | undefined): Record<string, unk
 }
 
 function evaluateStaticValue(input: Node | null | undefined, strictObjects = false): unknown {
-  const node = unwrap(input);
+  const node = unwrapConfig(input);
   if (!node) return undefined;
   if (node.type === "Literal") return node.value;
   if (node.type === "TemplateLiteral") return staticString(node);
@@ -509,7 +509,7 @@ const WRAPPERS: WrapperSet = new Set([
   "ParenthesizedExpression",
 ]);
 
-function unwrap<T extends Node | null | undefined>(node: T) {
+function unwrapConfig<T extends Node | null | undefined>(node: T) {
   return unwrapExpression(node, WRAPPERS);
 }
 

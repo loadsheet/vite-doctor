@@ -35,7 +35,7 @@ import {
   isLocalSpecifier,
   literalString,
   moduleVariable,
-  unwrap,
+  unwrapValue,
 } from "./syntax.js";
 import {
   UNTRUSTED_CALLS,
@@ -66,13 +66,13 @@ export function classifyCall(
   path: string[],
   where: Where,
 ): HtmlSource {
-  const callee = unwrap(node.callee);
+  const callee = unwrapValue(node.callee);
   const args = node.arguments;
   if (callee.type === "Identifier") return callName(state, callee, args, path, where);
   if (callee.type !== "MemberExpression")
     return unknown(`the result of \`${sourceText(state, node, where)}\``);
   const method = memberName(callee) ?? "";
-  const object = unwrap(callee.object);
+  const object = unwrapValue(callee.object);
   const imported = object.type === "Identifier" ? importOf(state, object, where) : undefined;
   const alias = imported && viteAlias(state, imported.source);
   if (imported && alias) {
@@ -107,11 +107,11 @@ export function classifyCall(
     if (mode === "html") return rendered(state, args.at(0), "markdown-it", where);
     if (mode === "unknown") return unknown("a customized markdown-it renderer");
   }
-  if (method === "then" && isFunctionNode(unwrap(args.at(0))))
+  if (method === "then" && isFunctionNode(unwrapValue(args.at(0))))
     return returns(state, args.at(0), path, where);
   if (STRING_METHODS.has(method)) return stringMethod(state, method, object, args, where);
   if (ARRAY_PASSTHROUGH.has(method)) return classify(state, object, path, where);
-  if ((method === "map" || method === "flatMap") && isFunctionNode(unwrap(args.at(0))))
+  if ((method === "map" || method === "flatMap") && isFunctionNode(unwrapValue(args.at(0))))
     return returns(state, args.at(0), collectionElementPath(path), where);
   if (object.type === "Identifier" && object.name === "JSON" && !resolveName(state, object, where))
     return method === "stringify"
@@ -140,8 +140,8 @@ function stringMethod(
   if (isText(receiver)) {
     if (TEXT_PRESERVING_METHODS.has(method)) return receiver;
     if (method === "replace" || method === "replaceAll") {
-      const search = unwrap(args.at(0));
-      const replacement = unwrap(args.at(1));
+      const search = unwrapValue(args.at(0));
+      const replacement = unwrapValue(args.at(1));
       if (
         search?.type === "Literal" &&
         replacement?.type === "Literal" &&
@@ -214,7 +214,7 @@ function callVariable(
     if (isDeclaredFunction(fn)) return callFunction(state, fn, args, path, caller, unit);
   }
   if (definition?.type === "Variable") {
-    const init = unwrap(declaratorOf(definition).init);
+    const init = unwrapValue(declaratorOf(definition).init);
     if (isFunctionNode(init)) return callFunction(state, init, args, path, caller, unit);
   }
   if (isI18nComposerTranslation(variable, unit)) {
@@ -325,14 +325,14 @@ function untrustedCall(name: string, args: Argument[]): HtmlSource {
   if (APP_FETCH_CALLS.has(name) && args.length <= 2) {
     const path = literalString(args.at(0));
     const options = args.at(1);
-    if (isAppPath(path) && (!options || hasFixedFetchOptions(unwrap(options))))
+    if (isAppPath(path) && (!options || hasFixedFetchOptions(unwrapValue(options))))
       return unknown(`the response of \`${name}("${path}")\` from the app's own API`);
   }
   return untrusted(`\`${name}()\``);
 }
 
 function asyncData(state: TracerState, args: Argument[], where: Where): HtmlSource {
-  const handler = args.find((arg) => isFunctionNode(unwrap(arg)));
+  const handler = args.find((arg) => isFunctionNode(unwrapValue(arg)));
   return handler ? returns(state, handler, [], where) : unknown("an `useAsyncData()` handler");
 }
 
@@ -369,10 +369,10 @@ function isShiki(
   where: Where,
   seen = new Set<ScopeVariable>(),
 ): boolean {
-  const node = unwrap(input);
+  const node = unwrapValue(input);
   if (node?.type === "AwaitExpression") return isShiki(state, node.argument, where, seen);
   if (node?.type === "CallExpression") {
-    const factory = unwrap(node.callee);
+    const factory = unwrapValue(node.callee);
     const origin = factory.type === "Identifier" ? importOf(state, factory, where) : undefined;
     return (
       !!origin &&
@@ -401,9 +401,9 @@ function markdownMode(
   const variable = resolveName(state, node, where);
   const definition = variable?.defs.at(0);
   if (!variable || definition?.type !== "Variable") return null;
-  const init = unwrap(declaratorOf(definition).init);
+  const init = unwrapValue(declaratorOf(definition).init);
   if (init?.type !== "NewExpression" && init?.type !== "CallExpression") return null;
-  const factory = unwrap(init.callee);
+  const factory = unwrapValue(init.callee);
   if (factory.type !== "Identifier") return null;
   const unit = where.template ? state.sfc : where.unit;
   if (
@@ -427,7 +427,7 @@ function markdownMode(
   }
   let mode: "safe" | "html" = "safe";
   for (const argument of init.arguments) {
-    const arg = unwrap(argument);
+    const arg = unwrapValue(argument);
     if (arg.type === "Literal" && typeof arg.value === "string") {
       if (!["default", "zero", "commonmark"].includes(arg.value)) return "unknown";
       mode = arg.value === "commonmark" ? "html" : "safe";
@@ -435,7 +435,7 @@ function markdownMode(
       for (const property of arg.properties) {
         if (property.type !== "Property" || property.computed) return "unknown";
         if (propertyName(property.key) !== "html") return "unknown";
-        const value = unwrap(property.value);
+        const value = unwrapValue(property.value);
         if (value.type !== "Literal" || typeof value.value !== "boolean") return "unknown";
         mode = value.value ? "html" : "safe";
       }

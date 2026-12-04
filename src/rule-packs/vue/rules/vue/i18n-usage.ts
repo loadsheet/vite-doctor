@@ -219,7 +219,7 @@ function recordObjectBinding(
   location: { start: number; end: number },
   usage: TranslationUsage,
 ) {
-  const expression = unwrap(input);
+  const expression = unwrapArgument(input);
   if (expression?.type !== "ObjectExpression") {
     recordKeyArgument(null, file, location, "t", usage);
     return;
@@ -321,7 +321,7 @@ function keyCandidates(
   firstFieldSeparators: Set<string>,
   seen = new Set<ScopeVariable>(),
 ): Array<Array<string | null>> {
-  const node = unwrap(input);
+  const node = unwrapArgument(input);
   if (!node) return [[null]];
   const candidates = (child: Node | null | undefined) =>
     keyCandidates(child, bindings, firstFieldSeparators, seen);
@@ -344,8 +344,8 @@ function keyCandidates(
     return result;
   }
   if (node.type === "MemberExpression" && node.computed && literalValue(node.property) === 0) {
-    const call = unwrap(node.object);
-    const callee = call.type === "CallExpression" ? unwrap(call.callee) : undefined;
+    const call = unwrapArgument(node.object);
+    const callee = call.type === "CallExpression" ? unwrapArgument(call.callee) : undefined;
     const separator = call.type === "CallExpression" ? literalValue(call.arguments.at(0)) : null;
     if (
       call.type === "CallExpression" &&
@@ -392,7 +392,7 @@ function literalValue(node: Node | undefined) {
 
 function hasFirstSplitField(args: Argument[]): boolean {
   if (args.length === 1) return true;
-  const limit = literalValue(unwrap(args.at(1)));
+  const limit = literalValue(unwrapArgument(args.at(1)));
   return (
     args.length === 2 &&
     typeof limit === "number" &&
@@ -403,7 +403,7 @@ function hasFirstSplitField(args: Argument[]): boolean {
 }
 
 function calleeKind(input: Node, scope: FileScope): KeyFunction | null {
-  const callee = unwrap(input);
+  const callee = unwrapArgument(input);
   if (callee.type === "Identifier") {
     const binding = scope.bindings.get(callee);
     const callback = binding && scope.callbacks.get(binding);
@@ -414,7 +414,7 @@ function calleeKind(input: Node, scope: FileScope): KeyFunction | null {
   const kind = name ? KEY_FUNCTIONS.get(name) : undefined;
   if (!name || !kind) return null;
   if (name.startsWith("$") || mentionsI18n(callee.object)) return kind;
-  const object = unwrap(callee.object);
+  const object = unwrapArgument(callee.object);
   return object.type === "Identifier" && scope.i18nObjects.has(object.name) ? kind : null;
 }
 
@@ -429,8 +429,8 @@ function collectScope(ast: ParsedScriptAst): FileScope {
   walk(ast, (node) => {
     if (node.type === "CallExpression") calls.push(node);
     if (node.type !== "VariableDeclarator") return;
-    const init = unwrap(node.init);
-    const initCallee = init?.type === "CallExpression" ? unwrap(init.callee) : undefined;
+    const init = unwrapArgument(node.init);
+    const initCallee = init?.type === "CallExpression" ? unwrapArgument(init.callee) : undefined;
     const fromUseI18n = initCallee?.type === "Identifier" && initCallee.name === "useI18n";
     if (!fromUseI18n && !mentionsI18n(init)) return;
     if (node.id.type === "Identifier") scope.i18nObjects.add(node.id.name);
@@ -450,7 +450,7 @@ function collectScope(ast: ParsedScriptAst): FileScope {
   });
   if (!translators.size) return scope;
   for (const call of calls) {
-    const callee = scope.bindings.get(unwrap(call.callee));
+    const callee = scope.bindings.get(unwrapArgument(call.callee));
     const definition = callee?.defs[0];
     if (
       !callee ||
@@ -462,7 +462,7 @@ function collectScope(ast: ParsedScriptAst): FileScope {
     const fn = definition.node;
     for (const [index, argument] of call.arguments.entries()) {
       if (argument.type === "SpreadElement") break;
-      const binding = scope.bindings.get(unwrap(argument));
+      const binding = scope.bindings.get(unwrapArgument(argument));
       const kind = binding && translators.get(binding);
       const param = fn.params.at(index);
       if (!kind || param?.type !== "Identifier") continue;
@@ -481,14 +481,14 @@ function collectScope(ast: ParsedScriptAst): FileScope {
 }
 
 function mentionsI18n(input: Node | null | undefined): boolean {
-  let node = unwrap(input);
+  let node = unwrapArgument(input);
   while (node) {
     if (node.type === "Identifier") return /i18n/i.test(node.name);
     if (node.type === "MemberExpression") {
       if (/i18n/i.test(staticKeyName(node.property) ?? "")) return true;
-      node = unwrap(node.object);
+      node = unwrapArgument(node.object);
     } else if (node.type === "CallExpression") {
-      node = unwrap(node.callee);
+      node = unwrapArgument(node.callee);
     } else return false;
   }
   return false;
@@ -567,7 +567,7 @@ const WRAPPERS: WrapperSet = new Set([
   "AwaitExpression",
 ]);
 
-function unwrap<T extends Node | null | undefined>(node: T) {
+function unwrapArgument<T extends Node | null | undefined>(node: T) {
   return unwrapExpression(node, WRAPPERS);
 }
 

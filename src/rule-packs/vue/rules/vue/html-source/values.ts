@@ -32,7 +32,7 @@ import {
   isModuleLevel,
   memberKey,
   moduleVariable,
-  unwrap,
+  unwrapValue,
 } from "./syntax.js";
 import {
   ARRAY_CALLBACKS,
@@ -51,7 +51,7 @@ export function classify(
   where: Where,
 ): HtmlSource {
   if (++state.steps > MAX_STEPS) return unknown("a value Doctor stopped tracing after many steps");
-  const node = unwrap(input);
+  const node = unwrapValue(input);
   if (!node) return TEXT;
   switch (node.type) {
     case "Literal":
@@ -178,7 +178,7 @@ function classifyMember(
   path: string[],
   where: Where,
 ): HtmlSource {
-  const object = unwrap(node.object);
+  const object = unwrapValue(node.object);
   if (memberName(node) === "value" && FORM_TARGETS.has(memberName(object) ?? ""))
     return untrusted(`a form field's value (\`${sourceText(state, node, where)}\`)`);
   return classify(state, object, [memberKey(node), ...path], where);
@@ -213,7 +213,8 @@ export function classifyVariable(
   const param = where.params?.get(variable);
   if (param) return param(path);
   const definition = variable.defs.at(0);
-  const init = definition?.type === "Variable" ? unwrap(declaratorOf(definition).init) : undefined;
+  const init =
+    definition?.type === "Variable" ? unwrapValue(declaratorOf(definition).init) : undefined;
   const isRef =
     init?.type === "CallExpression" &&
     where.unit &&
@@ -255,7 +256,7 @@ function classifyDeclared(
   path: string[],
   where: Where,
 ): HtmlSource {
-  const init = unwrap(declarator.init);
+  const init = unwrapValue(declarator.init);
   if (isDefineProps(init)) {
     const prop = path.at(0);
     return declarator.id.type === "Identifier"
@@ -269,7 +270,7 @@ function classifyDeclared(
   const inner = container && path.at(0) === "value" ? path.slice(1) : path;
   let result: HtmlSource;
   if (call && container === "computed") {
-    const getter = unwrap(call.arguments.at(0));
+    const getter = unwrapValue(call.arguments.at(0));
     const get =
       getter?.type === "ObjectExpression"
         ? getter.properties.find(
@@ -352,7 +353,7 @@ function classifyParameter(
   const index = fn.params.findIndex((param) => contains(param, scopeNode(identifier)));
   const call = script.parent(fn);
   if (index === 0 && call?.type === "CallExpression" && call.arguments.some((arg) => arg === fn)) {
-    const callee = unwrap(call.callee);
+    const callee = unwrapValue(call.callee);
     if (callee.type === "MemberExpression") {
       const method = memberName(callee);
       if (method === "then" && call.arguments.at(0) === fn)
@@ -367,7 +368,7 @@ function classifyParameter(
 }
 
 function watchSource(state: TracerState, input: Node | null | undefined, where: Where): HtmlSource {
-  const source = unwrap(input);
+  const source = unwrapValue(input);
   if (source?.type !== "ArrayExpression")
     return isFunctionNode(source)
       ? returns(state, source, [], where)
@@ -384,7 +385,7 @@ export function returns(
   path: string[],
   where: Where,
 ): HtmlSource {
-  const fn = unwrap(input);
+  const fn = unwrapValue(input);
   if (!isFunctionNode(fn)) return fn ? classify(state, fn, path, where) : TRUSTED;
   if (fn.body?.type !== "BlockStatement") return classify(state, fn.body, path, where);
   // A function comes from a unit's script, so `where` has that unit.
@@ -408,7 +409,7 @@ export function returns(
 }
 
 function classifyNew(state: TracerState, node: NodeOf<"NewExpression">, where: Where): HtmlSource {
-  const callee = unwrap(node.callee);
+  const callee = unwrapValue(node.callee);
   if (callee.type === "Identifier" && (callee.name === "URL" || callee.name === "URLSearchParams"))
     return classifyAll(state, node.arguments, [], where);
   return unknown(`\`${sourceText(state, node, where)}\``);

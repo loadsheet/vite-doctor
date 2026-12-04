@@ -21,7 +21,7 @@ import { FIXED_FETCH_OPTIONS } from "./tables.js";
  */
 const WRAPPERS: WrapperSet = new Set([...TYPE_PARENS_CHAIN, "TSInstantiationExpression"]);
 
-export function unwrap<T extends Node | null | undefined>(node: T) {
+export function unwrapValue<T extends Node | null | undefined>(node: T) {
   return unwrapExpression(node, WRAPPERS);
 }
 
@@ -34,10 +34,10 @@ export function literalString(node: Node | null | undefined): string | undefined
 export function declaredProps(script: IndexedScript): Set<string> {
   const names = new Set<string>();
   for (const call of script.nodes("CallExpression")) {
-    const callee = unwrap(call.callee);
+    const callee = unwrapValue(call.callee);
     if (callee.type !== "Identifier") continue;
     if (callee.name === "defineModel") {
-      names.add(literalStringValue(unwrap(call.arguments.at(0))) ?? "modelValue");
+      names.add(literalStringValue(unwrapValue(call.arguments.at(0))) ?? "modelValue");
       continue;
     }
     if (callee.name !== "defineProps") continue;
@@ -46,7 +46,7 @@ export function declaredProps(script: IndexedScript): Set<string> {
       const name = member.type === "TSPropertySignature" ? propertyName(member.key) : undefined;
       if (name) names.add(name);
     }
-    const runtime = unwrap(call.arguments.at(0));
+    const runtime = unwrapValue(call.arguments.at(0));
     if (runtime?.type === "ObjectExpression")
       for (const property of runtime.properties) {
         const name = property.type === "Property" ? propertyName(property.key) : undefined;
@@ -68,9 +68,9 @@ function literalStringValue(node: Node | null | undefined): string | undefined {
 
 export function isDefineProps(node: Node | null | undefined): boolean {
   if (node?.type !== "CallExpression") return false;
-  const callee = unwrap(node.callee);
+  const callee = unwrapValue(node.callee);
   if (callee.type !== "Identifier") return false;
-  if (callee.name === "withDefaults") return isDefineProps(unwrap(node.arguments.at(0)));
+  if (callee.name === "withDefaults") return isDefineProps(unwrapValue(node.arguments.at(0)));
   return callee.name === "defineProps";
 }
 
@@ -139,7 +139,7 @@ export function contains(outer: Node, inner: Node): boolean {
  * It replaces every `<` with text that holds none, so its result opens no element, whatever `s` held.
  */
 export function escapesMarkup(args: Argument[]): boolean {
-  const search = unwrap(args.at(0));
+  const search = unwrapValue(args.at(0));
   const pattern = search?.type === "Literal" && "regex" in search ? search.regex : undefined;
   if (!pattern || !pattern.flags.includes("g") || pattern.flags.includes("y")) return false;
   // Only `<` itself or a plain character class with it, so every `<` is matched on its own.
@@ -149,16 +149,16 @@ export function escapesMarkup(args: Argument[]): boolean {
   )
     return false;
   const markupFree = (node: Node | null | undefined) => {
-    const value = literalStringValue(unwrap(node));
+    const value = literalStringValue(unwrapValue(node));
     return value !== undefined && !/[<$]/.test(value);
   };
-  const replacement = unwrap(args.at(1));
+  const replacement = unwrapValue(args.at(1));
   if (markupFree(replacement)) return true;
   if (!isFunctionNode(replacement) || replacement.body?.type === "BlockStatement") return false;
   // `(c) => ({ "<": "&lt;", ... })[c]`: a lookup in a table of markup-free strings.
-  const lookup = unwrap(replacement.body);
+  const lookup = unwrapValue(replacement.body);
   if (lookup?.type !== "MemberExpression") return false;
-  const table = unwrap(lookup.object);
+  const table = unwrapValue(lookup.object);
   const param = replacement.params.at(0);
   return (
     lookup.computed &&
@@ -199,7 +199,7 @@ export function hasFixedFetchOptions(options: Node | null | undefined): boolean 
 }
 
 function isLiteralData(input: Node | null): boolean {
-  const node = unwrap(input);
+  const node = unwrapValue(input);
   if (node?.type === "Literal")
     return node.value === null || ["string", "number", "boolean"].includes(typeof node.value);
   if (node?.type === "ArrayExpression")

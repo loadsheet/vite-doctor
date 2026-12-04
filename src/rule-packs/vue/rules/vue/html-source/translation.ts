@@ -15,7 +15,7 @@ import {
   type TracerState,
 } from "./state.js";
 import { resolveName } from "./calls.js";
-import { declaratorOf, importOfVariable, unwrap } from "./syntax.js";
+import { declaratorOf, importOfVariable, unwrapValue } from "./syntax.js";
 import { LOCALE_WRITES, MAX_STEPS } from "./tables.js";
 import { classify, sourceText } from "./values.js";
 
@@ -24,7 +24,7 @@ export function classifyTranslation(
   args: Argument[],
   where: Where,
 ): HtmlSource | undefined {
-  const key = unwrap(args.at(0));
+  const key = unwrapValue(args.at(0));
   // Boundary: SfcHandle types the descriptor as unknown; it is the @vue/compiler-sfc descriptor.
   const descriptor = state.ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
   if (
@@ -61,7 +61,7 @@ function unitHasLocaleWrites(state: TracerState, unit: Unit): boolean {
 }
 
 function isVerifiedI18nFactory(state: TracerState, input: Node, script: IndexedScript): boolean {
-  const callee = unwrap(input);
+  const callee = unwrapValue(input);
   if (callee.type !== "Identifier") return false;
   const variable = script.references.get(callee)?.resolved;
   let name = callee.name;
@@ -79,7 +79,7 @@ function isVerifiedI18nFactory(state: TracerState, input: Node, script: IndexedS
 
 function translationParameter(state: TracerState, input: Node | null, where: Where): HtmlSource {
   if (++state.steps > MAX_STEPS) return unknown("a translation parameter Doctor stopped tracing");
-  const node = unwrap(input);
+  const node = unwrapValue(input);
   // An array hole holds no value.
   if (!node || node.type === "Literal") return TRUSTED;
   if (node.type === "ConditionalExpression")
@@ -133,7 +133,7 @@ function hasLocaleWrites(
   const isGlobalLocaleWriteMember = (member: NodeOf<"MemberExpression">) =>
     LOCALE_WRITES.has(memberName(member) ?? "") && !isIndependentComposer(member.object);
   return script.nodes("CallExpression").some((call) => {
-    const callee = unwrap(call.callee);
+    const callee = unwrapValue(call.callee);
     if (callee.type === "MemberExpression") return isGlobalLocaleWriteMember(callee);
     if (callee.type !== "Identifier") return false;
     const variable = script.references.get(callee)?.resolved;
@@ -143,7 +143,7 @@ function hasLocaleWrites(
     if (definition?.type === "FunctionName") return namedWrite && !!reassigned;
     if (definition?.type !== "Variable") return namedWrite;
     const declarator = declaratorOf(definition);
-    const init = unwrap(declarator.init);
+    const init = unwrapValue(declarator.init);
     if (declarator.id.type === "ObjectPattern") {
       const property = script.parent(definition.name);
       if (
@@ -168,7 +168,7 @@ function isIndependentLocalComposer(
   isVerifiedFactory: (callee: Node) => boolean,
 ): boolean {
   const seen = new Set<ScopeVariable>();
-  let node = unwrap(input);
+  let node = unwrapValue(input);
   while (node?.type === "Identifier") {
     const variable = script.references.get(node)?.resolved;
     const definition = variable?.defs.at(0);
@@ -181,7 +181,7 @@ function isIndependentLocalComposer(
     )
       return false;
     seen.add(variable);
-    node = unwrap(declaratorOf(definition).init);
+    node = unwrapValue(declaratorOf(definition).init);
   }
   if (
     node?.type !== "CallExpression" ||
@@ -202,20 +202,20 @@ function isIndependentLocalComposer(
 }
 
 function hasIndependentI18nOptions(node: Node | undefined, requireLocal: boolean): boolean {
-  const options = unwrap(node);
+  const options = unwrapValue(node);
   if (options?.type !== "ObjectExpression") return false;
   let scope: Node | undefined;
   for (const property of options.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init") return false;
     const name = propertyName(property.key);
-    if (name === "useScope") scope = unwrap(property.value);
+    if (name === "useScope") scope = unwrapValue(property.value);
     else if (name !== "messages" || !isFreshLocaleResource(property.value)) return false;
   }
   return !requireLocal || (scope?.type === "Literal" && scope.value === "local");
 }
 
 function isFreshLocaleResource(input: Node): boolean {
-  const node = unwrap(input);
+  const node = unwrapValue(input);
   if (node.type === "Literal") return true;
   if (node.type === "ArrayExpression")
     return node.elements.every((element) => element === null || isFreshLocaleResource(element));
@@ -244,14 +244,14 @@ export function isI18nComposerTranslation(variable: ScopeVariable, unit: Unit): 
   const property = unit.script.parent(definition.name);
   if (property?.type !== "Property" || property.computed || propertyName(property.key) !== "t")
     return false;
-  const init = unwrap(declaratorOf(definition).init);
+  const init = unwrapValue(declaratorOf(definition).init);
   return (
     init?.type === "CallExpression" && !init.arguments.length && isUseI18n(init.callee, unit.script)
   );
 }
 
 function isUseI18n(input: Node, script: IndexedScript): boolean {
-  const callee = unwrap(input);
+  const callee = unwrapValue(input);
   if (callee.type !== "Identifier") return false;
   const factory = script.references.get(callee)?.resolved;
   if (!factory) return callee.name === "useI18n";
