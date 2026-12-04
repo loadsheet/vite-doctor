@@ -1,13 +1,13 @@
 import type { Statement } from "oxc-parser";
 import {
   isFunctionNode,
+  moduleExportName,
   propertyName,
   scopeNode,
   type FunctionNode,
   type Node,
   type NodeOf,
 } from "../../../../../core/ast.js";
-import { exportedName } from "../../../../../core/internal/shared-state-sources.js";
 import { isGuardLayer } from "./routes.js";
 import {
   CALLER_HEADER,
@@ -230,7 +230,7 @@ function isKnownGuard(resolver: GuardResolver, module: ParsedModule, name: strin
       return false;
     if (configured) return true;
     if (specifier.type !== "ImportSpecifier") return false;
-    const imported = exportedName(specifier.imported);
+    const imported = moduleExportName(specifier.imported);
     if (statement.source.value === "@vite-hub/auth/server") return imported === "requireAuth";
     return (
       statement.source.value === "#imports" &&

@@ -1,14 +1,14 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { ModuleExportName } from "oxc-parser";
 import type { RuleContext } from "../primitives.js";
 import {
   declaredVariables,
+  importedName,
   isNode,
+  moduleExportName,
   scopeNode,
   TYPE_AND_PARENS,
   unwrapExpression,
   type Node,
-  type NodeOf,
 } from "../ast.js";
 import { analyzeScript, type ScopeVariable, type ScriptScope } from "./script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "./sfc.js";
@@ -74,7 +74,7 @@ export function usesAutoImport(
             specifier.type === "ImportNamespaceSpecifier" ||
             (specifier.type === "ImportSpecifier" &&
               specifier.importKind !== "type" &&
-              exportedName(specifier.imported) === name),
+              moduleExportName(specifier.imported) === name),
         ),
     );
   });
@@ -124,10 +124,10 @@ function explicitExports(scope: ScriptScope): Set<string> {
       statement.exportKind !== "type" &&
       statement.exported
     )
-      names.add(exportedName(statement.exported));
+      names.add(moduleExportName(statement.exported));
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
     for (const specifier of statement.specifiers)
-      if (specifier.exportKind !== "type") names.add(exportedName(specifier.exported));
+      if (specifier.exportKind !== "type") names.add(moduleExportName(specifier.exported));
     const { declaration } = statement;
     if (!declaration) continue;
     for (const node of declaration.type === "VariableDeclaration"
@@ -143,11 +143,6 @@ function explicitExports(scope: ScriptScope): Set<string> {
 /** An `export * from "..."` without a name. */
 function isStarExport(node: Node): boolean {
   return node.type === "ExportAllDeclaration" && node.exportKind !== "type" && !node.exported;
-}
-
-/** The name an import or export specifier spells, for `"a"` as well as `a`. */
-export function exportedName(node: ModuleExportName): string {
-  return node.type === "Identifier" ? node.name : node.value;
 }
 
 /** How a reference reaches the state: through a namespace member, a call, or both. */
@@ -219,7 +214,7 @@ export function scanImports(
       parent.exportKind !== "type" &&
       !isTypeExport(parents(parent))
     )
-      forward(exportedName(parent.exported), namespace);
+      forward(moduleExportName(parent.exported), namespace);
     let outer = parent;
     while (outer && isTypeOrParenWrapper(outer)) outer = parents(outer);
     if (
@@ -261,11 +256,11 @@ export function scanImports(
         )
           continue;
         for (const specifier of statement.specifiers)
-          if (specifier.exportKind !== "type" && exportedName(specifier.local) === slot.name)
-            forward(exportedName(specifier.exported), false);
+          if (specifier.exportKind !== "type" && moduleExportName(specifier.local) === slot.name)
+            forward(moduleExportName(specifier.exported), false);
       } else if (statement.type === "ExportAllDeclaration") {
         if (statement.exportKind === "type" || !specifiers.has(statement.source.value)) continue;
-        if (statement.exported) forward(exportedName(statement.exported), true);
+        if (statement.exported) forward(moduleExportName(statement.exported), true);
         else if (stars.length === 1 && slot.name !== "default" && !explicit.has(slot.name))
           forward(slot.name, false);
       }
@@ -276,8 +271,4 @@ export function scanImports(
 
 function isTypeExport(node: Node | undefined): boolean {
   return node?.type === "ExportNamedDeclaration" && node.exportKind === "type";
-}
-
-function importedName(specifier: NodeOf<"ImportSpecifier" | "ImportDefaultSpecifier">): string {
-  return specifier.type === "ImportDefaultSpecifier" ? "default" : exportedName(specifier.imported);
 }

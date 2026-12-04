@@ -12,6 +12,7 @@ import type {
 import type { EvidenceGap } from "./cache-store.js";
 import type { ScanSession } from "./scan-session.js";
 import type { GraphIndex } from "./workspace-graph-index.js";
+import { moduleExportName } from "../ast.js";
 import { loadSourceFile, walkAstFacts } from "./facts.js";
 import { verifyNitroAutoImportScan } from "./nitro-auto-import-scan.js";
 import { appAliases, sourcePath } from "./nuxt-import-paths.js";
@@ -405,7 +406,7 @@ function writtenImports(
     for (const specifier of node.specifiers) {
       if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
       const imported = specifier.imported;
-      const name = imported.type === "Identifier" ? imported.name : imported.value;
+      const name = moduleExportName(imported);
       if (!owned.has(name)) continue;
       const local = specifier.local.name;
       const binding = moduleScope?.set.get(local);

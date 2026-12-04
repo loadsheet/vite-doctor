@@ -6,12 +6,13 @@ import {
   staticRequestString,
 } from "../../../../core/internal/request-values.js";
 import { rootOf } from "../../../../core/internal/request-values-bindings.js";
-import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
 import { importedName } from "./module-scope-state.js";
 import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
 import {
   isFunctionNode,
+  patternNames,
   unwrapExpression,
   TYPE_AND_PARENS,
   type Node,

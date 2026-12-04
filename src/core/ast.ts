@@ -1,8 +1,8 @@
 // Typed oxc AST helpers. New AST code imports node types and helpers from here instead of
 // writing a local copy over `AnyNode`.
-import type { CallExpression, Expression, NewExpression, Node } from "oxc-parser";
+import type { CallExpression, Expression, NewExpression, Node, Program } from "oxc-parser";
+import type { ExportDefaultDeclarationKind, ModuleExportName } from "oxc-parser";
 import { getNodeVisitorKeys } from "./internal/visitor-keys.js";
-import type { ExportDefaultDeclarationKind, Program } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "./internal/script-scope.js";
 
 export type { Node };
@@ -168,6 +168,18 @@ export function propertyKey(
   return staticString(key, wrappers);
 }
 
+/** `propertyKey`, but a number key has a name too: `"0"` for `a[0]`, so array elements differ. */
+export function propertyKeyOrIndex(
+  key: Node | null | undefined,
+  computed: boolean,
+  wrappers?: WrapperSet,
+): string | undefined {
+  const literal = wrappers ? unwrapExpression(key, wrappers) : key;
+  if (literal?.type === "Literal" && typeof literal.value === "number")
+    return String(literal.value);
+  return propertyKey(key, computed, wrappers);
+}
+
 /** The static name of an object property, class member or type member. */
 export function propertyName(
   node: Node | null | undefined,
@@ -207,35 +219,24 @@ export function calleeName(node: CallExpression | NewExpression): string | undef
 
 /** Every name a binding pattern declares: `{ a, b: [c], ...d } = x` gives `a`, `c`, `d`. */
 export function patternNames(pattern: Node | null | undefined): string[] {
-  return addPatternNames(pattern, []);
-}
-
-function addPatternNames(pattern: Node | null | undefined, names: string[]): string[] {
   switch (pattern?.type) {
     case "Identifier":
-      names.push(pattern.name);
-      break;
+      return [pattern.name];
     case "ObjectPattern":
-      for (const property of pattern.properties)
-        addPatternNames(
-          property.type === "RestElement" ? property.argument : property.value,
-          names,
-        );
-      break;
+      return pattern.properties.flatMap((property) =>
+        patternNames(property.type === "RestElement" ? property.argument : property.value),
+      );
     case "ArrayPattern":
-      for (const element of pattern.elements) addPatternNames(element, names);
-      break;
+      return pattern.elements.flatMap((element) => patternNames(element));
     case "AssignmentPattern":
-      addPatternNames(pattern.left, names);
-      break;
+      return patternNames(pattern.left);
     case "RestElement":
-      addPatternNames(pattern.argument, names);
-      break;
+      return patternNames(pattern.argument);
     case "TSParameterProperty":
-      addPatternNames(pattern.parameter, names);
-      break;
+      return patternNames(pattern.parameter);
+    default:
+      return [];
   }
-  return names;
 }
 
 /** What `export default` exports in `program`: a declaration or an expression. */
@@ -303,3 +304,29 @@ export function hasNode(root: Node, predicate: (node: Node) => boolean): boolean
  * uses `AnyNode` keeps compiling until its directory is typed.
  */
 export type TypedOr<T, R> = 0 extends 1 & T ? T : R;
+
+/** The name an import or export specifier spells, for `"a"` as well as `a`. */
+export function moduleExportName(name: ModuleExportName): string {
+  return name.type === "Literal" ? name.value : name.name;
+}
+
+/** The export an import specifier reads: `a` for `{ a as b }`, `default` for a default import. */
+export function importedName(specifier: NodeOf<"ImportSpecifier" | "ImportDefaultSpecifier">) {
+  return specifier.type === "ImportDefaultSpecifier"
+    ? "default"
+    : moduleExportName(specifier.imported);
+}
+
+/** Whether an identifier refers to the global of its name, not to a local binding. */
+export type IsGlobal = (identifier: NodeOf<"Identifier">) => boolean;
+
+/** `void x`, or an `undefined` identifier that `isGlobal` says is not shadowed. */
+export function isUndefined(node: Node | null | undefined, isGlobal: IsGlobal): boolean {
+  if (node?.type === "UnaryExpression") return node.operator === "void";
+  return node?.type === "Identifier" && node.name === "undefined" && isGlobal(node);
+}
+
+/** `null`, or a value `isUndefined` accepts. */
+export function isNullish(node: Node | null | undefined, isGlobal: IsGlobal): boolean {
+  return (node?.type === "Literal" && node.value === null) || isUndefined(node, isGlobal);
+}

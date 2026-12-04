@@ -21,7 +21,7 @@ import { pushDiagnostic } from "./diagnostics.js";
 import { nativeMatch, sha256 } from "./utils.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
 import type { Declaration } from "oxc-parser";
-import { isNode, patternNames, type Node } from "../ast.js";
+import { isNode, moduleExportName, patternNames, staticString, type Node } from "../ast.js";
 import type { EvidenceGap } from "./cache-store.js";
 import { isCachedFileFacts } from "./cached-file-facts.js";
 import { createComponentFactsCollector } from "./component-facts.js";
@@ -434,10 +434,7 @@ function createFileFacts(
         const source = node.source?.value || undefined;
         for (const specifier of node.specifiers) {
           exports.push({
-            name:
-              moduleExportName(specifier.exported) ??
-              moduleExportName(specifier.local) ??
-              "unknown",
+            name: moduleExportName(specifier.exported),
             localName: moduleExportName(specifier.local),
             source,
             kind: node.exportKind === "type" ? "type" : "value",
@@ -456,7 +453,7 @@ function createFileFacts(
           range: range(),
         });
       } else if (node.type === "ImportExpression") {
-        dynamicImports.push({ source: stringLiteralValue(node.source), range: range() });
+        dynamicImports.push({ source: staticString(node.source) ?? null, range: range() });
       } else if (node.type === "CallExpression") {
         const name = session.helpers.getCalleeName(node);
         if (name) {
@@ -470,7 +467,10 @@ function createFileFacts(
             macros.push(fact);
         }
         if (name === "import")
-          dynamicImports.push({ source: stringLiteralValue(node.arguments.at(0)), range: range() });
+          dynamicImports.push({
+            source: staticString(node.arguments.at(0)) ?? null,
+            range: range(),
+          });
       }
     });
   }
@@ -516,7 +516,7 @@ function collectDeclarationExports(
     node.type === "TSEnumDeclaration" ||
     node.type === "TSModuleDeclaration"
   ) {
-    const name = moduleExportName(node.id);
+    const name = node.id?.type === "Identifier" ? node.id.name : undefined;
     if (name)
       exports.push({
         name,
@@ -542,16 +542,6 @@ function collectDeclarationExports(
       range: nodeRange(session, file, text, node),
     });
   }
-}
-
-/** The name an identifier spells; a string literal such as `"a"` in `export { "a" as b }` has none. */
-function moduleExportName(node: Node | null): string | undefined {
-  return node?.type === "Identifier" ? node.name : undefined;
-}
-
-/** The value of a string literal, or `null` for any other source of a dynamic import. */
-function stringLiteralValue(node: Node | undefined): string | null {
-  return node?.type === "Literal" && typeof node.value === "string" ? node.value : null;
 }
 
 /**

@@ -3,6 +3,7 @@ import type { Directive, Program, Statement } from "oxc-parser";
 import { dirname, extname, join, resolve } from "pathe";
 import {
   isFunctionNode,
+  moduleExportName,
   scopeNode,
   type FunctionNode,
   type Node,
@@ -13,7 +14,6 @@ import {
   analyzeScriptProgram,
   type ScopeReference,
 } from "../../../../../core/internal/script-scope.js";
-import { exportedName } from "../../../../../core/internal/shared-state-sources.js";
 
 export const ON_REQUEST_SOURCES = ["h3", "nitro/h3", "#imports"];
 
@@ -179,7 +179,9 @@ export function findGuardFunction(
     )
       return undefined;
     const exportName =
-      specifier.type === "ImportDefaultSpecifier" ? "default" : exportedName(specifier.imported);
+      specifier.type === "ImportDefaultSpecifier"
+        ? "default"
+        : moduleExportName(specifier.imported);
     if (statement.source.value === "#imports") {
       const candidates = serverUtilExports(resolver).get(exportName) ?? [];
       return candidates.length === 1 ? candidates[0] : undefined;
@@ -250,10 +252,10 @@ function exportedFunction(
       continue;
     }
     const specifier = statement.specifiers.find(
-      (item) => item.exportKind !== "type" && exportedName(item.exported) === name,
+      (item) => item.exportKind !== "type" && moduleExportName(item.exported) === name,
     );
     if (!specifier) continue;
-    const local = exportedName(specifier.local);
+    const local = moduleExportName(specifier.local);
     if (!statement.source) return findGuardFunction(resolver, module, local);
     const target = resolveProjectModule(resolver.ctx, module.file, statement.source.value);
     const reexported = target ? parseModule(resolver, target) : null;

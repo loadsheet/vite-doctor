@@ -11,7 +11,13 @@ import type {
   TSTypeParameterInstantiation,
 } from "oxc-parser";
 import { isRecord } from "./utils.js";
-import { isNodeOf, unwrapExpression, TYPE_AND_PARENS, type Node } from "../ast.js";
+import {
+  isNodeOf,
+  moduleExportName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../ast.js";
 
 const MODULE_EXTENSIONS = ["ts", "mts", "js", "mjs"];
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -51,9 +57,8 @@ export function findDefaultNuxtModuleDefinition(program: unknown): NuxtModuleDef
     if (!NUXT_KIT_SOURCES.has(statement.source.value)) continue;
     for (const specifier of statement.specifiers) {
       if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-      const imported =
-        specifier.imported.type === "Literal" ? specifier.imported.value : specifier.imported.name;
-      if (imported === "defineNuxtModule") locals.add(specifier.local.name);
+      if (moduleExportName(specifier.imported) === "defineNuxtModule")
+        locals.add(specifier.local.name);
     }
   }
   if (!locals.size) return null;

@@ -2,10 +2,10 @@ import { expect, test } from "vite-plus/test";
 import { parseScript } from "../../src/core/internal/script.ts";
 import { runVisitor } from "../../src/core/internal/rule-runner.ts";
 import type { ScriptAstNode, SourceFileHandle } from "../../src/core/primitives.ts";
+import { patternNames } from "../../src/core/ast.ts";
 import {
   findFunctionVar,
   findStatementBinding,
-  patternNames,
   scriptNodesOfType,
 } from "../../src/core/internal/script-index.ts";
 
@@ -88,7 +88,9 @@ test("script-index names every binding shape a scope declares", async () => {
       [
         "l",
       ],
-      [],
+      [
+        "s",
+      ],
       [
         "t",
       ],
@@ -107,5 +109,4 @@ test("script-index names every binding shape a scope declares", async () => {
       ],
     ]
   `);
-  expect(patternNames(null, ["kept"])).toEqual(["kept"]);
 });

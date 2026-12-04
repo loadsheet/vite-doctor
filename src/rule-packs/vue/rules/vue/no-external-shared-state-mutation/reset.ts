@@ -1,7 +1,6 @@
 import type { ScopeVariable, ScriptScope } from "../../../../../core/internal/script-scope.js";
 import {
   assignmentOf,
-  memberName,
   ownPropertyName,
   type LocalStateWrite,
 } from "../../../../../core/internal/shared-state-writes.js";
@@ -11,6 +10,7 @@ import {
 } from "../../../../../core/internal/shared-state-sources.js";
 import {
   isNode,
+  propertyKeyOrIndex,
   scopeNode,
   TYPE_WRAPPERS,
   unwrapExpression,
@@ -233,7 +233,7 @@ function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable):
     let parent = parentOf(node);
     while (parent) {
       if (parent.type === "MemberExpression" && parent.object === node) {
-        const key = memberName(parent);
+        const key = propertyKeyOrIndex(parent.property, parent.computed) ?? null;
         if (key === null) return false;
         value = literalValueAt(value, key);
       } else if (unwrapExpression(parent, TYPE_WRAPPERS) === parent) break;

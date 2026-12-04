@@ -2,7 +2,13 @@
 import type { SFCBlock, SFCDescriptor } from "@vue/compiler-sfc";
 import type { Program } from "oxc-parser";
 
-import { scopeNode, TYPE_AND_PARENS, unwrapExpression } from "../ast.js";
+import {
+  importedName,
+  patternNames,
+  scopeNode,
+  TYPE_AND_PARENS,
+  unwrapExpression,
+} from "../ast.js";
 import type { Node, NodeOf } from "../ast.js";
 import type { ComponentFacts } from "../primitives.js";
 import type { RangeOf } from "./component-facts.js";
@@ -18,7 +24,6 @@ import {
 import type { OptionLookup } from "./component-facts-options.js";
 import { callsIdentifier, readMacroStatement } from "./component-facts-props.js";
 import type { IsGlobal, TypeTable } from "./component-facts-props.js";
-import { patternNames } from "./script-index.js";
 import { analyzeScriptProgram } from "./script-scope.js";
 
 /** Calls that read the attrs of the current component. */
@@ -215,7 +220,7 @@ function scanScriptStatements(
     }
     if (statement.type === "VariableDeclaration")
       for (const declaration of statement.declarations)
-        patternNames(declaration.id, facts.setupBindings);
+        facts.setupBindings.push(...patternNames(declaration.id));
     else if ("id" in statement && statement.id?.type === "Identifier")
       facts.setupBindings.push(statement.id.name);
     if (isMacroCall(statement, "defineProps")) scan.declaresProps = true;
@@ -384,22 +389,11 @@ function isOptionsWithoutLogic(statement: Node): boolean {
   );
 }
 
-function importedName(specifier: NodeOf<"ImportSpecifier">): string {
-  return specifier.imported.type === "Identifier"
-    ? specifier.imported.name
-    : specifier.imported.value;
-}
-
 function readImport(imports: ImportFacts, statement: NodeOf<"ImportDeclaration">): void {
   const source = statement.source.value;
   for (const specifier of statement.specifiers) {
     if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
-    const imported =
-      specifier.type === "ImportDefaultSpecifier"
-        ? "default"
-        : specifier.type === "ImportNamespaceSpecifier"
-          ? "*"
-          : importedName(specifier);
+    const imported = specifier.type === "ImportNamespaceSpecifier" ? "*" : importedName(specifier);
     imports.push({ local: specifier.local.name, imported, source });
   }
 }
