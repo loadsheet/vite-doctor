@@ -5,6 +5,7 @@ import {
   type Node,
   calleeName,
   isFunctionNode,
+  moduleExportName,
   patternNames,
   propertyName,
   setParent,
@@ -182,9 +183,7 @@ function describe(path: string, text: string, program: Program, vue: boolean): S
         if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
         const imported =
           specifier.type === "ImportSpecifier"
-            ? specifier.imported.type === "Identifier"
-              ? specifier.imported.name
-              : specifier.imported.value
+            ? moduleExportName(specifier.imported)
             : specifier.type === "ImportDefaultSpecifier"
               ? "default"
               : "*";
