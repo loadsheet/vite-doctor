@@ -1,5 +1,6 @@
 import type { RuleContext } from "../../../../../core/index.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
+import { getNodeVisitorKeys } from "../../../../../core/internal/visitor-keys.js";
 import {
   CHAIN,
   TYPE_AND_PARENS,
@@ -9,6 +10,7 @@ import {
   parentOf,
   patternNames,
   unwrapExpression,
+  walk,
   type FunctionNode,
   type Node,
   type NodeOf,
@@ -31,13 +33,7 @@ const SCRIPT_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs",
 const VALUE_WRAPPERS: WrapperSet = new Set([...TYPE_AND_PARENS, "TSInstantiationExpression"]);
 const VALUE_AND_CHAIN_WRAPPERS: WrapperSet = new Set([...VALUE_WRAPPERS, ...CHAIN]);
 const TS_VALUE_NODES: ReadonlySet<string> = VALUE_WRAPPERS;
-const SKIPPED_KEYS = new Set([
-  "__doctorParent",
-  "typeAnnotation",
-  "returnType",
-  "typeArguments",
-  "typeParameters",
-]);
+const SKIPPED_KEYS = new Set(["typeAnnotation", "returnType", "typeArguments", "typeParameters"]);
 const SCOPE_NODES = new Set([
   "BlockStatement",
   "CatchClause",
@@ -181,7 +177,7 @@ export function lexicalBindings(root: Node) {
   const scopes = new Map<Node, LexicalScope>();
   const parents = new Map<Node, Node>();
   const outer: LexicalScope = { bindings: new Map(), functionScope: true };
-  walkValues(root, { nested: true }, (node, parent) => {
+  walkKeyedValues(root, { nested: true }, (node, parent) => {
     if (parent) parents.set(node, parent);
     const enclosing = (parent && scopes.get(parent)) ?? outer;
     const functionScope = isFunctionNode(node) || node.type === "Program";
@@ -256,34 +252,34 @@ export function stripTypeSyntax<T extends Node | null | undefined>(node: T, chai
 type Visit = (node: Node, parent: Node | undefined, key: string | undefined) => void;
 
 /**
- * Visits every node in property order with its parent and the key that holds it, skipping type
+ * Core `walk` that also passes each node's parent and the key that holds it, and skips type
  * annotations and TS-only nodes. Without `nested`, it does not enter functions and class bodies
- * below the node it started at.
+ * below `root`, or `root` itself when the caller gives its parent.
  */
-export function walkValues(
-  node: unknown,
+export function walkKeyedValues(
+  root: Node | null | undefined,
   options: { nested: boolean },
   visit: Visit,
-  parent?: Node,
-  key?: string,
+  rootParent?: Node,
+  rootKey?: string,
 ): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walkValues(child, options, visit, parent, key);
-    return;
-  }
-  const current = isNode(node) ? node : undefined;
-  if (current) {
-    if (current.type.startsWith("TS") && !TS_VALUE_NODES.has(current.type)) return;
-    visit(current, parent, key);
-    if (!options.nested && parent && (isFunctionNode(current) || current.type === "ClassBody"))
-      return;
-  }
-  for (const [childKey, value] of Object.entries(node)) {
-    if (SKIPPED_KEYS.has(childKey)) continue;
-    if (value && typeof value === "object")
-      walkValues(value, options, visit, current ?? parent, childKey);
-  }
+  if (!root) return;
+  const keys = new Map<Node, string>();
+  walk(root, (node, parent) => {
+    const key = parent ? keys.get(node) : rootKey;
+    if (parent && key !== undefined && SKIPPED_KEYS.has(key)) return false;
+    if (node.type.startsWith("TS") && !TS_VALUE_NODES.has(node.type)) return false;
+    const above = parent ?? rootParent;
+    visit(node, above, key);
+    if (!options.nested && above && (isFunctionNode(node) || node.type === "ClassBody"))
+      return false;
+    for (const childKey of getNodeVisitorKeys(node)) {
+      const value: unknown = Reflect.get(node, childKey);
+      for (const child of Array.isArray(value) ? value : [value])
+        if (isNode(child)) keys.set(child, childKey);
+    }
+    return true;
+  });
 }
 
 /** Whether a statement returns or throws on every path. */

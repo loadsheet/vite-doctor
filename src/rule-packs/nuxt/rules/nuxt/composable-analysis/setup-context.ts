@@ -18,7 +18,7 @@ import {
   lexicalBindings,
   readProjectModule,
   stripTypeSyntax,
-  walkValues,
+  walkKeyedValues,
   type Lexical,
 } from "./syntax.js";
 
@@ -155,7 +155,7 @@ function scanSetupContext(
 ): string | null {
   const scan: SetupScan = { fn, imports, lexical, options, strict };
   let signal: string | null = null;
-  walkValues(
+  walkKeyedValues(
     fn.body,
     { nested: false },
     (node) => {

@@ -16,7 +16,7 @@ import {
   isReference,
   lexicalBindings,
   readProjectModule,
-  walkValues,
+  walkKeyedValues,
 } from "./syntax.js";
 
 const FRAMEWORK_SOURCES =
@@ -163,7 +163,7 @@ export function mayUseFrameworkApi(
   visited.add(node);
   const locals = lexicalBindings(node);
   let found = false;
-  walkValues(node, { nested: true }, (current, parent, key) => {
+  walkKeyedValues(node, { nested: true }, (current, parent, key) => {
     if (found) return;
     if (current.type !== "Identifier" || !isReference(parent, key)) return;
     const name = current.name;
