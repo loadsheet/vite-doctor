@@ -1,5 +1,6 @@
 import type { RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import type { Node } from "../../../../core/ast.js";
+import { createRule, report } from "./shared.js";
 import { asyncDataRuleOptions, getObjectPropertyValue, hasObjectProperty } from "./async-data.js";
 
 export const previewModeGlobalRefresh = createRule({
@@ -20,9 +21,9 @@ export const previewModeGlobalRefresh = createRule({
     const allowExplicitCallbacks =
       options.allowPreviewBroadEnablementWithExplicitCallbacks !== false;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "usePreviewMode")) return;
-        const previewOptions = node.arguments?.[0];
+        const previewOptions = node.arguments.at(0);
         if (previewOptions?.type !== "ObjectExpression") return;
         const hasExplicitCallbacks =
           hasObjectProperty(previewOptions, "onEnable") &&
@@ -44,10 +45,7 @@ export const previewModeGlobalRefresh = createRule({
   },
 });
 
-function isBroadPreviewEnablement(ctx: RuleContext, node: AnyNode): boolean {
-  const start = node.start ?? node.range?.[0];
-  const end = node.end ?? node.range?.[1];
-  const source =
-    typeof start === "number" && typeof end === "number" ? ctx.file.text.slice(start, end) : "";
+function isBroadPreviewEnablement(ctx: RuleContext, node: Node): boolean {
+  const source = ctx.file.text.slice(node.start, node.end);
   return /import\.meta\.dev|\b(beta|staging)\b|=>\s*true\b|return\s+true\b/.test(source);
 }
