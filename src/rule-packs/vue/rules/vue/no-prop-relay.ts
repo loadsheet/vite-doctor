@@ -88,7 +88,7 @@ function findRelay(
   const facts = node.facts;
   if (!facts.props || facts.ownLogic || facts.ownMarkup) return undefined;
   if (facts.rootNodes !== 1 || node.renders.length !== 1) return undefined;
-  const child = node.renders[0]!;
+  const child = node.renders[0];
   const target = child.target ? components.get(child.target) : undefined;
   if (!target || target === node) return undefined;
   const usage = child.usage;
