@@ -1,8 +1,10 @@
+import type { Program } from "oxc-parser";
 import type { Confidence, RuleContext } from "../../../../core/index.js";
 import {
   holdsRequestValue,
   staticMemberName,
   staticRequestString,
+  type RequestValueSources,
 } from "../../../../core/internal/request-values.js";
 import {
   hasRouteRulesEvidence,
@@ -21,7 +23,6 @@ import {
 import { importedName } from "./module-scope-state.js";
 import { isSkippedBySsrFlag } from "./execution-evidence.js";
 import {
-  type AnyNode,
   classifyExecutionEvidence,
   createRule,
   isClientOnlyPath,
@@ -30,7 +31,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/ssr/no-request-state-in-cached-page";
 const NUXT_SOURCES = /^(?:#app(?:\/.*)?|#imports|nuxt\/app)$/;
@@ -62,7 +63,7 @@ const QUERY_FIELDS = new Set(["search", "searchParams"]);
 type ReadKind = "headers" | "event" | "query";
 
 interface RequestRead {
-  node: AnyNode;
+  node: Node;
   kind: ReadKind;
   label: string;
   headers?: string[];
@@ -96,7 +97,7 @@ export const noRequestStateInCachedPage = createRule({
     if (!ctx.file.isVueSfc || isClientOnlyPath(ctx.file.relativePath)) return;
     if (!ctx.project.ssr || ctx.project.nuxt?.ssr === false) return;
     return {
-      Program(program: AnyNode) {
+      Program(program) {
         const { reads, cookieFlowUncertain } = requestReads(ctx, program);
         if (!reads.length && !cookieFlowUncertain) return;
         const fact = pageRouteRules(ctx.project, ctx.file.path);
@@ -141,11 +142,10 @@ export const noRequestStateInCachedPage = createRule({
             )
               byKind.set(read.kind, read);
           }
-          for (const read of byKind.values())
-            reportRead(
-              read,
-              kinds.find((kind) => applies(read, kind))!,
-            );
+          for (const read of byKind.values()) {
+            const kind = kinds.find((candidate) => applies(read, candidate));
+            if (kind) reportRead(read, kind);
+          }
           return;
 
           function reportRead(read: RequestRead, kind: SharedCacheKind) {
@@ -184,7 +184,7 @@ export const noRequestStateInCachedPage = createRule({
   },
 });
 
-function requestReads(ctx: RuleContext, program: AnyNode) {
+function requestReads(ctx: RuleContext, program: Program) {
   const reads: RequestRead[] = [];
   let cookieFlowUncertain = false;
   const event = sources(ctx, "useRequestEvent");
@@ -197,7 +197,7 @@ function requestReads(ctx: RuleContext, program: AnyNode) {
       const composable = importedName(ctx, callee, (source) => NUXT_SOURCES.test(source));
       const label = composable ? HEADER_COMPOSABLES.get(composable) : undefined;
       if (label) {
-        const argument = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
+        const argument = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
         const names =
           composable === "useRequestHeader"
             ? [staticRequestString(argument)]
@@ -208,24 +208,25 @@ function requestReads(ctx: RuleContext, program: AnyNode) {
           read = {
             kind: "headers",
             label: `${composable}() reads ${label}`,
-            headers: names?.every((name: string | undefined) => name) ? names : undefined,
+            headers: names?.every((name): name is string => Boolean(name)) ? names : undefined,
           };
       } else if (composable === "useCookie") {
         // useCookie also reads document.cookie in the browser, so only a rendered value matters.
         if (skipsSsrOperation(ctx, node)) return;
-        let uncertain = false;
-        const name = renderedBinding(ctx, program, node, () => (uncertain = true));
+        let uncertainProjections = 0;
+        const name = renderedBinding(ctx, program, node, () => void uncertainProjections++);
         if (name)
           read = {
             kind: "headers",
             headers: ["cookie"],
             label: `useCookie() reads a cookie that the template renders as ${name}`,
           };
-        else if (uncertain) cookieFlowUncertain = true;
+        else if (uncertainProjections) cookieFlowUncertain = true;
       } else {
         const reader = importedName(ctx, callee, (source) => H3_SOURCES.test(source));
-        if (reader && H3_READERS.has(reader) && node.arguments?.[0])
-          if (holdsRequestValue(node.arguments[0], event))
+        const subject = node.arguments.at(0);
+        if (reader && H3_READERS.has(reader) && subject)
+          if (holdsRequestValue(subject, event))
             read = {
               ...eventReaderDependency(reader, node.arguments),
               label: `${reader}() reads the request event`,
@@ -269,14 +270,14 @@ function recordCookieFlowGap(ctx: RuleContext) {
 
 function renderedBinding(
   ctx: RuleContext,
-  program: AnyNode,
-  call: AnyNode,
+  program: Program,
+  call: Node,
   onUncertainProjection: () => void,
 ) {
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     if (statement.type !== "VariableDeclaration") continue;
     for (const { id, init } of statement.declarations) {
-      if (id?.type !== "Identifier" || !isRenderedTemplateName(ctx, id.name)) continue;
+      if (id.type !== "Identifier" || !isRenderedTemplateName(ctx, id.name)) continue;
       if (
         holdsRequestValue(init, {
           isSource: (node) => node === call,
@@ -293,7 +294,7 @@ function renderedBinding(
   return null;
 }
 
-function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
+function skipsSsrOperation(ctx: RuleContext, operation: Node): boolean {
   if (isSkippedBySsrFlag(operation)) return true;
   for (
     let child = operation, parent = parentOf(child);
@@ -301,7 +302,7 @@ function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
     child = parent, parent = parentOf(child)
   ) {
     if (parent.type === "CallExpression") {
-      const callback = unwrapExpression(parent.arguments[0], TYPE_AND_PARENS);
+      const callback = unwrapExpression(parent.arguments.at(0), TYPE_AND_PARENS);
       if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
         continue;
       if (unwrapExpression(child, TYPE_AND_PARENS) !== callback) continue;
@@ -316,14 +317,14 @@ function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
   return false;
 }
 
-function sources(ctx: RuleContext, composable: string) {
+function sources(ctx: RuleContext, composable: string): RequestValueSources {
   return {
-    isSource: (node: AnyNode) =>
+    isSource: (node) =>
       node.type === "CallExpression" &&
       importedName(ctx, unwrapExpression(node.callee, TYPE_AND_PARENS), (source) =>
         NUXT_SOURCES.test(source),
       ) === composable,
-    programBinding: (program: AnyNode, name: string) => findStatementBinding(program, name),
+    programBinding: (program, name) => findStatementBinding(program, name),
   };
 }
 

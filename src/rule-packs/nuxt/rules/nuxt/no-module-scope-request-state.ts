@@ -1,6 +1,6 @@
+import type { IdentifierReference, Program, VariableDeclarator } from "oxc-parser";
 import type { RuleContext } from "../../../../core/index.js";
 import {
-  type AnyNode,
   createRule,
   isClientOnlyPath,
   isRuntimeAppFile,
@@ -28,7 +28,15 @@ import {
 import { hasOnlyClientCallers } from "./browser-global-callers.js";
 import { isSkippedBySsrFlag } from "./execution-evidence.js";
 import { owningAppRendersOnServer } from "./file-classification.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  parentOf,
+  setParent,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/ssr/no-module-scope-request-state";
 const REQUEST_CALLS = new Set([
@@ -54,7 +62,7 @@ const REQUEST_CALLS = new Set([
 interface ModuleBinding {
   name: string;
   kind: "variable" | "collection";
-  declarator: AnyNode;
+  declarator: VariableDeclarator;
 }
 
 export const noModuleScopeRequestState = createRule({
@@ -73,12 +81,12 @@ export const noModuleScopeRequestState = createRule({
     if (!owningAppRendersOnServer(ctx)) return;
     if (isClientOnlyPath(ctx.file.relativePath) || !isRuntimeAppFile(ctx)) return;
     return {
-      Program(program: AnyNode) {
+      Program(program) {
         const bindings = moduleBindings(ctx, program);
         if (!bindings.size) return;
         const setup = blockRange(ctx, "scriptSetup");
         const moduleScript = moduleScriptRange(ctx);
-        const bindingOf = (identifier: AnyNode) =>
+        const bindingOf = (identifier: Node) =>
           resolveLexicalBinding(
             identifier,
             (program, name, reference) =>
@@ -93,9 +101,15 @@ export const noModuleScopeRequestState = createRule({
           const value = writtenValue(node, binding);
           if (!value || !isRequestTimeWrite(ctx, node, setup)) return;
           if (!resolvesToModuleState(node, program, setup)) return;
+          const member = parentOf(node);
+          const call = parentOf(member);
           const key =
-            binding.kind === "collection" && parentOf(node)?.property?.name === "set"
-              ? parentOf(parentOf(node)).arguments[0]
+            binding.kind === "collection" &&
+            member?.type === "MemberExpression" &&
+            !member.computed &&
+            member.property.name === "set" &&
+            call?.type === "CallExpression"
+              ? call.arguments.at(0)
               : null;
           if (!isRequestScopedValue(value, setup, bindingOf, key)) return;
           if (hasOnlyClientCallers(ctx, node)) return;
@@ -116,17 +130,17 @@ export const noModuleScopeRequestState = createRule({
   },
 });
 
-function moduleBindings(ctx: RuleContext, program: AnyNode) {
+function moduleBindings(ctx: RuleContext, program: Program) {
   const bindings = new Map<string, ModuleBinding>();
   const moduleScript = moduleScriptRange(ctx);
   if (!moduleScript) return bindings;
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type !== "VariableDeclaration") continue;
     if (statement.start < moduleScript.start || statement.end > moduleScript.end) continue;
     for (const declarator of declaration.declarations) {
-      if (declarator.id?.type !== "Identifier") continue;
+      if (declarator.id.type !== "Identifier") continue;
       const kind = isCollectionConstruction(declarator.init)
         ? "collection"
         : declaration.kind === "const"
@@ -138,38 +152,38 @@ function moduleBindings(ctx: RuleContext, program: AnyNode) {
   return bindings;
 }
 
-function isCollectionConstruction(init: AnyNode) {
+function isCollectionConstruction(init: Node | null) {
   const node = unwrapExpression(init, TYPE_AND_PARENS);
   return (
     node?.type === "NewExpression" &&
-    node.callee?.type === "Identifier" &&
+    node.callee.type === "Identifier" &&
     (node.callee.name === "Map" || node.callee.name === "Set")
   );
 }
 
-function writtenValue(node: AnyNode, binding: ModuleBinding): AnyNode {
+function writtenValue(node: Node, binding: ModuleBinding): Node | null {
   const parent = parentOf(node);
   if (parent?.type === "AssignmentExpression" && parent.left === node) return parent.right;
   if (binding.kind === "variable") return null;
   if (parent?.type !== "MemberExpression" || parent.object !== node || parent.computed) return null;
   const call = parentOf(parent);
   if (call?.type !== "CallExpression" || call.callee !== parent) return null;
-  const method = parent.property?.name;
-  if (method === "set") return call.arguments?.[1] ?? null;
-  if (method === "add") return call.arguments?.[0] ?? null;
+  const method = parent.property.name;
+  if (method === "set") return call.arguments.at(1) ?? null;
+  if (method === "add") return call.arguments.at(0) ?? null;
   return null;
 }
 
 // Values that only exist for one request: fetched app data, the current store (`this` in a Pinia
 // action), Nuxt request composables, and app plugins' `$` helpers. A promise or an awaited result
 // is request data only when what it awaits is, so a memoized connection or task queue is not.
-type BindingLookup = (node: AnyNode) => AnyNode;
+type BindingLookup = (node: Node) => Node | null;
 
 function isRequestScopedValue(
-  value: AnyNode,
+  value: Node,
   setup: Range | null,
   bindingOf: BindingLookup,
-  key: AnyNode,
+  key: Node | null | undefined,
 ): boolean {
   return holdsRequestValue(value, {
     isSource: (node) =>
@@ -177,8 +191,16 @@ function isRequestScopedValue(
       (node.type === "CallExpression" && isRequestScopedCall(node, bindingOf, key)),
     asyncCallBinding: bindingOf,
     isSkippedOperation: isSkippedBySsrFlag,
-    isRequestEffect: (node: AnyNode) => {
-      let target = unwrapExpression(node.left ?? node.argument, TYPE_AND_PARENS);
+    // The flow only passes assignments and updates.
+    isRequestEffect: (node) => {
+      let target = unwrapExpression(
+        node.type === "AssignmentExpression"
+          ? node.left
+          : node.type === "UpdateExpression"
+            ? node.argument
+            : undefined,
+        TYPE_AND_PARENS,
+      );
       while (target?.type === "MemberExpression")
         target = unwrapExpression(target.object, TYPE_AND_PARENS);
       return target?.type === "ThisExpression";
@@ -188,7 +210,11 @@ function isRequestScopedValue(
   });
 }
 
-function isRequestScopedCall(node: AnyNode, bindingOf: BindingLookup, key: AnyNode) {
+function isRequestScopedCall(
+  node: NodeOf<"CallExpression">,
+  bindingOf: BindingLookup,
+  key: Node | null | undefined,
+) {
   const name = calleeName(unwrapExpression(node.callee, TYPE_AND_PARENS));
   if (!name) return false;
   if (name === "fetch" || name === "$fetch") return !fetchesPublicUrl(node, bindingOf, key);
@@ -198,22 +224,26 @@ function isRequestScopedCall(node: AnyNode, bindingOf: BindingLookup, key: AnyNo
   return name.includes(".$");
 }
 
-function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode) {
-  if (node.arguments?.length !== 1) return false;
-  const url = constValue(node.arguments[0], bindingOf);
+function fetchesPublicUrl(
+  node: NodeOf<"CallExpression">,
+  bindingOf: BindingLookup,
+  key: Node | null | undefined,
+) {
+  if (node.arguments.length !== 1) return false;
+  const url = constValue(node.arguments.at(0), bindingOf);
   const text = staticRequestString(url);
   const absolute = (value: unknown) => typeof value === "string" && /^https?:\/\/[^/]/.test(value);
   if (text !== undefined) return absolute(text);
-  if (url?.type !== "TemplateLiteral" || !absolute(url.quasis[0]?.value?.cooked)) return false;
+  if (url?.type !== "TemplateLiteral" || !absolute(url.quasis.at(0)?.value.cooked)) return false;
   if (!key) return false;
-  const stableBinding = (expression: AnyNode) => {
+  const stableBinding = (expression: Node | null | undefined) => {
     const part = unwrapExpression(expression, TYPE_AND_PARENS);
     if (part?.type !== "Identifier") return null;
     const binding = bindingOf(part);
     if (isConstBinding(binding)) return binding;
     if (binding?.type !== "Identifier") return null;
     const fn = parentOf(binding);
-    if (!fn?.params?.includes(binding)) return null;
+    if (!isFunctionNode(fn) || !fn.params.some((param) => param === binding)) return null;
     for (const write of scriptNodesOfType(
       fn.body,
       "AssignmentExpression",
@@ -221,10 +251,13 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
       "ForInStatement",
       "ForOfStatement",
     )) {
-      const target = unwrapExpression(write.left ?? write.argument, TYPE_AND_PARENS);
+      const target = unwrapExpression(
+        write.type === "UpdateExpression" ? write.argument : write.left,
+        TYPE_AND_PARENS,
+      );
       if (
         patternNames(target).includes(binding.name) &&
-        bindingOf({ name: binding.name, __doctorParent: write }) === binding
+        bindingOf(probe(binding.name, write)) === binding
       )
         return null;
     }
@@ -234,33 +267,47 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
   const keyBindings = [stableBinding(key)];
   if (keyValue?.type === "TemplateLiteral")
     keyBindings.push(...keyValue.expressions.map(stableBinding));
-  return url.expressions.every((expression: AnyNode) => {
+  return url.expressions.every((expression) => {
     const part = unwrapExpression(expression, TYPE_AND_PARENS);
-    const callee = unwrapExpression(part?.callee, TYPE_AND_PARENS);
+    const callee =
+      part.type === "CallExpression" ? unwrapExpression(part.callee, TYPE_AND_PARENS) : undefined;
     const input =
-      part?.type === "CallExpression" &&
+      part.type === "CallExpression" &&
       callee?.type === "Identifier" &&
       callee.name === "encodeURIComponent" &&
       !bindingOf(callee) &&
       part.arguments.length === 1
-        ? part.arguments[0]
+        ? part.arguments.at(0)
         : part;
     const resolved = stableBinding(input);
     return resolved && keyBindings.includes(resolved);
   });
 }
 
-function constValue(expression: AnyNode, bindingOf: BindingLookup): AnyNode {
+/** An identifier `name` placed at `write`, so it resolves the way a reference there would. */
+function probe(name: string, write: Node): IdentifierReference {
+  const identifier: IdentifierReference = {
+    type: "Identifier",
+    name,
+    start: write.start,
+    end: write.end,
+  };
+  setParent(identifier, write);
+  return identifier;
+}
+
+function constValue(
+  expression: Node | null | undefined,
+  bindingOf: BindingLookup,
+): Node | null | undefined {
   const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "Identifier") return node;
   const binding = bindingOf(node);
   return isConstBinding(binding) ? unwrapExpression(binding.init, TYPE_AND_PARENS) : node;
 }
 
-function isConstBinding(binding: AnyNode) {
-  return (
-    binding?.type === "VariableDeclarator" &&
-    binding.id?.type === "Identifier" &&
-    parentOf(binding)?.kind === "const"
-  );
+function isConstBinding(binding: Node | null): binding is VariableDeclarator {
+  if (binding?.type !== "VariableDeclarator" || binding.id.type !== "Identifier") return false;
+  const declaration = parentOf(binding);
+  return declaration?.type === "VariableDeclaration" && declaration.kind === "const";
 }
