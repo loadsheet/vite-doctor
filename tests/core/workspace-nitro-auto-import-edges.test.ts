@@ -671,7 +671,7 @@ test("shared scan files do not create definite edges until a runtime walk reache
       const unqueued = await analyze(root);
       expect(unqueued.autoImportEdges.filter((edge) => edge.startsWith("shared/"))).toEqual([]);
       expect(unqueued.cycles).toEqual([]);
-      expect(unqueued.gaps).not.toContainEqual(expect.stringContaining("runtime bundle"));
+      expect(unqueued.gaps).toEqual([]);
 
       writeFixture(root, {
         "app/app.vue": "<script setup>useApp()</script>",

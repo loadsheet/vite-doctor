@@ -261,6 +261,7 @@ interface FileCollection {
   nuxt: NuxtProjectInfo;
   server: boolean;
   followDependencies: boolean;
+  possibleRuntime: boolean;
   /** The registry key, `<project id>:nitro` or `<project id>:nuxt`. */
   key: string;
   owned: Map<string, number>;
@@ -306,6 +307,7 @@ async function collectFile(
     nuxt,
     server,
     followDependencies,
+    possibleRuntime,
     key,
     owned,
     text,
@@ -318,20 +320,12 @@ async function collectFile(
       imports.filter(({ elidable }) => elidable).map(({ local }) => local),
     );
     for (const { name, local, start, end, elidable } of imports)
-      addEdge(state, file, name, start, end, elidable && !used.has(local), possibleRuntime);
+      addEdge(state, file, name, start, end, elidable && !used.has(local));
   }
   if (eligible !== false) {
     for (const reference of runtimeReads(scope, script.setup)) {
       const [start, end] = reference.identifier.range;
-      addEdge(
-        state,
-        file,
-        reference.identifier.name,
-        start,
-        end,
-        false,
-        possibleRuntime || eligible === undefined,
-      );
+      addEdge(state, file, reference.identifier.name, start, end, false, eligible === undefined);
     }
   }
 }
@@ -444,11 +438,12 @@ function addEdge(
   start: number,
   end: number,
   requiresVerbatimModuleSyntax = false,
-  possible = false,
+  unknownTransform = false,
 ): void {
   const { fact, seen } = file;
   const to = file.owned.get(name);
   if (to === undefined || to === fact.fileId) return;
+  const possible = file.possibleRuntime || unknownTransform;
   const previous = seen.get(name);
   if (previous && !possible) {
     if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
@@ -456,8 +451,8 @@ function addEdge(
   }
   if (possible) {
     if (previous && !previous.requiresVerbatimModuleSyntax) return;
+    if (unknownTransform) recordTransformGap(state, `${file.key}:transform`, fact.relativePath);
     if (seen.has(`possible:${name}`)) return;
-    recordTransformGap(state, `${file.key}:transform`, fact.relativePath);
   } else if (file.followDependencies) enqueue(state, to, file.nuxt, file.server);
   const edge: AutoImportEdge = {
     from: fact.fileId,
