@@ -11,6 +11,7 @@ import {
   TYPE_AND_PARENS,
   unwrapExpression,
   propertyKey,
+  propertyKeyOrIndex,
   type Node,
   type NodeOf,
 } from "../../../../../core/ast.js";
@@ -399,11 +400,11 @@ export function entriesKeyOf(
   property: ObjectPropertyKind | BindingProperty,
 ): string | undefined {
   if (property.type !== "Property") return;
-  if (!property.computed) return propertyKey(property.key, false);
+  if (!property.computed) return propertyKeyOrIndex(property.key, false);
   const key = entriesResolve(state, property.key);
   if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
     return key.quasis[0].value.cooked ?? undefined;
-  return propertyKey(key, true);
+  return propertyKeyOrIndex(key, true);
 }
 
 /** The properties of an object, with the properties of resolvable object spreads inlined. */

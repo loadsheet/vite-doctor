@@ -13,8 +13,6 @@ import {
   propertyKey,
   scopeNode,
   staticString,
-  TYPE_PARENS_CHAIN,
-  TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
   type Node,
   type NodeOf,
@@ -65,7 +63,14 @@ import {
   type Origin,
 } from "./origins.js";
 import { hasServerFiles, staticServerOptions } from "./routes.js";
-import { describe, globalName, importedExport, importSource } from "./syntax.js";
+import {
+  describe,
+  globalName,
+  importedExport,
+  importSource,
+  HANDLER_SYNC_WRAPPERS,
+  HANDLER_WRAPPERS,
+} from "./syntax.js";
 
 export type FileWrites =
   | { kind: "reads" }
@@ -197,7 +202,7 @@ export class HandlerWrites {
 
   /** Assigning to request data or the event is local to the request; anything else is shared. */
   private mutate(input: Node | null) {
-    const target = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
+    const target = unwrapExpression(input, HANDLER_WRAPPERS);
     if (target?.type === "Identifier") {
       const variable = this.variable(target);
       if (!variable || !this.isLocal(variable)) this.unknown = true;
@@ -230,7 +235,7 @@ export class HandlerWrites {
 
   private computeEffect(node: Call): Effect {
     if (node.type === "NewExpression") {
-      const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
+      const callee = unwrapExpression(node.callee, HANDLER_WRAPPERS);
       return callee.type === "Identifier" &&
         !this.variable(callee) &&
         BUILTIN_CONSTRUCTORS.has(callee.name)
@@ -242,7 +247,7 @@ export class HandlerWrites {
       if (tag.kind === "pure") return { effect: "read", origin: tag };
       return UNKNOWN_EFFECT;
     }
-    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
+    const callee = unwrapExpression(node.callee, HANDLER_WRAPPERS);
     if (isFunctionNode(callee)) return localCall(callee);
     if (callee.type === "Identifier") return this.identifierCall(node, callee);
     if (callee.type === "MemberExpression") return this.memberCall(node, callee);
@@ -303,7 +308,7 @@ export class HandlerWrites {
 
   private argumentState(input: Argument | undefined): "undefined" | "supplied" | "unknown" {
     if (!input) return "undefined";
-    const arg = unwrapExpression(input, TYPE_PARENS_CHAIN);
+    const arg = unwrapExpression(input, HANDLER_SYNC_WRAPPERS);
     if (
       (arg.type === "Identifier" && arg.name === "undefined" && !this.variable(arg)) ||
       (arg.type === "UnaryExpression" && arg.operator === "void")
@@ -340,29 +345,29 @@ export class HandlerWrites {
       for (const property of options.properties)
         headers.push(
           property.type === "Property"
-            ? propertyKey(property.key, property.computed, TYPE_PARENS_CHAIN_AWAIT)
+            ? propertyKey(property.key, property.computed, HANDLER_WRAPPERS)
             : undefined,
         );
-    } else headers.push(staticString(options, TYPE_PARENS_CHAIN_AWAIT));
+    } else headers.push(staticString(options, HANDLER_WRAPPERS));
     if (headers.some((header) => header?.toLowerCase() === "set-cookie"))
       return { effect: "write", origin: DATA, label: `${name}()` };
     return headers.includes(undefined) ? UNKNOWN_EFFECT : READ;
   }
 
   private fetchCall(node: CallExpression, name = "$fetch"): Effect {
-    const options = unwrapExpression(node.arguments.at(1), TYPE_PARENS_CHAIN_AWAIT);
+    const options = unwrapExpression(node.arguments.at(1), HANDLER_WRAPPERS);
     if (options && options.type !== "ObjectExpression") return UNKNOWN_EFFECT;
     let method: string | undefined;
     for (const property of options?.properties ?? []) {
       if (property.type !== "Property" || property.computed) return UNKNOWN_EFFECT;
       if (propertyKey(property.key, false) !== "method") continue;
-      const value = staticString(property.value, TYPE_PARENS_CHAIN_AWAIT);
+      const value = staticString(property.value, HANDLER_WRAPPERS);
       if (value === undefined) return UNKNOWN_EFFECT;
       method = value.toUpperCase();
     }
     if (!method) {
-      const request = unwrapExpression(node.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
-      return staticString(request, TYPE_PARENS_CHAIN_AWAIT) !== undefined ||
+      const request = unwrapExpression(node.arguments.at(0), HANDLER_WRAPPERS);
+      return staticString(request, HANDLER_WRAPPERS) !== undefined ||
         request?.type === "TemplateLiteral"
         ? READ
         : UNKNOWN_EFFECT;
@@ -374,9 +379,9 @@ export class HandlerWrites {
   }
 
   private memberCall(node: CallExpression, callee: NodeOf<"MemberExpression">): Effect {
-    const property = memberName(callee, TYPE_PARENS_CHAIN_AWAIT);
+    const property = memberName(callee, HANDLER_WRAPPERS);
     if (property === undefined) return UNKNOWN_EFFECT;
-    const object = unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT);
+    const object = unwrapExpression(callee.object, HANDLER_WRAPPERS);
     if (
       object.type === "Identifier" &&
       FETCHERS.has(this.runtimeName(object) ?? "") &&
@@ -416,7 +421,7 @@ export class HandlerWrites {
   }
 
   private origin(input: Node | null | undefined): Origin {
-    const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
+    const node = unwrapExpression(input, HANDLER_WRAPPERS);
     if (!node) return UNKNOWN_ORIGIN;
     switch (node.type) {
       case "Literal":
@@ -431,7 +436,7 @@ export class HandlerWrites {
         const properties = new Map<string, Origin>();
         for (const property of node.properties) {
           if (property.type !== "Property" || property.kind !== "init") return UNKNOWN_ORIGIN;
-          const name = propertyKey(property.key, property.computed, TYPE_PARENS_CHAIN_AWAIT);
+          const name = propertyKey(property.key, property.computed, HANDLER_WRAPPERS);
           if (name === undefined) return UNKNOWN_ORIGIN;
           properties.set(name, property.method ? UNKNOWN_ORIGIN : this.origin(property.value));
         }
@@ -459,9 +464,7 @@ export class HandlerWrites {
   private memberOrigin(node: NodeOf<"MemberExpression">): Origin {
     const object = this.origin(node.object);
     if (object.kind === "record")
-      return (
-        object.properties?.get(memberName(node, TYPE_PARENS_CHAIN_AWAIT) ?? "") ?? UNKNOWN_ORIGIN
-      );
+      return object.properties?.get(memberName(node, HANDLER_WRAPPERS) ?? "") ?? UNKNOWN_ORIGIN;
     if (
       object.kind === "event" ||
       object.kind === "storage" ||
@@ -521,7 +524,7 @@ export class HandlerWrites {
     if (!this.isLocal(variable)) {
       // Module state is shared between requests; only constant schemas and literals stay safe.
       if (def.parent.kind !== "const") return UNKNOWN_ORIGIN;
-      const init = unwrapExpression(scopeNode(def.node.init), TYPE_PARENS_CHAIN_AWAIT);
+      const init = unwrapExpression(scopeNode(def.node.init), HANDLER_WRAPPERS);
       if (init?.type === "Literal") return DATA;
       const origin = this.origin(init);
       return origin.kind === "pure" ? origin : UNKNOWN_ORIGIN;
@@ -560,12 +563,12 @@ export class HandlerWrites {
     if (def.type === "FunctionName") return declaredFunction(def);
     if (def.type !== "Variable" || def.parent.kind !== "const" || def.node.id !== def.name)
       return null;
-    const init = unwrapExpression(scopeNode(def.node.init), TYPE_PARENS_CHAIN_AWAIT);
+    const init = unwrapExpression(scopeNode(def.node.init), HANDLER_WRAPPERS);
     return isFunctionNode(init) ? init : null;
   }
 
   private constValue(input: Node | null | undefined): Node | null | undefined {
-    const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
+    const node = unwrapExpression(input, HANDLER_WRAPPERS);
     if (node?.type !== "Identifier") return node;
     const variable = this.variable(node);
     if (!variable) return null;
@@ -575,12 +578,12 @@ export class HandlerWrites {
       def?.type === "Variable" &&
       def.parent.kind === "const" &&
       def.node.id === def.name
-      ? unwrapExpression(scopeNode(def.node.init), TYPE_PARENS_CHAIN_AWAIT)
+      ? unwrapExpression(scopeNode(def.node.init), HANDLER_WRAPPERS)
       : null;
   }
 
   private runtimeName(input: Node | undefined): string | undefined {
-    const callee = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
+    const callee = unwrapExpression(input, HANDLER_WRAPPERS);
     if (callee?.type !== "Identifier") return undefined;
     const variable = this.variable(callee);
     if (!variable) return this.autoImportName(callee.name, false);

@@ -1,5 +1,4 @@
 import {
-  propertyName,
   TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
   type Node,
@@ -11,6 +10,7 @@ import {
   createRule,
   h3ExportName,
   isH3HandlerFile,
+  optionKey,
   report,
   resolveVariable,
   scopeNode,
@@ -53,9 +53,9 @@ export const sessionPasswordTooShort = createRule({
         let password: Node | undefined;
         let cookie: Node | undefined;
         for (const property of config.properties) {
-          const key = propertyName(property);
+          const key = optionKey(property);
           // A spread may carry its own password, and `seal` options can lower the minimum length.
-          if (property.type !== "Property" || !key || key === "seal") return;
+          if (property.type !== "Property" || key === undefined || key === "seal") return;
           if (key === "password") password = property.value;
           if (key === "cookie") cookie = property.value;
         }

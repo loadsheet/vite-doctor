@@ -9,7 +9,7 @@ import type {
 import {
   TYPE_WRAPPERS,
   unwrapExpression,
-  propertyKey,
+  propertyKeyOrIndex,
   type WrapperSet,
 } from "../../../../../core/ast.js";
 import {
@@ -163,7 +163,7 @@ export function secretSerializedProperties(
         ? secretComputedKey(
             secretReadValue(alias, secretSpan(property.key, offset), bindings)?.node,
           )
-        : (propertyKey(property.key, false) ?? null);
+        : (propertyKeyOrIndex(property.key, false) ?? null);
       properties.set(key ?? property, { node: property, offset, key });
     }
   }

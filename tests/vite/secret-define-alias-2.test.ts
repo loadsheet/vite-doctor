@@ -44,6 +44,7 @@ test.each([
   ["const replacement = process.env.PRIVATE_TOKEN;", "null ?? replacement", true],
   ["const replacement = process.env.PRIVATE_TOKEN;", "true && replacement", true],
   ["const replacement = process.env.PRIVATE_TOKEN;", '"" || replacement', true],
+  ["", '{ 1: process.env.PRIVATE_TOKEN, "1": "public" }', false],
 ])("resolves reviewed value semantics: %s %s", async (setup, value, expected) => {
   const result = await viteProject.run({
     rule: noSecretDefine,
@@ -341,6 +342,11 @@ test.each([
 });
 
 test.each([
+  [
+    'const unrelated = []; const { 1: replacement } = { 1: ["public"], 2: unrelated }; unrelated.push(process.env.PRIVATE_TOKEN)',
+    false,
+  ],
+  ['const { 1: replacement } = { "1": process.env.PRIVATE_TOKEN, 2: "public" }', true],
   [
     "const source = { value: process.env.PRIVATE_TOKEN }; const { value: replacement } = source",
     true,

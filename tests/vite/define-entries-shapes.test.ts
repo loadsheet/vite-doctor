@@ -73,12 +73,16 @@ export default { define: { ...extra } }`,
   expect(result.diagnostics.map((item) => item.ruleId)).toContain(noSecretDefine.meta.id);
 });
 
-test("reads define values from a destructured local call", async () => {
+test.each([
+  ["token", "token"],
+  ["1", '"1"'],
+  ["[1]", "1"],
+])("reads define values from a destructured local call (%s from %s)", async (pattern, property) => {
   const result = await viteProject.run({
     rule: noSecretDefine,
     files: {
-      "vite.config.ts": `const build = ({ token }) => ({ define: { VALUE: token } })
-export default build({ token: process.env.PRIVATE_TOKEN })`,
+      "vite.config.ts": `const build = ({ ${pattern}: token }) => ({ define: { VALUE: token } })
+export default build({ ${property}: process.env.PRIVATE_TOKEN })`,
     },
   });
   expect(result.diagnostics.map((item) => item.ruleId)).toContain(noSecretDefine.meta.id);

@@ -9,6 +9,8 @@ import {
   importedName,
   isNode,
   memberName,
+  literalValueOf,
+  propertyKey,
   propertyName,
   TYPE_PARENS_CHAIN,
   parentOf,
@@ -41,6 +43,12 @@ export { sourceForNode, walkScriptLocal } from "../../../core/rule-authoring.js"
 export { isNitroRouteFile, isNitroServerFile };
 
 type Definition = ScopeVariable["defs"][number];
+
+export function optionKey(node: Node): string | undefined {
+  if (node.type !== "Property") return undefined;
+  const literal = literalValueOf(node.key);
+  return literal === undefined ? propertyKey(node.key, node.computed) : String(literal);
+}
 
 export function report(
   ctx: RuleContext,

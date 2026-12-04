@@ -447,9 +447,8 @@ function importBinding(ctx: RuleContext, identifier: Node | null | undefined) {
   return resolveVariable(ctx, identifier)?.defs.find(isImportBinding);
 }
 
-// A namespace import has no imported name.
 function bindingImportedName(node: ImportBindingDefinition["node"]) {
-  return node.type === "ImportNamespaceSpecifier" ? undefined : importedName(scopeNode(node));
+  return node.type === "ImportSpecifier" ? importedName(scopeNode(node)) : undefined;
 }
 
 function isZodSchema(ctx: RuleContext, receiver: Node) {

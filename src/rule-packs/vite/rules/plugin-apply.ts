@@ -5,6 +5,7 @@ import { diagnostics } from "../../../diagnostics.js";
 import { isFunction, isViteConfigFile } from "./shared.js";
 import {
   propertyName,
+  propertyKeyOrIndex,
   staticString,
   TYPE_AND_PARENS,
   type Node,
@@ -77,8 +78,9 @@ function reportHooks(ctx: RuleContext, node: Node) {
   if (node.type !== "ObjectExpression") return;
   const properties = new Map<string, NodeOf<"Property">>();
   for (const property of node.properties) {
-    const key = propertyName(property, TYPE_AND_PARENS);
-    if (key === undefined || key === "__proto__" || property.type !== "Property") return;
+    if (property.type !== "Property") return;
+    const key = propertyKeyOrIndex(property.key, property.computed, TYPE_AND_PARENS);
+    if (key === undefined || key === "__proto__") return;
     properties.set(key, property);
   }
   const apply = properties.get("apply");

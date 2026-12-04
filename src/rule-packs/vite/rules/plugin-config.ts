@@ -8,6 +8,7 @@ import {
   TYPE_PARENS_CHAIN_AWAIT,
   memberName,
   propertyName,
+  propertyKeyOrIndex,
   staticString,
   TYPE_AND_PARENS,
   type FunctionNode,
@@ -207,7 +208,7 @@ function findEchoes(fn: FunctionNode, param: string): Echo[] {
             visitValue(property.argument, path);
           continue;
         }
-        const key = propertyName(property, TYPE_AND_PARENS);
+        const key = propertyKeyOrIndex(property.key, property.computed, TYPE_AND_PARENS);
         if (key === undefined || property.kind !== "init") continue;
         visitValue(property.value, [...path, key]);
       }
@@ -345,7 +346,7 @@ function memberKeys(input: Node): { root: string; keys: string[] } | null {
   const keys: string[] = [];
   let node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
   while (node.type === "MemberExpression") {
-    const key = memberName(node, TYPE_AND_PARENS);
+    const key = propertyKeyOrIndex(node.property, node.computed, TYPE_AND_PARENS);
     if (key === undefined) return null;
     keys.unshift(key);
     node = unwrapExpression(node.object, TYPE_PARENS_CHAIN_AWAIT);

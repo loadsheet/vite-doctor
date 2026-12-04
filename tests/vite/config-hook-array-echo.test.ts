@@ -51,6 +51,11 @@ export function hubWorkspace(): Plugin {
 
   test.each([
     [
+      "a numeric configuration path",
+      `config(config) { return { 1: [...config[1], "extra"] } }`,
+      "1",
+    ],
+    [
       "a direct spread",
       `config(config) {
       return { ssr: { noExternal: [...config.ssr.noExternal, "my-lib"] } }

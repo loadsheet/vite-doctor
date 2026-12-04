@@ -1,5 +1,5 @@
 import type { ObjectProperty } from "oxc-parser";
-import { scopeNode, propertyKey, type Node, type NodeOf } from "../../../../../core/ast.js";
+import { scopeNode, propertyKeyOrIndex, type Node, type NodeOf } from "../../../../../core/ast.js";
 import { parseScriptScope } from "../../../../../core/internal/script-scope.js";
 import { visitReturnValues } from "../control-flow.js";
 import {
@@ -70,7 +70,7 @@ export function aliasStaticKey(
   property: NodeOf<"Property">,
   seen = new Set<Node>(),
 ): string | undefined {
-  if (!property.computed) return propertyKey(property.key, false);
+  if (!property.computed) return propertyKeyOrIndex(property.key, false);
   const key = aliasResolve(state, property.key, new Set(seen));
   if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
     return key.quasis[0].value.cooked ?? undefined;

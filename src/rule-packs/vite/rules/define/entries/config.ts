@@ -238,7 +238,7 @@ function entriesBindObjectPattern(
     if (key !== undefined) consumed.add(key);
     else unknownConsumed = true;
     const match =
-      value?.type === "ObjectExpression"
+      key !== undefined && value?.type === "ObjectExpression"
         ? entriesReadOptions(state, value).findLast(
             (item): item is ObjectProperty =>
               item.type === "Property" && entriesKeyOf(state, item) === key,

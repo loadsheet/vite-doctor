@@ -1,6 +1,5 @@
 import {
   importedName,
-  propertyName,
   TYPE_PARENS_CHAIN,
   unwrapExpression,
   type Node,
@@ -12,6 +11,7 @@ import {
   h3ExportName,
   isH3HandlerFile,
   isNitroServerFile,
+  optionKey,
   report,
   resolveVariable,
   scopeNode,
@@ -209,7 +209,7 @@ function property(object: NodeOf<"ObjectExpression">, name: string): Node | unde
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const item = object.properties[index];
     if (unknownProperty(item)) return undefined;
-    if (item.type === "Property" && propertyName(item) === name)
+    if (item.type === "Property" && optionKey(item) === name)
       return item.kind === "init" ? item.value : undefined;
   }
   return undefined;
@@ -217,7 +217,7 @@ function property(object: NodeOf<"ObjectExpression">, name: string): Node | unde
 
 function unknownProperty(property: ObjectProperty): boolean {
   return (
-    property.type === "SpreadElement" || (property.computed && propertyName(property) === undefined)
+    property.type === "SpreadElement" || (property.computed && optionKey(property) === undefined)
   );
 }
 

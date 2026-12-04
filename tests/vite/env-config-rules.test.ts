@@ -375,6 +375,7 @@ describe("vite/define/no-loadenv-all-in-define", () => {
 
   test.each([
     ["'process.env': env"],
+    ["'process.env': env, 1: 'sample'"],
     ["'import.meta.env': env"],
     ["'process.env': JSON.stringify(env)"],
     ["...env"],
@@ -573,6 +574,7 @@ describe("vite/plugin/no-unreachable-hook", () => {
   plugins: [{
     name: 'local',
     apply: 'build',
+    1: 'unrelated',
     ${hook}() {},
   }],
 }`),

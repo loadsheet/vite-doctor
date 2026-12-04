@@ -2,6 +2,7 @@ import {
   isFunctionNode,
   scopeNode,
   propertyKey,
+  propertyKeyOrIndex,
   propertyName,
   type FunctionNode,
   type Node,
@@ -57,10 +58,14 @@ export function aliasResolveImmutable<T extends Node | null | undefined>(
     if (pattern.type === "ObjectPattern" && resolved?.type === "ObjectExpression") {
       for (const property of pattern.properties) {
         if (property.type !== "Property") continue;
-        const key = propertyName(property);
-        const match = resolved.properties.findLast(
-          (item) => item.type === "Property" && propertyName(item) === key,
-        );
+        const key = propertyKeyOrIndex(property.key, property.computed);
+        const match =
+          key === undefined
+            ? undefined
+            : resolved.properties.findLast(
+                (item) =>
+                  item.type === "Property" && propertyKeyOrIndex(item.key, item.computed) === key,
+              );
         const value = project(property.value, match?.type === "Property" ? match.value : undefined);
         if (value) return value;
       }

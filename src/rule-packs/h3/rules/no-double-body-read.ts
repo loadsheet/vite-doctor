@@ -1,7 +1,6 @@
 import {
   isNode,
   memberName,
-  propertyName,
   TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
   type Node,
@@ -18,6 +17,7 @@ import {
   isFunctionNode,
   isH3HandlerFile,
   isHandlerEvent,
+  optionKey,
   report,
   resolveVariable,
 } from "./shared.js";
@@ -184,15 +184,15 @@ function forwardsIncomingBody(options: Node | undefined): boolean {
   if (!value) return true;
   if (value.type !== "ObjectExpression") return false;
   for (const property of value.properties) {
-    const key = propertyName(property);
-    // propertyName has no name for a spread, so the second check only narrows the type.
-    if (!key || property.type !== "Property") return false;
+    if (property.type !== "Property") return false;
+    const key = optionKey(property);
+    if (key === undefined) return false;
     if (key !== "fetchOptions") continue;
     const fetchOptions = unwrapExpression(property.value, TYPE_PARENS_CHAIN_AWAIT);
     if (fetchOptions.type !== "ObjectExpression") return false;
     for (const option of fetchOptions.properties) {
-      const name = propertyName(option);
-      if (!name || name === "body" || name === "method") return false;
+      const name = optionKey(option);
+      if (name === undefined || name === "body" || name === "method") return false;
     }
   }
   return true;

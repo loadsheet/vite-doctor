@@ -13,7 +13,7 @@ import {
 import {
   isNullish,
   memberName,
-  propertyName,
+  propertyKeyOrIndex,
   staticString,
   unwrapExpression,
   TYPE_AND_PARENS,
@@ -133,7 +133,7 @@ function readDefine(scope: ScriptScope, input: Node): Map<string | symbol, Node>
       }
       continue;
     }
-    const key = propertyName(entry, TYPE_AND_PARENS);
+    const key = propertyKeyOrIndex(entry.key, entry.computed, TYPE_AND_PARENS);
     if (key === undefined) addUnknown();
     else entries.set(key, entry.kind === "init" ? entry.value : entry);
   }

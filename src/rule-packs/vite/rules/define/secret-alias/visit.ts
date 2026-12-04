@@ -10,7 +10,12 @@ import type {
   ObjectExpression,
   SequenceExpression,
 } from "oxc-parser";
-import { scopeNode, propertyKey, type FunctionNode, type NodeOf } from "../../../../../core/ast.js";
+import {
+  scopeNode,
+  propertyKeyOrIndex,
+  type FunctionNode,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { looksLikeSecretName, memberPath } from "../../shared.js";
 import { visitReturnValues } from "../control-flow.js";
 import {
@@ -410,7 +415,7 @@ export function secretMember(
 
 export function secretProperty(walk: SecretWalk, node: NodeOf<"Property">) {
   const list = walk.propertyLists.get(node);
-  const key = propertyKey(node.key, node.computed);
+  const key = propertyKeyOrIndex(node.key, node.computed);
   if (list && key !== undefined && !list.includes(key)) return;
   walk.serializationKeys.set(node.value, key ?? "");
   if (list) walk.propertyLists.set(node.value, list);

@@ -1,10 +1,10 @@
 import {
   staticString,
-  TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
   type FunctionNode,
   type Node,
 } from "../../../../core/ast.js";
+import { HANDLER_WRAPPERS } from "./syntax.js";
 
 // What a value is, as far as the handler's effects go. `data` is request input or a value the
 // handler built; methods on it change nothing outside the request. Storage, database and file
@@ -78,8 +78,8 @@ export function sqlKind(node: Node | null | undefined): StatementKind {
 }
 
 function sqlText(input: Node | null | undefined): string | undefined {
-  const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
+  const node = unwrapExpression(input, HANDLER_WRAPPERS);
   if (node?.type === "TemplateLiteral")
     return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("?");
-  return staticString(node, TYPE_PARENS_CHAIN_AWAIT);
+  return staticString(node, HANDLER_WRAPPERS);
 }
