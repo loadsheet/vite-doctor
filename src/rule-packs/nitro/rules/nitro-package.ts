@@ -36,7 +36,6 @@ import type {
   ImportDeclaration,
   ImportDeclarationSpecifier,
 } from "oxc-parser";
-import { isInside } from "../../../core/project-paths.js";
 
 export interface PackageManifest {
   name?: string;
@@ -155,7 +154,7 @@ export function moduleServerRuntime(
   const { selected, unselected } = registeredServerFiles(ctx, entry);
   if (selected.has(file)) return "server";
   if (unselected.has(file)) return "unselected";
-  if (isInside(file, join(entry, "..", "runtime", "server"))) return "server";
+  if (isInside(join(entry, "..", "runtime", "server"), file)) return "server";
   return undefined;
 }
 
@@ -411,6 +410,12 @@ export function sourceFile(ctx: RuleContext, path: string): string | undefined {
     ...SCRIPT_EXTENSIONS.map((extension) => join(path, `index${extension}`)),
   ];
   return candidates.find((candidate) => ctx.fs.stat(candidate)?.isFile());
+}
+
+// Unlike the `relative`-based copies in nitro-config and require-absolute-generated-paths, this
+// compares the raw prefix, so `dir` must already be normalized.
+function isInside(dir: string, file: string) {
+  return file.startsWith(`${dir}/`);
 }
 
 function resolveCatalog(ctx: RuleContext, name: string, declaration: string) {

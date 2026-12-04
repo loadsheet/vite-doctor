@@ -16,7 +16,7 @@ import {
   unwrapConfig,
   viteNitroOptionObjects,
 } from "./nitro-static-config.js";
-import { isInside } from "../../../core/project-paths.js";
+import { isStrictlyInside } from "../../../core/project-paths.js";
 
 /** A config object: a parsed object literal, or an empty one Doctor made for a missing key. */
 export type ConfigObject = Pick<ObjectExpression, "type" | "properties">;
@@ -180,7 +180,7 @@ export function nitroScanDirs(ctx: RuleContext): string[] {
 
 /** `file` is under a Nitro scan directory. Unlike server-layout's, tests and configs count. */
 export function isNitroRuntimeFile(ctx: RuleContext, file: string): boolean {
-  return nitroScanDirs(ctx).some((dir) => isInside(file, dir));
+  return nitroScanDirs(ctx).some((dir) => isStrictlyInside(file, dir));
 }
 
 function isNitroRouteFile(ctx: RuleContext, file: string): boolean {
@@ -195,14 +195,14 @@ function isNitroRouteFile(ctx: RuleContext, file: string): boolean {
       .filter((value): value is string => typeof value === "string");
   });
   return nitroScanDirs(ctx).some((dir) =>
-    subdirs.some((subdir) => isInside(file, resolve(dir, subdir))),
+    subdirs.some((subdir) => isStrictlyInside(file, resolve(dir, subdir))),
   );
 }
 
 export function isNitroHandlerFile(ctx: RuleContext, file: string): boolean {
   if (
     isNitroRouteFile(ctx, file) ||
-    nitroScanDirs(ctx).some((dir) => isInside(file, resolve(dir, "middleware")))
+    nitroScanDirs(ctx).some((dir) => isStrictlyInside(file, resolve(dir, "middleware")))
   )
     return true;
   return nitroConfigSources(ctx).some(({ nitro }) => {

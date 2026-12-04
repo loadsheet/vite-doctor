@@ -15,7 +15,7 @@ import {
   patternNames,
   type Node,
 } from "../../../core/ast.js";
-import { isInside } from "../../../core/project-paths.js";
+import { isInsideOrSame } from "../../../core/project-paths.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -148,7 +148,7 @@ async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
     if (
       /(?:^|\/)(?:nuxt|nitro|vite|vitest)\.config\.[cm]?[jt]s$/.test(path) ||
       /\.server\.[cm]?[jt]sx?$/.test(path) ||
-      serverDirs.some((dir) => isInside(file, dir))
+      serverDirs.some((dir) => isInsideOrSame(file, dir))
     )
       buildOnlyEntries.add(file);
     else if (SSR_ENTRY_RE.test(path)) likelySsrEntries.add(file);
@@ -162,7 +162,7 @@ async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
       (!fromBuild.has(file) ||
         file.endsWith(".vue") ||
         /(?:\.client|\/entry-client)\.[cm]?[jt]sx?$/.test(file) ||
-        runtimeDirs.some((dir) => isInside(file, dir))),
+        runtimeDirs.some((dir) => isInsideOrSame(file, dir))),
   );
   maybeClient.push(...(await htmlClientEntries(ctx, fromBuild)));
   for (const file of reachableFiles(graph, maybeClient, buildOnlyEntries)) fromBuild.delete(file);

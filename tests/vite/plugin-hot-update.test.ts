@@ -332,6 +332,21 @@ test("a package manifest reruns the whole project and other files rerun nothing"
   });
 });
 
+test("a cache dir that names a source file still reruns that file", async () => {
+  await withProject(async (root) => {
+    const { logger } = captureLogger();
+    const server = await startServer(root, logger, { config: { cache: { dir: "entry.ts" } } });
+    try {
+      await initialReport();
+      await save(server, join(root, "entry.ts"), secret);
+      await settled();
+      expect(doctorRuns[1]!.options.affectedFiles).toEqual([join(root, "entry.ts")]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 test("closing the dev server stops listening for saves", async () => {
   await withProject(async (root) => {
     const { logger, reports } = captureLogger();

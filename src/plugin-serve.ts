@@ -29,7 +29,7 @@ import {
   surfaceRunInput,
   withHostPresentation,
 } from "./plugin-surface.js";
-import { isInside } from "./core/project-paths.js";
+import { isStrictlyInside } from "./core/project-paths.js";
 
 /**
  * A serve-mode Doctor Run belongs to one dev server and starts once that server listens, so it
@@ -318,7 +318,7 @@ function hotUpdateKind(
   file: string,
 ): "source" | "inventory" | undefined {
   if (packageInputs(root).includes(file)) return "inventory";
-  if (!isInside(file, root)) return undefined;
+  if (!isStrictlyInside(file, root)) return undefined;
   if (
     relative(root, file)
       .split("/")
@@ -326,7 +326,8 @@ function hotUpdateKind(
   )
     return undefined;
   // Doctor writes its cache during a run, which must not schedule another run.
-  if (isInside(file, resolve(root, config?.cache?.dir ?? ".vite-doctor/cache"))) return undefined;
+  if (isStrictlyInside(file, resolve(root, config?.cache?.dir ?? ".vite-doctor/cache")))
+    return undefined;
   if (basename(file) === "package.json") return "inventory";
   return SOURCE_FILE.test(file) ? "source" : undefined;
 }

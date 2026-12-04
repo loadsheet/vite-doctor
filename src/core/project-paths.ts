@@ -6,13 +6,21 @@ export function projectRelative(ctx: RuleContext): (file: string) => string {
   return (file) => relative(ctx.project.root, file);
 }
 
-/**
- * Whether `path` is `dir` or a path inside it. Goes through `relative` rather than a prefix test
- * so a drive letter in another case (`c:/app` and `C:/app/x`) and the filesystem root `/` match.
- */
+/** Whether `path` is `dir` or a path inside it. */
 export function isInside(path: string, dir: string): boolean {
-  const rel = relative(dir, path);
-  return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+  return path === dir || path.startsWith(`${dir}/`);
+}
+
+/** Whether `file` is `dir` or inside it, compared through `relative` so separators and `..` resolve. */
+export function isInsideOrSame(file: string, dir: string): boolean {
+  const path = relative(dir, file);
+  return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
+}
+
+/** Like `isInsideOrSame`, but `dir` itself does not count. */
+export function isStrictlyInside(file: string, dir: string): boolean {
+  const path = relative(dir, file);
+  return path !== "" && !path.startsWith("../") && path !== ".." && !isAbsolute(path);
 }
 
 /** `path` with Windows separators turned into `/`. */

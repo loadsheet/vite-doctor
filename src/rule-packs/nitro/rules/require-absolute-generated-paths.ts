@@ -1,5 +1,5 @@
 import type { ArrayExpressionElement, CallExpression, Class, Expression } from "oxc-parser";
-import { isAbsolute, resolve } from "pathe";
+import { isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import {
   fileScriptScope,
@@ -24,7 +24,6 @@ import {
   type FunctionNode,
   isFunctionNode,
 } from "../../../core/ast.js";
-import { isInside } from "../../../core/project-paths.js";
 
 const RULE_ID = "nitro/config/require-absolute-generated-paths";
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -559,7 +558,7 @@ function isRuntimeFile(ctx: RuleContext, path: string) {
   ];
   // An app directory that is the project or package root itself says nothing about the file.
   return appDirs.some(
-    (dir) => dir && dir !== ctx.project.root && dir !== packageRoot && isInside(file, dir),
+    (dir) => dir && dir !== ctx.project.root && dir !== packageRoot && isInside(dir, file),
   );
 }
 
@@ -669,6 +668,12 @@ function resolveBinding<T extends Declaration>(
       scopeDepth(item.scope) === nearest &&
       isScopeInside(scope, item.scope),
   );
+}
+
+// Unlike nitro-config's copy, `..` (the parent of `directory`) counts as inside.
+function isInside(directory: string, file: string) {
+  const path = relative(directory, file);
+  return Boolean(path) && !path.startsWith("../") && !isAbsolute(path);
 }
 
 function packageRelativePath(ctx: RuleContext, path: string) {
