@@ -6,6 +6,7 @@ import {
 } from "../../../../../core/ast.js";
 import {
   arrayElementCount,
+  isOneOf,
   localObjectProperty,
   resolveLocalValue,
   unwrapExpression,
@@ -23,8 +24,7 @@ import { scriptNodesOfType } from "../../../../../core/internal/script-index.js"
 import { projectionIncludes } from "./projection.js";
 import {
   globalMethodName,
-  isOneOf,
-  outerExpression,
+  outermostSameExpression,
   type ParentLookup,
   rootOf,
   scopeBody,
@@ -57,7 +57,7 @@ export function resultCallbackCall(
   includeEffects = false,
 ): CallNode | null {
   if (fn.generator) return null;
-  const expression = outerExpression(argument, parents);
+  const expression = outermostSameExpression(argument, parents);
   const call = parents.get(expression);
   if (call?.type !== "CallExpression") return null;
   if (call.callee === expression)

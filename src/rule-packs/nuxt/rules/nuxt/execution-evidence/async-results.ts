@@ -12,15 +12,14 @@ import {
   type Parents,
   resolveLocalBinding,
 } from "./bindings.js";
-import { isUndefinedValue, resolveLocalValue, unwrapExpression } from "./values.js";
+import { isOneOf, isUndefinedValue, resolveLocalValue, unwrapExpression } from "./values.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import { patternPath } from "./projection.js";
 import { parameterContributesToReturn, returnIsOverridden } from "./callbacks.js";
 import {
   collectParents,
   globalMethodName,
-  isOneOf,
-  outerExpression,
+  outermostSameExpression,
   type ParentLookup,
   parentOfLinked,
   rootOf,
@@ -74,7 +73,7 @@ export function resultAliases(node: Node, parents: Parents, seen = new Set<Node>
         results.push(...resultAliases(aggregate, parents, seen));
     });
   }
-  const expression = outerExpression(node, parents);
+  const expression = outermostSameExpression(node, parents);
   const stored = parents.get(expression);
   let binding: Node | null;
   if (

@@ -162,8 +162,8 @@ export function parameterValue(
   return undefined;
 }
 
-function isOneOf(value: string | undefined, names: readonly string[]): boolean {
-  return value !== undefined && names.includes(value);
+export function isOneOf(value: unknown, names: readonly string[]): boolean {
+  return typeof value === "string" && names.includes(value);
 }
 
 function callbackParameterValue(

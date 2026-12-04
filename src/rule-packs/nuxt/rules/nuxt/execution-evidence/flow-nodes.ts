@@ -61,7 +61,7 @@ export function scopeBody(scope: Node): Node | Node[] | null {
 }
 
 /** `node`, climbed through every parent that only wraps it in parentheses or type syntax. */
-export function outerExpression(node: Node, parents: Parents): Node {
+export function outermostSameExpression(node: Node, parents: Parents): Node {
   let expression = node;
   for (
     let parent = parents.get(expression);
@@ -70,10 +70,6 @@ export function outerExpression(node: Node, parents: Parents): Node {
   )
     expression = parent;
   return expression;
-}
-
-export function isOneOf(value: unknown, names: readonly string[]): boolean {
-  return typeof value === "string" && names.includes(value);
 }
 
 /** `key` when `callee` is `<objectName>.<key>` or `<objectName>["<key>"]`. */
