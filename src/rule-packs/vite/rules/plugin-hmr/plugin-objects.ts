@@ -6,6 +6,7 @@ import {
   importedName,
   isNodeOf,
   parentOf,
+  propertyName,
   unwrapExpression,
 } from "../../../../core/ast.js";
 import { isFixturePath, isViteConfigFile } from "../shared.js";
@@ -27,15 +28,9 @@ export function pluginSource(path: string, program: Program): PluginSource | nul
   return importsVite ? "import" : "typed";
 }
 
-/** Kept: unlike core `propertyKey`, a computed identifier key counts as that name and a template key as none. */
-function writtenKeyName(key: Node): string | undefined {
-  if (key.type === "Identifier") return key.name;
-  return key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
-}
-
 /** Whether an object member is a property whose key is named `name`. */
 export function isPropertyNamed(member: Node, name: string): boolean {
-  return member.type === "Property" && writtenKeyName(member.key) === name;
+  return member.type === "Property" && propertyName(member) === name;
 }
 
 // Modules that import Vite also hold plain objects with hook-shaped methods, so an object only
@@ -72,7 +67,7 @@ const PLUGIN_HOOKS = new Set([
 ]);
 
 function isPluginHookProperty(property: Node): boolean {
-  return property.type === "Property" && PLUGIN_HOOKS.has(writtenKeyName(property.key) ?? "");
+  return property.type === "Property" && PLUGIN_HOOKS.has(propertyName(property) ?? "");
 }
 
 /** Whether a value flows on to the next node up: through `(x)`, `x!`, `a && x` and `c ? x : y`. */
@@ -101,7 +96,7 @@ function isPluginPosition(node: Node, program: Program): boolean {
       return parent.body === current && isVitePluginType(parent.returnType, program);
     if (parent.type === "Property") {
       if (current.type !== "ArrayExpression" || parent.value !== current) return false;
-      if (writtenKeyName(parent.key) !== "plugins") return false;
+      if (propertyName(parent) !== "plugins") return false;
       const configObject = parentOf(parent);
       return (
         configObject?.type === "ObjectExpression" && isViteConfigPosition(configObject, program)
@@ -371,7 +366,7 @@ function localFunction(
 }
 
 export function isTransformProperty(node: NodeOf<"Property">): boolean {
-  return writtenKeyName(node.key) === "transform";
+  return propertyName(node) === "transform";
 }
 
 export function stripCommentsAndStrings(source: string): string {
