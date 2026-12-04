@@ -104,44 +104,69 @@ type ReadPhase =
   | { kind: "registration" | "server" | "client-update" }
   | { kind: "client-startup"; before?: AnyNode };
 
+/** What one `useHead()` check reads and records while it follows values. */
+interface HeadScriptState {
+  ctx: RuleContext;
+  call: AnyNode;
+  /** The node whose evaluation is being followed. */
+  at: AnyNode;
+  phase: ReadPhase;
+  /** For a getter's function, the read that runs it. */
+  captures: Map<AnyNode, AnyNode>;
+  /** The writes before the call, by the object, array or ref they change. */
+  mutations: Map<AnyNode, HeadWrite[]>;
+  /** Containers that are reactive in this phase; `true` when deeply. */
+  reactiveContainers: Map<AnyNode, boolean>;
+  readingArrays: Set<AnyNode>;
+  projecting: Set<AnyNode>;
+  seen: Set<AnyNode>;
+}
+
 function hasDynamicHeadScript(
   ctx: RuleContext,
   call: AnyNode,
   cache: WeakMap<object, AnyNode[]>,
 ): boolean {
-  let at = call;
-  let phase: ReadPhase = { kind: "registration" };
-  const captures = new Map<AnyNode, AnyNode>();
-  const mutations = new Map<AnyNode, HeadWrite[]>();
-  const reactiveContainers = new Map<AnyNode, boolean>();
+  const state: HeadScriptState = {
+    ctx,
+    call,
+    at: call,
+    phase: { kind: "registration" },
+    captures: new Map(),
+    mutations: new Map(),
+    reactiveContainers: new Map(),
+    readingArrays: new Set(),
+    projecting: new Set(),
+    seen: new Set(),
+  };
   const wrapperName = (node: AnyNode) =>
-    importedName(ctx, node.callee, (source) => source === "vue");
+    importedName(state.ctx, node.callee, (source) => source === "vue");
   const changes = (node: AnyNode, read: AnyNode, deferred = false, live = false) =>
-    (mutations.get(node) ?? []).flatMap((write) => {
+    (state.mutations.get(node) ?? []).flatMap((write) => {
       const owner = nearestFunctionOrProgram(write.node);
       let anchor = read;
       let scope = nearestFunctionOrProgram(anchor);
-      for (let depth = 0; depth < captures.size && scope !== owner; depth++) {
-        const capture = captures.get(scope);
+      for (let depth = 0; depth < state.captures.size && scope !== owner; depth++) {
+        const capture = state.captures.get(scope);
         if (!capture) break;
         anchor = capture;
         scope = nearestFunctionOrProgram(anchor);
       }
       const replay =
         deferred &&
-        (phase.kind === "server" ||
-          ((phase.kind === "client-startup" || phase.kind === "client-update") &&
-            (live || reactiveContainers.has(node)))) &&
+        (state.phase.kind === "server" ||
+          ((state.phase.kind === "client-startup" || state.phase.kind === "client-update") &&
+            (live || state.reactiveContainers.has(node)))) &&
         (anchor === read || scope !== owner);
       if (
         replay &&
-        phase.kind === "client-startup" &&
-        phase.before &&
-        owner === nearestFunctionOrProgram(call) &&
-        write.node.end > phase.before.start
+        state.phase.kind === "client-startup" &&
+        state.phase.before &&
+        owner === nearestFunctionOrProgram(state.call) &&
+        write.node.end > state.phase.before.start
       )
         return [];
-      const relation = writeRelation(write.node, anchor, call, replay);
+      const relation = writeRelation(write.node, anchor, state.call, replay);
       return relation ? [{ ...write, definite: relation === "definite" }] : [];
     });
 
@@ -154,7 +179,10 @@ function hasDynamicHeadScript(
     objectProperties(node, stored, (object, properties, readSite) => {
       const replay = !readSite && deferred;
       const plainStartupEntry =
-        replay && scriptEntry && phase.kind === "client-startup" && !reactiveContainers.has(object);
+        replay &&
+        scriptEntry &&
+        state.phase.kind === "client-startup" &&
+        !state.reactiveContainers.has(object);
       const registration = plainStartupEntry ? ownProperties(object, read) : undefined;
       const retainsEntry =
         registration &&
@@ -167,7 +195,7 @@ function hasDynamicHeadScript(
         replay,
         Boolean(retainsEntry || refreshAt),
       )) {
-        if (plainStartupEntry && write.start >= call.end && write.end > refreshAt) {
+        if (plainStartupEntry && write.start >= state.call.end && write.end > refreshAt) {
           if (!retainsEntry || !key || value === UNKNOWN_VALUE) continue;
           const direct = stored(value, write) ?? unwrapExpression(value, TYPE_AND_PARENS);
           if (
@@ -199,7 +227,7 @@ function hasDynamicHeadScript(
       const initial = stored(refValue(ref, read, false), read);
       if (!isPrimitiveLiteral(initial)) continue;
       const writes = changes(ref, read, true, true).filter(
-        ({ key, node }) => (key === "value" || key === undefined) && node.start >= call.end,
+        ({ key, node }) => (key === "value" || key === undefined) && node.start >= state.call.end,
       );
       const last = writes.at(-1);
       if (!last?.definite || last.key !== "value") continue;
@@ -211,10 +239,9 @@ function hasDynamicHeadScript(
     return refreshAt;
   }
 
-  const readingArrays = new Set<AnyNode>();
   function arrayLayouts(node: AnyNode, read: AnyNode, deferred = false): AnyNode[][] {
-    if (readingArrays.has(node)) return [[OPAQUE_ENTRIES]];
-    readingArrays.add(node);
+    if (state.readingArrays.has(node)) return [[OPAQUE_ENTRIES]];
+    state.readingArrays.add(node);
     try {
       let layouts: AnyNode[][] = [[]];
       const expand = (value: AnyNode): AnyNode[][] => {
@@ -250,7 +277,7 @@ function hasDynamicHeadScript(
       }
       return layouts;
     } finally {
-      readingArrays.delete(node);
+      state.readingArrays.delete(node);
     }
   }
 
@@ -285,11 +312,10 @@ function hasDynamicHeadScript(
     return value;
   }
 
-  const projecting = new Set<AnyNode>();
   function stored(input: AnyNode, read: AnyNode): AnyNode {
     const node = unwrapExpression(input, TYPE_AND_PARENS);
-    if (!node || projecting.has(node)) return null;
-    projecting.add(node);
+    if (!node || state.projecting.has(node)) return null;
+    state.projecting.add(node);
     try {
       if (node.type === "Identifier") {
         const binding = resolveLexicalBinding(node);
@@ -324,25 +350,29 @@ function hasDynamicHeadScript(
       }
       return node;
     } finally {
-      projecting.delete(node);
+      state.projecting.delete(node);
     }
   }
 
   function trackReactive(input: AnyNode, deep: boolean) {
-    if (phase.kind !== "client-startup" && phase.kind !== "client-update") return;
-    const node = stored(input, at);
+    if (state.phase.kind !== "client-startup" && state.phase.kind !== "client-update") return;
+    const node = stored(input, state.at);
     if (node?.type !== "ObjectExpression" && node?.type !== "ArrayExpression") return;
-    if (reactiveContainers.get(node) === true || (!deep && reactiveContainers.has(node))) return;
-    reactiveContainers.set(node, deep);
+    if (
+      state.reactiveContainers.get(node) === true ||
+      (!deep && state.reactiveContainers.has(node))
+    )
+      return;
+    state.reactiveContainers.set(node, deep);
     if (!deep) return;
     const members =
       node.type === "ObjectExpression"
-        ? ownProperties(node, at, true).values()
-        : arrayLayouts(node, at, true).flatMap(arrayMembers);
+        ? ownProperties(node, state.at, true).values()
+        : arrayLayouts(node, state.at, true).flatMap(arrayMembers);
     for (const member of members) trackReactive(member, true);
   }
 
-  for (const operation of precedingWrites(call, cache)) {
+  for (const operation of precedingWrites(state.call, cache)) {
     const target = unwrapExpression(
       operation.left ?? operation.argument ?? operation.callee,
       TYPE_AND_PARENS,
@@ -363,12 +393,11 @@ function hasDynamicHeadScript(
           ? MISSING_VALUE
           : UNKNOWN_VALUE;
     const write = { node: operation, key, value, method };
-    const previous = mutations.get(receiver);
+    const previous = state.mutations.get(receiver);
     if (previous) previous.push(write);
-    else mutations.set(receiver, [write]);
+    else state.mutations.set(receiver, [write]);
   }
 
-  const seen = new Set<AnyNode>();
   const resolve = (
     input: AnyNode,
     matches: ValuePredicate,
@@ -376,39 +405,39 @@ function hasDynamicHeadScript(
     unwrapRefAt?: AnyNode,
   ): boolean =>
     someValue(input, (node, getterRead) => {
-      const previous = at;
-      if (getterRead) at = getterRead;
+      const previous = state.at;
+      if (getterRead) state.at = getterRead;
       const getter = getterRead && captureAt ? nearestFunctionOrProgram(getterRead) : null;
-      const previousCapture = getter && captures.get(getter);
-      if (getter) captures.set(getter, captureAt);
+      const previousCapture = getter && state.captures.get(getter);
+      if (getter) state.captures.set(getter, captureAt);
       const eagerRead = getterRead ? undefined : captureAt;
       try {
         if (node.type === "Identifier") {
           const binding = resolveLexicalBinding(node);
           if (isConstant(binding)) {
-            if (seen.has(binding)) return matches(MISSING_VALUE);
-            seen.add(binding);
+            if (state.seen.has(binding)) return matches(MISSING_VALUE);
+            state.seen.add(binding);
             const found = resolve(
               binding.init,
               matches,
               eagerRead,
               getterRead ? undefined : unwrapRefAt,
             );
-            seen.delete(binding);
+            state.seen.delete(binding);
             return found;
           }
         }
         if (node.type === "MemberExpression" && staticMemberName(node) === "value") {
           const ref = stored(node.object, node);
-          if (ref?.type === "CallExpression" && !seen.has(node)) {
-            seen.add(node);
-            const deferred = getterUsesSetupState(node, call, at);
+          if (ref?.type === "CallExpression" && !state.seen.has(node)) {
+            state.seen.add(node);
+            const deferred = getterUsesSetupState(node, state.call, state.at);
             const found = resolve(
               refValue(ref, node, deferred),
               matches,
               wrapperName(ref) === "computed" ? node : undefined,
             );
-            seen.delete(node);
+            state.seen.delete(node);
             return found;
           }
         }
@@ -419,8 +448,8 @@ function hasDynamicHeadScript(
             if (wrapper === "toValue") return resolve(node.arguments[0], matches, node);
             if (wrapper === "computed" || REF_WRAPPERS.has(wrapper)) {
               const capture = (!getterRead && unwrapRefAt) || eagerRead;
-              const read = capture ?? at;
-              const deferred = !capture || getterUsesSetupState(read, call, at);
+              const read = capture ?? state.at;
+              const deferred = !capture || getterUsesSetupState(read, state.call, state.at);
               const value = refValue(node, read, deferred);
               if (wrapper === "ref") trackReactive(value, true);
               return resolve(value, matches, wrapper === "computed" ? capture : undefined);
@@ -432,42 +461,43 @@ function hasDynamicHeadScript(
         return matches(node);
       } finally {
         if (getter) {
-          if (previousCapture) captures.set(getter, previousCapture);
-          else captures.delete(getter);
+          if (previousCapture) state.captures.set(getter, previousCapture);
+          else state.captures.delete(getter);
         }
-        at = previous;
+        state.at = previous;
       }
     });
   const reader: ValueReader = {
     resolve,
-    properties: (node, scriptEntry) => ownProperties(node, at, true, scriptEntry),
-    elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
+    properties: (node, scriptEntry) => ownProperties(node, state.at, true, scriptEntry),
+    elements: (node) => [...new Set(arrayLayouts(node, state.at, true).flatMap(arrayMembers))],
   };
-  const inspect = () => resolve(call.arguments?.[0], (head) => hasDynamicScript(reader, head));
-  const plugin = ctx.project.nuxt?.manifest?.resolvedPlugins?.find(
-    ({ file }) => file === ctx.file.path,
+  const inspect = () =>
+    resolve(state.call.arguments?.[0], (head) => hasDynamicScript(reader, head));
+  const plugin = state.ctx.project.nuxt?.manifest?.resolvedPlugins?.find(
+    ({ file }) => file === state.ctx.file.path,
   );
-  const mode = plugin?.mode ?? PLUGIN_MODE_PATH.exec(ctx.file.relativePath)?.[1];
-  const clientOnly = isNuxtReadyCallback(ctx, call);
+  const mode = plugin?.mode ?? PLUGIN_MODE_PATH.exec(state.ctx.file.relativePath)?.[1];
+  const clientOnly = isNuxtReadyCallback(state.ctx, state.call);
   if (mode === "server" && clientOnly) return false;
   if (mode !== "server") {
-    if (isPluginSetup(ctx, call)) {
-      for (const before of startupErrorBoundaries(ctx, call)) {
-        reactiveContainers.clear();
-        phase = { kind: "client-startup", before };
+    if (isPluginSetup(state.ctx, state.call)) {
+      for (const before of startupErrorBoundaries(state.ctx, state.call)) {
+        state.reactiveContainers.clear();
+        state.phase = { kind: "client-startup", before };
         if (inspect()) return true;
       }
-      reactiveContainers.clear();
-      phase = { kind: "client-startup" };
+      state.reactiveContainers.clear();
+      state.phase = { kind: "client-startup" };
       if (inspect()) return true;
     } else {
       if (inspect()) return true;
-      phase = { kind: "client-update" };
+      state.phase = { kind: "client-update" };
       if (inspect()) return true;
     }
   }
   if (mode === "client" || clientOnly) return false;
-  phase = { kind: "server" };
+  state.phase = { kind: "server" };
   return inspect();
 }
 
