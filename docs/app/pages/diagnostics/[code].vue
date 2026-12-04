@@ -71,7 +71,7 @@ useSeoMeta({
         </UButton>
         <UButton
           v-else
-          to="/cli#workspace-analyses"
+          to="/cli/workspaces#workspace-analyses"
           color="neutral"
           variant="outline"
           icon="i-lucide-terminal"

@@ -25,7 +25,22 @@ const frameworks: Framework[] = [
   "mcp",
   "package",
 ];
-const docsRoutes = ["/", "/cli"];
+const docsRoutes = [
+  "/",
+  "/cli",
+  "/cli/reports",
+  "/cli/configuration",
+  "/cli/ci",
+  "/cli/workspaces",
+  "/cli/cache",
+  "/design-system",
+  "/design-system/classes",
+  "/extending",
+  "/extending/visitors",
+  "/extending/shipping",
+  "/extending/testing",
+  "/extending/rule-inputs",
+];
 const frameworkRoutes = frameworks.map(frameworkGuidePath);
 const ruleIndexRoutes = FRAMEWORKS.map((framework) => `/${framework}/rules`);
 const legacyRuleIndexRoutes = frameworks.map((framework) => `/rules/${framework}`);
