@@ -1,53 +1,61 @@
-import { walkScriptLocal, type AnyNode } from "../rule-authoring.js";
+import {
+  isFunctionNode,
+  isNode,
+  type Node,
+  type NodeOf,
+  type NodeType,
+  patternNames as bindingNames,
+  type TypedOr,
+} from "../ast.js";
+import { walkScriptLocal } from "../rule-authoring.js";
 
 // Execution analysis resolves the same bindings and writes for every candidate node, so each root
 // is indexed once and reused. This relies on script ASTs staying immutable after parsing.
 
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
-const ALL = Symbol("all");
-const typedNodes = new WeakMap<object, Map<string | symbol, AnyNode[]>>();
+const typedNodes = new WeakMap<object, { all: Node[]; byTypes: Map<string, Node[]> }>();
 
 /** Nodes under `root` with one of `types`, in the same order `walkScriptLocal` visits them. */
-export function scriptNodesOfType(root: AnyNode, ...types: string[]): AnyNode[] {
+export function scriptNodesOfType<R, T extends NodeType>(
+  root: R,
+  ...types: T[]
+): TypedOr<R, NodeOf<T>>[];
+export function scriptNodesOfType<R>(root: R, ...types: string[]): TypedOr<R, Node>[];
+export function scriptNodesOfType(root: unknown, ...types: string[]): Node[] {
   if (!root || typeof root !== "object") return [];
   let index = typedNodes.get(root);
   if (!index) {
-    const all: AnyNode[] = [];
+    const all: Node[] = [];
     walkScriptLocal(root, (node) => all.push(node));
-    index = new Map([[ALL, all]]);
+    index = { all, byTypes: new Map() };
     typedNodes.set(root, index);
   }
   const key = types.join(",");
-  let nodes = index.get(key);
+  let nodes = index.byTypes.get(key);
   if (!nodes) {
     const wanted = new Set(types);
-    nodes = index.get(ALL)!.filter((node) => wanted.has(node.type));
-    index.set(key, nodes);
+    nodes = index.all.filter((node) => wanted.has(node.type));
+    index.byTypes.set(key, nodes);
   }
   return nodes;
 }
 
-/** Every name `patternBinds(pattern, name)` accepts. */
-export function patternNames(node: AnyNode, names: string[] = []): string[] {
-  if (!node) return names;
-  if (node.type === "Identifier") names.push(node.name);
-  else if (node.type === "AssignmentPattern") patternNames(node.left, names);
-  else if (node.type === "RestElement") patternNames(node.argument, names);
-  else if (node.type === "ArrayPattern")
-    for (const item of node.elements) patternNames(item, names);
-  else if (node.type === "ObjectPattern")
-    for (const item of node.properties) patternNames(item.value ?? item.argument, names);
+/**
+ * Every name `patternBinds(pattern, name)` accepts, added to `names`. Unlike `patternNames` in
+ * core/ast.ts, a constructor parameter property (`private x`) binds no name here.
+ */
+export function patternNames(node: Node | null | undefined, names: string[] = []): string[] {
+  if (node?.type !== "TSParameterProperty") names.push(...bindingNames(node));
   return names;
 }
 
-const functionVars = new WeakMap<object, Map<string, AnyNode>>();
+const functionVars = new WeakMap<object, Map<string, NodeOf<"VariableDeclarator">>>();
 
 /** First `var` declarator binding `name` inside a function body, without entering nested functions. */
-export function findFunctionVar(node: AnyNode, name: string): AnyNode {
+export function findFunctionVar<T>(
+  node: T,
+  name: string,
+): TypedOr<T, NodeOf<"VariableDeclarator"> | null>;
+export function findFunctionVar(node: unknown, name: string): NodeOf<"VariableDeclarator"> | null {
   if (!node || typeof node !== "object") return null;
   let vars = functionVars.get(node);
   if (!vars) {
@@ -58,14 +66,16 @@ export function findFunctionVar(node: AnyNode, name: string): AnyNode {
   return vars.get(name) ?? null;
 }
 
-function collectFunctionVars(node: AnyNode, vars: Map<string, AnyNode>) {
+function collectFunctionVars(node: unknown, vars: Map<string, NodeOf<"VariableDeclarator">>) {
   if (!node || typeof node !== "object") return;
-  if (FUNCTION_TYPES.has(node.type) || node.type === "StaticBlock" || node.type === "TSModuleBlock")
-    return;
-  if (node.type === "VariableDeclaration" && node.kind === "var") {
-    for (const item of node.declarations)
-      for (const name of patternNames(item.id)) if (!vars.has(name)) vars.set(name, item);
-    return;
+  if (isNode(node)) {
+    if (isFunctionNode(node) || node.type === "StaticBlock" || node.type === "TSModuleBlock")
+      return;
+    if (node.type === "VariableDeclaration" && node.kind === "var") {
+      for (const item of node.declarations)
+        for (const name of patternNames(item.id)) if (!vars.has(name)) vars.set(name, item);
+      return;
+    }
   }
   for (const [key, value] of Object.entries(node)) {
     if (key === "__doctorParent" || key === "parent") continue;
@@ -73,48 +83,45 @@ function collectFunctionVars(node: AnyNode, vars: Map<string, AnyNode>) {
   }
 }
 
-const STATEMENT_SCOPE_TYPES = new Set([
-  "Program",
-  "BlockStatement",
-  "StaticBlock",
-  "TSModuleBlock",
-  "ForStatement",
-  "ForOfStatement",
-  "ForInStatement",
-  "SwitchStatement",
-]);
-const statementBindings = new WeakMap<object, Map<string, AnyNode>>();
+const statementBindings = new WeakMap<object, Map<string, Node>>();
 
 /** First declaration binding `name` among the statements a scope node owns directly. */
-export function findStatementBinding(scope: AnyNode, name: string): AnyNode {
-  if (!STATEMENT_SCOPE_TYPES.has(scope.type)) return null;
+export function findStatementBinding<T extends Node>(
+  scope: T,
+  name: string,
+): TypedOr<T, Node | null>;
+export function findStatementBinding(scope: Node, name: string): Node | null {
+  const statements = scopeStatements(scope);
+  if (!statements) return null;
   let bindings = statementBindings.get(scope);
   if (!bindings) {
     bindings = new Map();
-    for (const statement of scopeStatements(scope)) {
-      const declaration = statement.declaration ?? statement;
-      const declared: [string, AnyNode][] = [];
+    for (const statement of statements) {
+      const declaration =
+        (statement.type === "ExportNamedDeclaration" ||
+          statement.type === "ExportDefaultDeclaration") &&
+        statement.declaration
+          ? statement.declaration
+          : statement;
+      const declared: [string, Node][] = [];
       if (declaration.type === "TSModuleDeclaration") {
         if (!declaration.declare && !isErasedNamespaceBody(declaration.body)) {
-          let id = declaration.id;
-          while (id?.type === "TSQualifiedName") id = id.left;
-          if (id?.type === "Identifier") declared.push([id.name, declaration]);
+          let id: Node = declaration.id;
+          while (id.type === "TSQualifiedName") id = id.left;
+          if (id.type === "Identifier") declared.push([id.name, declaration]);
         }
       } else if (
-        [
-          "FunctionDeclaration",
-          "ClassDeclaration",
-          "TSEnumDeclaration",
-          "TSImportEqualsDeclaration",
-        ].includes(declaration.type)
+        declaration.type === "FunctionDeclaration" ||
+        declaration.type === "ClassDeclaration" ||
+        declaration.type === "TSEnumDeclaration" ||
+        declaration.type === "TSImportEqualsDeclaration"
       ) {
-        if (declaration.id?.name !== undefined) declared.push([declaration.id.name, declaration]);
+        if (declaration.id) declared.push([declaration.id.name, declaration]);
       } else if (declaration.type === "VariableDeclaration") {
         for (const item of declaration.declarations)
           for (const name of patternNames(item.id)) declared.push([name, item]);
       } else if (declaration.type === "ImportDeclaration") {
-        for (const item of declaration.specifiers)
-          if (item.local?.name !== undefined) declared.push([item.local.name, item]);
+        for (const item of declaration.specifiers) declared.push([item.local.name, item]);
       }
       for (const [name, binding] of declared) if (!bindings.has(name)) bindings.set(name, binding);
     }
@@ -123,25 +130,39 @@ export function findStatementBinding(scope: AnyNode, name: string): AnyNode {
   return bindings.get(name) ?? null;
 }
 
-function isErasedNamespaceBody(body: AnyNode): boolean {
+function isErasedNamespaceBody(body: Node | null): boolean {
   if (body?.type === "TSModuleDeclaration") return isErasedNamespaceBody(body.body);
   if (body?.type !== "TSModuleBlock") return false;
-  return body.body.every((statement: AnyNode) => {
-    const { declaration } = statement;
-    if (!declaration && statement.type === "ExportNamedDeclaration")
-      return statement.exportKind === "type";
-    const member = declaration ?? statement;
+  return body.body.every((statement) => {
+    const member =
+      statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+        ? statement.declaration
+        : statement;
+    if (!member)
+      return statement.type === "ExportNamedDeclaration" && statement.exportKind === "type";
     if (member.type === "TSModuleDeclaration") return isErasedNamespaceBody(member.body);
     return member.type === "TSInterfaceDeclaration" || member.type === "TSTypeAliasDeclaration";
   });
 }
 
-function scopeStatements(scope: AnyNode): AnyNode[] {
-  if (["Program", "BlockStatement", "StaticBlock", "TSModuleBlock"].includes(scope.type))
-    return scope.body;
-  if (scope.type === "ForStatement") return [scope.init].filter(Boolean);
-  if (scope.type === "ForOfStatement" || scope.type === "ForInStatement") return [scope.left];
-  return scope.cases.flatMap((item: AnyNode) => item.consequent);
+/** The statements a scope node owns directly, or undefined for a node that is not such a scope. */
+function scopeStatements(scope: Node): readonly Node[] | undefined {
+  switch (scope.type) {
+    case "Program":
+    case "BlockStatement":
+    case "StaticBlock":
+    case "TSModuleBlock":
+      return scope.body;
+    case "ForStatement":
+      return scope.init ? [scope.init] : [];
+    case "ForOfStatement":
+    case "ForInStatement":
+      return [scope.left];
+    case "SwitchStatement":
+      return scope.cases.flatMap((item) => item.consequent);
+    default:
+      return undefined;
+  }
 }
 
 type MemoLevel = Map<unknown, unknown>;
@@ -162,6 +183,7 @@ export function memoizeAnalysis<T>(
     store.set(parents, level);
   }
   for (const key of keys.slice(0, -1)) {
+    // Every level above the last holds the next level's map.
     let next = level.get(key) as MemoLevel | undefined;
     if (!next) {
       next = new Map();
@@ -170,6 +192,7 @@ export function memoizeAnalysis<T>(
     level = next;
   }
   const last = keys.at(-1);
+  // The last level holds what `compute` returned for these keys.
   if (level.has(last)) return level.get(last) as T;
   const value = compute();
   level.set(last, value);

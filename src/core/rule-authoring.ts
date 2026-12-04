@@ -1,6 +1,13 @@
 import { nodeOffsets } from "./internal/utils.js";
 import type { Program } from "oxc-parser";
-import { type FunctionNode, isFunctionNode, isNode, type Node, parentOf } from "./ast.js";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  isNode,
+  type Node,
+  parentOf,
+  type TypedOr,
+} from "./ast.js";
 
 export { namePattern } from "./internal/name-pattern.js";
 export {
@@ -14,12 +21,6 @@ export {
 } from "./internal/template.js";
 
 export type AnyNode = any;
-
-/**
- * `R` for a typed argument. An untyped (`AnyNode`) argument keeps `any`, so packs that still use
- * `AnyNode` keep compiling until they are typed.
- */
-type TypedOr<T, R> = 0 extends 1 & T ? T : R;
 
 export function findAncestor<T extends Node | null | undefined>(
   node: T,

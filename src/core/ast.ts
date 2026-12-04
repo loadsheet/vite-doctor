@@ -292,3 +292,9 @@ export function someNode(root: Node, predicate: (node: Node) => boolean): boolea
   });
   return found;
 }
+
+/**
+ * `R` for a typed argument `T`. An untyped (`AnyNode`) argument keeps `any`, so code that still
+ * uses `AnyNode` keeps compiling until its directory is typed.
+ */
+export type TypedOr<T, R> = 0 extends 1 & T ? T : R;
