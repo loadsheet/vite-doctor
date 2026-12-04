@@ -100,7 +100,7 @@ function bundleImportCycles(files: readonly string[], edges: readonly ImportGrap
     }
   }
   return [...cycles.values()].sort((left, right) =>
-    left.files[0]! < right.files[0]! ? -1 : left.files[0] === right.files[0] ? 0 : 1,
+    left.files[0] < right.files[0] ? -1 : left.files[0] === right.files[0] ? 0 : 1,
   );
 }
 

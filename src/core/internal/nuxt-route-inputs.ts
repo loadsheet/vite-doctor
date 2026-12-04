@@ -5,10 +5,9 @@ import { globSync } from "tinyglobby";
 import type { NuxtDoctorManifest } from "../primitives.js";
 import { parseScript } from "./script.js";
 import { sha256 } from "./utils.js";
-import type { AnyNode } from "../rule-authoring.js";
+import { isNodeOf, propertyKey, type Node } from "../ast.js";
 
 type RouteInputs = NonNullable<NuxtDoctorManifest["clientOnlyRouteInputs"]>;
-type ConfigNode = AnyNode;
 
 export function captureClientOnlyRouteInputs(
   root: string,
@@ -112,34 +111,42 @@ function declarativeConfigHash(root: string): string | undefined {
     .map((extension) => join(root, `nuxt.config.${extension}`))
     .filter((file) => lstatSync(file, { throwIfNoEntry: false }));
   if (files.length !== 1) return;
-  const file = files[0]!;
+  const file = files[0];
   const text = readFileSync(file, "utf8");
-  const program = parseScript(file, text) as ConfigNode;
-  const statement = program?.body?.[0];
-  if (program?.body?.length !== 1 || statement?.type !== "ExportDefaultDeclaration") return;
-  let config = statement.declaration;
+  const program = parseScript(file, text);
+  if (!isNodeOf(program, "Program")) return;
+  const statement = program.body.at(0);
+  if (program.body.length !== 1 || statement?.type !== "ExportDefaultDeclaration") return;
+  let config: Node = statement.declaration;
   if (
     config.type === "CallExpression" &&
+    config.callee.type === "Identifier" &&
     config.callee.name === "defineNuxtConfig" &&
     config.arguments.length === 1
   )
     config = config.arguments[0];
   if (config.type !== "ObjectExpression" || !isLiteralConfig(config)) return;
+  // isLiteralConfig accepted only non-computed `init` properties with string keys.
   for (const prop of config.properties) {
-    const key = prop.key.name ?? prop.key.value;
+    if (prop.type !== "Property") continue;
+    const key = propertyKey(prop.key, false)!;
     if (unsupportedConfigKey(key)) return;
     if (
       key === "nitro" &&
       (prop.value.type !== "ObjectExpression" ||
-        prop.value.properties.some((option: ConfigNode) =>
-          UNSUPPORTED_NITRO_OPTIONS.has(option.key.name ?? option.key.value),
+        prop.value.properties.some(
+          (option) =>
+            option.type === "Property" &&
+            UNSUPPORTED_NITRO_OPTIONS.has(propertyKey(option.key, false)!),
         ))
     )
       return;
     if (
       key === "modules" &&
       (prop.value.type !== "ArrayExpression" ||
-        !prop.value.elements.every((item: ConfigNode) => item?.value === "vite-doctor/nuxt"))
+        !prop.value.elements.every(
+          (item) => item?.type === "Literal" && item.value === "vite-doctor/nuxt",
+        ))
     )
       return;
   }
@@ -163,7 +170,7 @@ function declarativeRcInput(text: string): string | undefined {
     const [name, option] = key.split(".");
     if (name === "updateCheck") continue;
     if (
-      unsupportedConfigKey(name!) ||
+      unsupportedConfigKey(name) ||
       name === "modules" ||
       (name === "nitro" && (!option || UNSUPPORTED_NITRO_OPTIONS.has(option)))
     )
@@ -173,19 +180,19 @@ function declarativeRcInput(text: string): string | undefined {
   return lines.join("\n");
 }
 
-function isLiteralConfig(node: ConfigNode): boolean {
-  if (node?.type === "Literal") return !node.regex && !node.bigint;
+function isLiteralConfig(node: Node | null): boolean {
+  if (node?.type === "Literal") return !("regex" in node) && !("bigint" in node);
   if (node?.type === "ArrayExpression") return node.elements.every(isLiteralConfig);
-  return Boolean(
+  return (
     node?.type === "ObjectExpression" &&
     node.properties.every(
-      (prop: ConfigNode) =>
+      (prop) =>
         prop.type === "Property" &&
         prop.kind === "init" &&
         !prop.computed &&
         !prop.shorthand &&
-        typeof (prop.key.name ?? prop.key.value) === "string" &&
+        typeof propertyKey(prop.key, false) === "string" &&
         isLiteralConfig(prop.value),
-    ),
+    )
   );
 }

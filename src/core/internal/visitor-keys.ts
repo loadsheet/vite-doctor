@@ -1,10 +1,7 @@
-import * as oxcParser from "oxc-parser";
+import { visitorKeys } from "oxc-parser";
 
-type VisitorKeyMap = Record<string, readonly string[]>;
-
-const parserVisitorKeys = isVisitorKeyMap((oxcParser as { visitorKeys?: unknown }).visitorKeys)
-  ? (oxcParser as { visitorKeys: VisitorKeyMap }).visitorKeys
-  : {};
+// Partial: a node type oxc does not list reads as `undefined`, which the fallback below handles.
+const parserVisitorKeys: Partial<Record<string, readonly string[]>> = visitorKeys;
 /** Every script node type the walker dispatches to Rule visitors. */
 export const scriptNodeTypes: ReadonlySet<string> = new Set(Object.keys(parserVisitorKeys));
 const ignoredFallbackKeys = new Set([
@@ -25,13 +22,6 @@ export function getNodeVisitorKeys(node: object): readonly string[] {
   return Object.entries(node)
     .filter(([key, value]) => !ignoredFallbackKeys.has(key) && isTraversableChild(value))
     .map(([key]) => key);
-}
-
-function isVisitorKeyMap(value: unknown): value is VisitorKeyMap {
-  if (!value || typeof value !== "object") return false;
-  return Object.values(value).every(
-    (keys) => Array.isArray(keys) && keys.every((key) => typeof key === "string"),
-  );
 }
 
 function isTraversableChild(value: unknown): boolean {

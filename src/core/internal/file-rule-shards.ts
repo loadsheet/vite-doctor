@@ -143,8 +143,8 @@ export function startFileRuleWorkers(session: ScanSession): FileRuleWorkers | un
       testFiles: [],
     }),
   );
-  session.files.forEach((file, index) => shards[index % count]!.files.push(file));
-  session.testFiles.forEach((file, index) => shards[index % count]!.testFiles.push(file));
+  session.files.forEach((file, index) => shards[index % count].files.push(file));
+  session.testFiles.forEach((file, index) => shards[index % count].testFiles.push(file));
 
   const workers: Worker[] = [];
   try {

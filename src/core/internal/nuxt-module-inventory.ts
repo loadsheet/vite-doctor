@@ -3,9 +3,15 @@ import { glob } from "node:fs/promises";
 import { dirname, join, resolve } from "pathe";
 import type { NuxtModuleDefinition } from "../primitives.js";
 import { parseScript } from "./script.js";
-import type { AnyNode } from "../rule-authoring.js";
+import type {
+  Argument,
+  CallExpression,
+  Expression,
+  Program,
+  TSTypeParameterInstantiation,
+} from "oxc-parser";
 import { isRecord } from "./utils.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
+import { isNodeOf, unwrapExpression, TYPE_AND_PARENS, type Node } from "../ast.js";
 
 const MODULE_EXTENSIONS = ["ts", "mts", "js", "mjs"];
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -21,9 +27,10 @@ interface ModulePackageJson {
 }
 
 export interface NuxtModuleDefinitionNode {
-  call: AnyNode;
-  definition: AnyNode;
-  typeArguments: AnyNode;
+  call: CallExpression;
+  /** The options argument. Typed without `undefined` (no `noUncheckedIndexedAccess`), but absent for `defineNuxtModule()`. */
+  definition: Argument;
+  typeArguments: TSTypeParameterInstantiation | null | undefined;
 }
 
 export async function detectNuxtModuleDefinitions(
@@ -35,66 +42,71 @@ export async function detectNuxtModuleDefinitions(
   return detectLocalModules(appRoots.length ? appRoots : [root]);
 }
 
-export function findDefaultNuxtModuleDefinition(program: AnyNode): NuxtModuleDefinitionNode | null {
-  const body: AnyNode[] = program?.body ?? [];
+export function findDefaultNuxtModuleDefinition(program: unknown): NuxtModuleDefinitionNode | null {
+  if (!isNodeOf(program, "Program")) return null;
+  const body = program.body;
   const locals = new Set<string>();
   for (const statement of body) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    if (!NUXT_KIT_SOURCES.has(String(statement.source?.value))) continue;
-    for (const specifier of statement.specifiers ?? []) {
+    if (!NUXT_KIT_SOURCES.has(statement.source.value)) continue;
+    for (const specifier of statement.specifiers) {
       if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-      const imported = specifier.imported?.name ?? specifier.imported?.value;
+      const imported =
+        specifier.imported.type === "Literal" ? specifier.imported.value : specifier.imported.name;
       if (imported === "defineNuxtModule") locals.add(specifier.local.name);
     }
   }
   if (!locals.size) return null;
   const exported = body.find((statement) => statement.type === "ExportDefaultDeclaration");
   if (!exported) return null;
-  let expression = unwrapExpression(exported.declaration, TYPE_AND_PARENS);
-  if (expression?.type === "Identifier") {
+  let expression: Node | null | undefined = unwrapExpression(exported.declaration, TYPE_AND_PARENS);
+  if (expression.type === "Identifier") {
     expression = unwrapExpression(findTopLevelInitializer(body, expression.name), TYPE_AND_PARENS);
   }
   return matchDefineNuxtModuleCall(expression, locals);
 }
 
 function matchDefineNuxtModuleCall(
-  expression: AnyNode,
+  expression: Node | null | undefined,
   locals: Set<string>,
 ): NuxtModuleDefinitionNode | null {
   if (expression?.type !== "CallExpression") return null;
   const callee = expression.callee;
-  if (callee?.type === "Identifier" && locals.has(callee.name)) {
+  if (callee.type === "Identifier" && locals.has(callee.name)) {
     return {
       call: expression,
-      definition: expression.arguments?.[0],
-      typeArguments: expression.typeArguments ?? expression.typeParameters,
+      definition: expression.arguments[0],
+      typeArguments: expression.typeArguments,
     };
   }
-  const inner = callee?.type === "MemberExpression" ? callee.object : undefined;
+  const inner = callee.type === "MemberExpression" ? callee.object : undefined;
   if (
-    callee?.type === "MemberExpression" &&
+    callee.type === "MemberExpression" &&
     !callee.computed &&
-    callee.property?.name === "with" &&
+    callee.property.name === "with" &&
     inner?.type === "CallExpression" &&
-    inner.callee?.type === "Identifier" &&
+    inner.callee.type === "Identifier" &&
     locals.has(inner.callee.name)
   ) {
     return {
       call: expression,
-      definition: expression.arguments?.[0],
-      typeArguments: inner.typeArguments ?? inner.typeParameters,
+      definition: expression.arguments[0],
+      typeArguments: inner.typeArguments,
     };
   }
   return null;
 }
 
-function findTopLevelInitializer(body: AnyNode[], name: string): AnyNode {
+function findTopLevelInitializer(
+  body: Program["body"],
+  name: string,
+): Expression | null | undefined {
   for (const statement of body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type !== "VariableDeclaration") continue;
-    for (const declarator of declaration.declarations ?? []) {
-      if (declarator.id?.type === "Identifier" && declarator.id.name === name)
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type === "Identifier" && declarator.id.name === name)
         return declarator.init;
     }
   }

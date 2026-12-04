@@ -58,7 +58,7 @@ export default defineConfig({
       },
       {
         // The Nuxt module runs inside the Nuxt host and writes the Doctor manifest; it is not a Rule.
-        files: ["src/rule-packs/nuxt/module.ts"],
+        files: ["src/rule-packs/nuxt/module.ts", "src/rule-packs/nuxt/module/*.ts"],
         rules: { "no-restricted-imports": "off", "no-restricted-properties": "off" },
       },
       {
@@ -140,6 +140,9 @@ export default defineConfig({
           "src/core/internal/{request-values,request-values-bindings,request-values-flow,request-values-setup,sfc,shared-state-sources,shared-state-writes,template}.ts",
           "src/core/internal/{nuxt-config,project,project-files,project-source,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-rule-config,scan-session,source-inventory,workspace-dependencies,workspace-graph,workspace-graph-index,workspace-nuxt,workspace-packages}.ts",
           "src/core/internal/{auto-import-edges,facts,git-change-ranges,rule-execution}.ts",
+          "src/core/{config,testkit}.ts",
+          "src/core/internal/{agent-runtime,applicability,cached-file-facts,cli,evidence-sources,file-rule-shards,github-annotations,host-imports,import-graph,lazy-parsers,line-index,name-pattern,nitro-auto-import-scan,nuxt-app-inputs,nuxt-import-paths,nuxt-inventory,nuxt-module-inventory,nuxt-route-evidence,nuxt-route-inputs,report-order,route-rules,rule-hooks,rule-inputs,rule-prefilter,scoring,server-files,split-by-case,suppression-syntax,utils,visitor-keys,vite-config-doctor,vite-config-file}.ts",
+          "src/rule-packs/nuxt/{module.ts,module/*.ts}",
           "src/core/{reports.ts,reports/*.ts}",
           "src/doctor-process/**/*.ts",
           "src/*.ts",

@@ -17,7 +17,7 @@ export function reportOrder(diagnostics: readonly Diagnostic[]): Diagnostic[][] 
   }
   return [...groups.values()].sort(
     ([a], [b]) =>
-      SEVERITIES.indexOf(a!.severity) - SEVERITIES.indexOf(b!.severity) ||
-      (a!.code < b!.code ? -1 : a!.code > b!.code ? 1 : 0),
+      SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) ||
+      (a.code < b.code ? -1 : a.code > b.code ? 1 : 0),
   );
 }
