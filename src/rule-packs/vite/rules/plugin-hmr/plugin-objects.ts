@@ -10,6 +10,7 @@ import {
   propertyName,
   unwrapExpression,
 } from "../../../../core/ast.js";
+import { constIdentifierBinding } from "../../../../core/internal/request-values-bindings.js";
 import { isFixturePath, isViteConfigFile } from "../shared.js";
 import { isFunctionNode, resourceBindings } from "./scope.js";
 
@@ -29,18 +30,25 @@ export function pluginSource(path: string, program: Program): PluginSource | nul
   return importsVite ? "import" : "typed";
 }
 
-/** Whether an object member is a property whose key is named `name`. */
-export function isPropertyNamed(member: Node, name: string): boolean {
-  return member.type === "Property" && propertyName(member, TYPE_AND_PARENS) === name;
+/**
+ * The name a property's key spells: written (`name`, `'name'`, `[('name')]`), or a computed
+ * identifier bound by a `const` that holds one (`const key = 'name'; ({ [key]: … })`).
+ */
+function keyName(member: NodeOf<"Property">): string | undefined {
+  if (!member.computed) return propertyName(member);
+  const key = unwrapExpression(member.key, TYPE_AND_PARENS);
+  const binding = constIdentifierBinding(key);
+  return coercedPropertyKey(binding ? binding.init : key, true, TYPE_AND_PARENS);
 }
 
-/** Whether an object member's computed key has no static value, so it may hold any name. */
+/** Whether an object member is a property whose key is named `name`. */
+export function isPropertyNamed(member: Node, name: string): boolean {
+  return member.type === "Property" && keyName(member) === name;
+}
+
+/** Whether an object member's computed key has no static name, so it may hold any name. */
 export function hasUnknownKey(member: Node): boolean {
-  return (
-    member.type === "Property" &&
-    member.computed &&
-    coercedPropertyKey(member.key, true, TYPE_AND_PARENS) === undefined
-  );
+  return member.type === "Property" && member.computed && keyName(member) === undefined;
 }
 
 // Modules that import Vite also hold plain objects with hook-shaped methods, so an object only
@@ -77,7 +85,7 @@ const PLUGIN_HOOKS = new Set([
 ]);
 
 function isPluginHookProperty(property: Node): boolean {
-  return property.type === "Property" && PLUGIN_HOOKS.has(propertyName(property) ?? "");
+  return property.type === "Property" && PLUGIN_HOOKS.has(keyName(property) ?? "");
 }
 
 /** Whether a value flows on to the next node up: through `(x)`, `x!`, `a && x` and `c ? x : y`. */
@@ -379,7 +387,7 @@ export function isTransformProperty(node: NodeOf<"Property">): boolean {
   // A destructuring pattern names `transform` only with a written-out key, as it did before core
   // key reading; `` { [`transform`]: fn } = tools `` reads a value and declares no hook.
   if (node.key.type === "TemplateLiteral" && parentOf(node)?.type === "ObjectPattern") return false;
-  return propertyName(node) === "transform";
+  return keyName(node) === "transform";
 }
 
 export function stripCommentsAndStrings(source: string): string {
