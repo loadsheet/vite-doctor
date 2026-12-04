@@ -1,7 +1,12 @@
 import { dirname, resolve } from "pathe";
 import type { RuleContext } from "../../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../../core/internal/nuxt-import-paths.js";
-import { patternNames, type FunctionNode, type Node } from "../../../../../core/ast.js";
+import {
+  patternNames,
+  type FunctionNode,
+  type Node,
+  moduleExportName,
+} from "../../../../../core/ast.js";
 import type { Program } from "oxc-parser";
 import { nuxtAliasBase } from "../app-source-directory.js";
 import { VUE_API_SOURCES } from "./setup-context.js";
@@ -10,9 +15,8 @@ import {
   importSources,
   isReference,
   lexicalBindings,
-  moduleExportName,
   readProjectModule,
-  walk,
+  walkValues,
 } from "./syntax.js";
 
 const FRAMEWORK_SOURCES =
@@ -159,7 +163,7 @@ export function mayUseFrameworkApi(
   visited.add(node);
   const locals = lexicalBindings(node);
   let found = false;
-  walk(node, { nested: true }, (current, parent, key) => {
+  walkValues(node, { nested: true }, (current, parent, key) => {
     if (found) return;
     if (current.type !== "Identifier" || !isReference(parent, key)) return;
     const name = current.name;

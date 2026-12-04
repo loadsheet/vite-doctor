@@ -7,6 +7,9 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  propertyName,
+  memberName,
+  walk,
 } from "../../../../../core/ast.js";
 import { ssrCallSite } from "./call-sites.js";
 import { autoImportNames, importedNames, importMatcher } from "./module-links.js";
@@ -19,15 +22,7 @@ import {
   type Use,
 } from "./sources.js";
 import { isFalsyLiteral, type SharedState, stateSourceFiles } from "./state.js";
-import {
-  declares,
-  destructured,
-  isReference,
-  localEvidence,
-  propertyName,
-  staticMemberName,
-  walk,
-} from "./syntax.js";
+import { declares, destructured, isReference, localEvidence } from "./syntax.js";
 import { valueUses } from "./uses.js";
 
 export function onlyClientWrites(
@@ -56,7 +51,7 @@ export function onlyClientWrites(
     return bindingReferences(source.program, id).every((ref) => {
       const member = parentOf(ref);
       if (member?.type !== "MemberExpression" || member.object !== ref) return false;
-      const name = staticMemberName(member);
+      const name = memberName(member);
       if (!name) return false;
       return (
         name !== composable.key ||
@@ -73,6 +68,7 @@ function bindingReferences(
 ): Node[] {
   const evidence = localEvidence(program);
   const refs: Node[] = [];
+  if (!scope) return refs;
   walk(scope, (node) => {
     if (node.type !== "Identifier" || node === binding || node.name !== binding.name) return;
     if (isReference(node) && evidence.binding(node)?.node === binding) refs.push(node);
@@ -181,14 +177,14 @@ function clientWritesOnly(
   if (value?.type === "Property" && value.value === ref && source === state.source)
     return parentOf(parentOf(value))?.type === "ReturnStatement";
   if (value?.type !== "MemberExpression" || value.object !== ref) return false;
-  if (staticMemberName(value) !== "value") return false;
+  if (memberName(value) !== "value") return false;
   let target = value;
   if (field !== null) {
     const member = parentOf(value);
     if (member?.type !== "MemberExpression" || member.object !== value)
       return member?.type === "SpreadElement";
-    const name = staticMemberName(member);
-    if (name === null) return !isAssigned(member);
+    const name = memberName(member);
+    if (name === undefined) return !isAssigned(member);
     if (name !== field) return true;
     target = member;
   }
@@ -321,7 +317,7 @@ function commandHasNoSsrCaller(
       parentOf(object)?.type !== "ReturnStatement"
     )
       return false;
-    const key = propertyName(parent.key);
+    const key = propertyName(parent);
     if (!key) return false;
     exported.add(key);
   }

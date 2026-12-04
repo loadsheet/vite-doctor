@@ -11,8 +11,13 @@ import {
   staticStringValue,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
-import { isNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../../core/ast.js";
+import {
+  isNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  moduleExportName,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/resolve-runtime-paths";
 

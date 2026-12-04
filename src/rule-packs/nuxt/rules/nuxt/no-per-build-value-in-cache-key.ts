@@ -16,8 +16,13 @@ import {
   walkWhileLoading,
 } from "./nuxt-config-ast.js";
 import { createRule, isNewDate } from "./shared.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
-import { isFunctionNode, literalValueOf, parentOf, type Node } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  literalValueOf,
+  parentOf,
+  type Node,
+  moduleExportName,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-per-build-value-in-cache-key";
 // The top-level keys Nuxt drops before it hashes each local layer's config into the

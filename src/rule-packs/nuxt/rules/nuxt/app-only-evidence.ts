@@ -11,9 +11,8 @@ import {
   readStaticConfigOptions,
   type StaticConfigOption,
 } from "../../../nitro/rules/nitro-static-config.js";
-import { walk, type Node, type NodeOf } from "../../../../core/ast.js";
+import { moduleExportName, walk, type Node, type NodeOf } from "../../../../core/ast.js";
 import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 import {
   isInside,
   layerFor,

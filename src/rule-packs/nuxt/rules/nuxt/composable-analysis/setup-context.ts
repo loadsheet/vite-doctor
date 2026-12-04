@@ -5,19 +5,20 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  calleeName,
+  moduleExportName,
+  propertyKeyOrIndex,
 } from "../../../../../core/ast.js";
 import type { BindingProperty, Program } from "oxc-parser";
 import {
   alwaysExits,
-  calleeName,
   exportedFunctions,
   importSources,
   isConstVariable,
   lexicalBindings,
-  moduleExportName,
   readProjectModule,
   stripTypeSyntax,
-  walk,
+  walkValues,
   type Lexical,
 } from "./syntax.js";
 
@@ -154,7 +155,7 @@ function scanSetupContext(
 ): string | null {
   const scan: SetupScan = { fn, imports, lexical, options, strict };
   let signal: string | null = null;
-  walk(
+  walkValues(
     fn.body,
     { nested: false },
     (node) => {
@@ -355,12 +356,6 @@ function headCanUseAmbientContext(call: NodeOf<"CallExpression">, lexical: Lexic
     seen.add(binding);
     return resolveValue(binding.init, seen);
   };
-  const propertyName = (property: NodeOf<"Property">): string | undefined =>
-    property.key.type === "Literal"
-      ? String(property.key.value)
-      : !property.computed && property.key.type === "Identifier"
-        ? property.key.name
-        : undefined;
   const readProperty = (
     node: Node | null | undefined,
     key: string,
@@ -376,7 +371,7 @@ function headCanUseAmbientContext(call: NodeOf<"CallExpression">, lexical: Lexic
         if (spread !== undefined) return spread;
         continue;
       }
-      const name = propertyName(property);
+      const name = propertyKeyOrIndex(property.key, property.computed);
       if (name === undefined) return "unknown";
       if (name === key)
         return property.kind === "init" ? valuePresence(property.value, seen) : "unknown";
@@ -426,7 +421,7 @@ function headCanUseAmbientContext(call: NodeOf<"CallExpression">, lexical: Lexic
               entry.value.type === "Identifier" &&
               entry.value.name === value.name,
           );
-          const key = property && propertyName(property);
+          const key = property && propertyKeyOrIndex(property.key, property.computed);
           if (key === undefined) return "unknown";
           seen.add(binding);
           const source = resolveValue(binding.init, seen);

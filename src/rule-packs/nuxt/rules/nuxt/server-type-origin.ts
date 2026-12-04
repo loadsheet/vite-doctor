@@ -1,6 +1,6 @@
 import type { Program, TSImportType, TSImportTypeQualifier, TSTypeName } from "oxc-parser";
 import type { RuleContext } from "../../../../core/index.js";
-import { hasNode, type Node } from "../../../../core/ast.js";
+import { hasNode, moduleExportName, type Node } from "../../../../core/ast.js";
 import {
   analyzeScript,
   scopeDialect,
@@ -15,7 +15,6 @@ import {
   type LayerDirs,
 } from "./import-boundaries.js";
 import { existingModule } from "./app-only-evidence.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 
 const MAX_LOOKUPS = 200;
 const VALUE_DECLARATIONS = new Set([

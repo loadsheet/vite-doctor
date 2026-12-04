@@ -6,7 +6,6 @@ import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
 import { walkScriptLocal } from "./shared.js";
-import { moduleExportName } from "./browser-global-callers/syntax.js";
 import { propertyKeyValue } from "./execution-evidence/bindings.js";
 import {
   isNodeOf,
@@ -14,6 +13,7 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  moduleExportName,
 } from "../../../../core/ast.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { Program } from "oxc-parser";

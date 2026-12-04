@@ -14,6 +14,8 @@ import {
   parentOf,
   type FunctionNode,
   type Node,
+  propertyName,
+  walk,
 } from "../../../../../core/ast.js";
 import { ssrCallSite } from "./call-sites.js";
 import {
@@ -45,9 +47,7 @@ import {
   localEvidence,
   outermostFunction,
   pluginProperty,
-  pluginPropertyName,
   topLevelBinding,
-  walk,
 } from "./syntax.js";
 import { usesOf } from "./uses.js";
 
@@ -171,9 +171,9 @@ export function clientPluginEntryOwner(
     const hooks = pluginProperty(plugin, "hooks");
     if (hooks?.type === "ObjectExpression") {
       for (const property of hooks.properties) {
-        const name = pluginPropertyName(property);
+        const name = propertyName(property);
         if (
-          name !== null &&
+          name !== undefined &&
           property.type === "Property" &&
           pluginProperty(hooks, name) === property.value
         )

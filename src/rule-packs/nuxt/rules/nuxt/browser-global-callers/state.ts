@@ -15,6 +15,10 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  propertyName,
+  memberName,
+  walk,
+  moduleExportName,
 } from "../../../../../core/ast.js";
 import { resolveSourceImport } from "./module-links.js";
 import {
@@ -35,10 +39,7 @@ import {
   isReference,
   localEvidence,
   nearestProgram,
-  propertyName,
-  staticMemberName,
   topLevelBinding,
-  walk,
 } from "./syntax.js";
 
 const NUXT_STATE_SOURCE =
@@ -95,17 +96,16 @@ export function stateEmptyOnServer(ctx: RuleContext, file = ctx.file.path) {
 
 function stateAccess(node: Node): { ref: Node; field: string | null } | null {
   if (node.type !== "MemberExpression") return null;
-  if (staticMemberName(node) === "value") return { ref: node.object, field: null };
-  const field = staticMemberName(node);
+  if (memberName(node) === "value") return { ref: node.object, field: null };
+  const field = memberName(node);
   const value = node.object;
-  if (!field || value.type !== "MemberExpression" || staticMemberName(value) !== "value")
-    return null;
+  if (!field || value.type !== "MemberExpression" || memberName(value) !== "value") return null;
   return { ref: value.object, field };
 }
 
 function resolveSharedState(ctx: RuleContext, source: Source, ref: Node): SharedState | null {
   if (ref.type === "MemberExpression") {
-    const key = staticMemberName(ref);
+    const key = memberName(ref);
     const holder = ref.object;
     if (!key || holder.type !== "Identifier") return null;
     const binding = localEvidence(source.program).binding(holder);
@@ -137,7 +137,7 @@ function resolveSharedState(ctx: RuleContext, source: Source, ref: Node): Shared
     outer.init?.type !== "CallExpression"
   )
     return null;
-  const key = propertyName(property.key);
+  const key = propertyName(property);
   return key ? composableState(ctx, source, outer.init, key) : null;
 }
 
@@ -170,12 +170,13 @@ function composableState(
   const definition = composableDefinition(ctx, source, call.callee);
   if (!definition) return null;
   const returns: NodeOf<"ReturnStatement">[] = [];
+  if (!definition.fn.body) return null;
   walk(definition.fn.body, (node) => {
     if (node.type === "ReturnStatement" && nearestFunctionOrProgram(node) === definition.fn)
       returns.push(node);
   });
   let binding: NodeOf<"Identifier"> | null = null;
-  let unknown = definition.fn.body?.type !== "BlockStatement";
+  let unknown = definition.fn.body.type !== "BlockStatement";
   const evidence = localEvidence(definition.source.program);
   for (const node of returns) {
     const object = expression(node.argument, true);
@@ -187,7 +188,7 @@ function composableState(
       continue;
     }
     const property = object.properties.findLast(
-      (item) => item.type === "Property" && propertyName(item.key) === key,
+      (item) => item.type === "Property" && propertyName(item) === key,
     );
     const value =
       property?.type === "Property" && property.kind === "init" ? property.value : undefined;
@@ -210,6 +211,7 @@ function returnedKey(fn: FunctionNode, binding: NodeOf<"Identifier">): string | 
   if (!program) return null;
   const evidence = localEvidence(program);
   let key: string | null | false = null;
+  if (!fn.body) return key;
   walk(fn.body, (node) => {
     if (node.type !== "Identifier" || node === binding || node.name !== binding.name) return;
     if (!isReference(node) || evidence.binding(node)?.node !== binding) return;
@@ -222,7 +224,7 @@ function returnedKey(fn: FunctionNode, binding: NodeOf<"Identifier">): string | 
       parentOf(object)?.type !== "ReturnStatement"
     )
       return;
-    const name = !property.computed && propertyName(property.key);
+    const name = !property.computed && propertyName(property);
     key = name && (key === null || key === name) ? name : false;
   });
   return key;
@@ -239,7 +241,7 @@ function composableDefinition(
   if (binding) {
     const specifier = parentOf(binding.node);
     if (specifier?.type === "ImportSpecifier") {
-      name = propertyName(specifier.imported);
+      name = moduleExportName(specifier.imported);
       const declaration = parentOf(specifier);
       target = resolveSourceImport(
         ctx,
@@ -332,7 +334,7 @@ function startsEmpty(call: NodeOf<"CallExpression">, field: string | null): bool
   if (value?.type !== "ObjectExpression") return false;
   if (value.properties.some((item) => item.type !== "Property" || item.computed)) return false;
   const property = value.properties.findLast(
-    (item) => item.type === "Property" && propertyName(item.key) === field,
+    (item) => item.type === "Property" && propertyName(item) === field,
   );
   return (
     property?.type === "Property" &&

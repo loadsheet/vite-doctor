@@ -5,6 +5,7 @@ import {
   TYPE_AND_PARENS,
   isFunctionNode,
   isNode,
+  moduleExportName,
   parentOf,
   patternNames,
   unwrapExpression,
@@ -13,7 +14,7 @@ import {
   type NodeOf,
   type WrapperSet,
 } from "../../../../../core/ast.js";
-import type { ModuleExportName, Program } from "oxc-parser";
+import type { Program } from "oxc-parser";
 
 interface ExportedFunction {
   name: string;
@@ -133,11 +134,6 @@ export function importSources(program: Program): Map<string, string> {
   return sources;
 }
 
-/** `a` for `a` and `"a"`, the two ways an import or export specifier spells a name. */
-export function moduleExportName(name: ModuleExportName): string {
-  return name.type === "Literal" ? name.value : name.name;
-}
-
 /** The parsed program of a project script at `base`, which may omit its extension or name a directory. */
 export function readProjectModule(
   ctx: RuleContext,
@@ -185,7 +181,7 @@ export function lexicalBindings(root: Node) {
   const scopes = new Map<Node, LexicalScope>();
   const parents = new Map<Node, Node>();
   const outer: LexicalScope = { bindings: new Map(), functionScope: true };
-  walk(root, { nested: true }, (node, parent) => {
+  walkValues(root, { nested: true }, (node, parent) => {
     if (parent) parents.set(node, parent);
     const enclosing = (parent && scopes.get(parent)) ?? outer;
     const functionScope = isFunctionNode(node) || node.type === "Program";
@@ -252,14 +248,6 @@ export function isReference(parent: Node | undefined, key: string | undefined) {
   return true;
 }
 
-/**
- * `f` for `f()` and `f<T>()?.()`. Unlike core's `calleeName`, a member callee has no name here.
- */
-export function calleeName(call: NodeOf<"CallExpression">): string | null {
-  const callee = stripTypeSyntax(call.callee);
-  return callee.type === "Identifier" ? callee.name : null;
-}
-
 /** Strips type syntax, `f<T>` instantiations and parentheses, and optional chains unless `chain` is false. */
 export function stripTypeSyntax<T extends Node | null | undefined>(node: T, chain = true) {
   return unwrapExpression(node, chain ? VALUE_AND_CHAIN_WRAPPERS : VALUE_WRAPPERS);
@@ -272,7 +260,7 @@ type Visit = (node: Node, parent: Node | undefined, key: string | undefined) => 
  * annotations and TS-only nodes. Without `nested`, it does not enter functions and class bodies
  * below the node it started at.
  */
-export function walk(
+export function walkValues(
   node: unknown,
   options: { nested: boolean },
   visit: Visit,
@@ -281,7 +269,7 @@ export function walk(
 ): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (const child of node) walk(child, options, visit, parent, key);
+    for (const child of node) walkValues(child, options, visit, parent, key);
     return;
   }
   const current = isNode(node) ? node : undefined;
@@ -294,7 +282,7 @@ export function walk(
   for (const [childKey, value] of Object.entries(node)) {
     if (SKIPPED_KEYS.has(childKey)) continue;
     if (value && typeof value === "object")
-      walk(value, options, visit, current ?? parent, childKey);
+      walkValues(value, options, visit, current ?? parent, childKey);
   }
 }
 

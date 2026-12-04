@@ -3,7 +3,15 @@ import type { RuleContext } from "../../../../../core/index.js";
 import { isClientOnlyNuxtHookCallback } from "../../../../../core/internal/doctor-helpers/nuxt-hooks.js";
 import { isDeferredVueWatcherCallback } from "../../../../../core/internal/doctor-helpers/watchers.js";
 import { isVueUseClientCallbackRegistration } from "../vueuse-callback-evidence.js";
-import { parentOf, type Node } from "../../../../../core/ast.js";
+import {
+  parentOf,
+  type Node,
+  calleeName,
+  propertyName,
+  memberName,
+  walk,
+  moduleExportName,
+} from "../../../../../core/ast.js";
 import { resolveSourceImport } from "./module-links.js";
 import {
   callerNuxt,
@@ -15,15 +23,11 @@ import {
   type Use,
 } from "./sources.js";
 import {
-  calleeName,
   declaredAtTopLevel,
   destructured,
   isReference,
   localEvidence,
-  propertyName,
-  staticMemberName,
   topLevelBinding,
-  walk,
 } from "./syntax.js";
 import { templateUses } from "./template-uses.js";
 
@@ -78,7 +82,7 @@ export function valueUses(trace: Trace, source: Source, expression: Node, root: 
       continue;
     }
     if (parent?.type !== "MemberExpression" || parent.object !== value) break;
-    if (!path.length || staticMemberName(parent) !== path[0]) return;
+    if (!path.length || memberName(parent) !== path[0]) return;
     value = parent;
     path = path.slice(1);
   }
@@ -130,7 +134,7 @@ export function valueUses(trace: Trace, source: Source, expression: Node, root: 
     !parent.computed &&
     object?.type === "ObjectExpression"
   ) {
-    const key = propertyName(parent.key);
+    const key = propertyName(parent);
     if (key) valueUses(trace, source, object, { name: root.name, path: [key, ...path] }, uses);
   }
 }
@@ -182,7 +186,7 @@ function injectionKey(
   if (specifier?.type !== "ImportSpecifier" && specifier?.type !== "ImportDefaultSpecifier")
     return null;
   const imported =
-    specifier.type === "ImportDefaultSpecifier" ? "default" : propertyName(specifier.imported);
+    specifier.type === "ImportDefaultSpecifier" ? "default" : moduleExportName(specifier.imported);
   const declaration = parentOf(specifier);
   const target = resolveSourceImport(
     ctx,
@@ -204,7 +208,7 @@ function injectionKey(
       )
         return injectionKey(ctx, target, declaration.init, depth + 1);
     for (const specifier of statement.specifiers)
-      if (propertyName(specifier.exported) === imported)
+      if (moduleExportName(specifier.exported) === imported)
         return injectionKey(ctx, target, specifier.local, depth + 1);
   }
   return null;

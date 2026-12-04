@@ -1,10 +1,9 @@
 import type { Declaration, ExportSpecifier, ImportDeclarationSpecifier, Program } from "oxc-parser";
 import type { TemplateRootNode } from "../../../../../core/index.js";
 import { TemplateNodeType, walkTemplate } from "../../../../../core/internal/template.js";
-import { moduleExportName } from "../composable-analysis/syntax.js";
 import { isNonReference, unwrap } from "../nuxt-config-ast.js";
 import { walkScriptLocal } from "../shared.js";
-import { staticString, type Node } from "../../../../../core/ast.js";
+import { staticString, type Node, moduleExportName } from "../../../../../core/ast.js";
 
 export const ALL_EXPORTS = "*";
 

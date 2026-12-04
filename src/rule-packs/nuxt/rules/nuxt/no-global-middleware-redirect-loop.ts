@@ -4,7 +4,6 @@ import { propertyName, unwrap } from "./nuxt-config-ast.js";
 import type { CallExpression, ExportDefaultDeclarationKind, Program } from "oxc-parser";
 import { createRule, resolveSameFile, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 import {
   isFunctionNode,
   isNodeOf,
@@ -13,6 +12,7 @@ import {
   staticString,
   type FunctionNode,
   type Node,
+  moduleExportName,
 } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/no-global-middleware-redirect-loop";
