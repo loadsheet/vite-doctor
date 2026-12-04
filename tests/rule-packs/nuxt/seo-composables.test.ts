@@ -35,6 +35,7 @@ test.each([
   ],
   ["meta built elsewhere", `{ meta: headMeta }`],
   ["meta names useSeoMeta does not own", `{ meta: [{ name: 'keywords', content: 'nuxt' }] }`],
+  ["a computed meta key", `{ [meta]: [{ name: 'description', content: 'Docs' }] }`],
   ["a getter returning a title alone", `() => ({ title: t.value.seoTitle })`],
   ["SEO meta in a dead ternary branch", `() => false ? ${seo} : ${title}`],
   ["SEO meta in a dead if branch", `() => { if (!true) return ${seo}; return ${title} }`],
