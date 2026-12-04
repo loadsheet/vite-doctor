@@ -5,6 +5,7 @@ import {
   findLocalStateWrites,
   findSharedStateWrites,
   findThisWrites,
+  memberName,
   ownPropertyName,
   rebindsThis,
   type SharedStateWrite,
@@ -297,11 +298,7 @@ function recordReplacement(
     member = parentOf(receiver);
   }
   if (member?.type !== "MemberExpression" || member.object !== receiver) return;
-  const name = ownPropertyName({
-    type: "Property",
-    key: member.property,
-    computed: member.computed,
-  });
+  const name = memberName(member);
   let expression: Node = member;
   let parent = parentOf(expression);
   while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === expression) {

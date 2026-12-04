@@ -3,9 +3,9 @@ import {
   assignmentOf,
   memberName,
   ownPropertyName,
-  parentIndex,
   type LocalStateWrite,
 } from "../../../../../core/internal/shared-state-writes.js";
+import { parentIndex } from "../../../../../core/internal/shared-state-sources.js";
 import {
   isNode,
   scopeNode,

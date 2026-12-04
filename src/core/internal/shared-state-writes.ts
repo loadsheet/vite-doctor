@@ -1,14 +1,38 @@
-import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { ImportGraph, RuleContext, SourceRange } from "../primitives.js";
-import { analyzeScript, type ScopeVariable, type ScriptScope } from "./script-scope.js";
-import { createVueScriptForParsing, parseSfcFile } from "./sfc.js";
+import {
+  declaredVariables,
+  isFunctionNode,
+  isNode,
+  parentOf as linkedParentOf,
+  scopeNode,
+  TYPE_AND_PARENS,
+  unwrapExpression,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../ast.js";
+import type { ScopeVariable, ScriptScope } from "./script-scope.js";
+import {
+  isModuleVariable,
+  isTransparent,
+  loadSource,
+  moduleValueNames,
+  NUXT_IMPORTS,
+  parentIndex,
+  scanImports,
+  unresolvedIds,
+  usesAutoImport,
+  type Entry,
+  type ExportSlot,
+  type ImportedRoot,
+  type LoadedSource,
+  type ParentLookup,
+} from "./shared-state-sources.js";
 import {
   templateAstFromDescriptor,
   templateExpressionReferences,
   walkTemplateExpressions,
 } from "./template.js";
-import type { AnyNode } from "../rule-authoring.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 /** Shared reactive state exported by a module, as other files import it. */
 export interface SharedStateBinding {
@@ -51,31 +75,20 @@ export interface SharedStateWrite {
   byName?: boolean;
 }
 
+/** An assignment or the head of a `for (x in y)` and `for (x of y)` loop: what writes its `left`. */
+type Assignment = NodeOf<"AssignmentExpression" | "ForInStatement" | "ForOfStatement">;
+
 export interface LocalStateWrite extends SharedStateWrite {
   node: Node;
   targetNode: Node;
-  assignment?: Node;
-  enclosingFunction?: Node;
+  assignment?: Assignment;
+  enclosingFunction?: FunctionNode;
 }
 
-type Node = AnyNode;
-type ParentOf = (node: Node) => Node;
 export type PropertyPath = readonly (string | null)[];
 type CollectionAt = (path: PropertyPath) => "array" | "map" | "set" | undefined;
-type IsGlobal = (id: Node) => boolean;
-
-/** How a reference reaches the state: through a namespace member, a call, or both. */
-interface Entry {
-  slot?: ExportSlot;
-  namespace?: boolean;
-  call: boolean;
-}
-
-interface ExportSlot {
-  file: string;
-  name: string;
-  origins: Array<{ slot: ExportSlot; namespace: boolean }>;
-}
+type Identifier = NodeOf<"Identifier">;
+type IsGlobal = (id: Identifier) => boolean;
 
 const ARRAY_MUTATORS = new Set([
   "push",
@@ -90,16 +103,6 @@ const ARRAY_MUTATORS = new Set([
 ]);
 const MAP_MUTATORS = new Set(["set", "delete", "clear"]);
 const SET_MUTATORS = new Set(["add", "delete", "clear"]);
-const WRAPPERS = new Set([
-  "TSNonNullExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-  "ParenthesizedExpression",
-]);
-const SCRIPT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const NUXT_IMPORTS = "#imports";
-
 /**
  * Direct writes to `binding` in the files that import it, following unambiguous re-exports: assignments,
  * `++`/`--`, `delete`, known collection mutations, and builtin `Object.assign`, in script and in
@@ -112,6 +115,39 @@ export async function findSharedStateWrites(
   binding: SharedStateBinding,
 ): Promise<SharedStateWrite[]> {
   const writes = new Map<string, SharedStateWrite>();
+  const sources = new Map<string, Promise<LoadedSource | undefined>>();
+  const sourceOf = (file: string) => {
+    let loading = sources.get(file);
+    if (!loading) sources.set(file, (loading = loadSource(ctx, file)));
+    return loading;
+  };
+  for (const write of await writesThroughImports(ctx, graph, binding, sourceOf))
+    writes.set(`${write.file}:${write.range.start}`, write);
+  const { autoImports } = binding;
+  if (autoImports) {
+    for (const file of graph.files) {
+      if (file === binding.file) continue;
+      const candidates = [...autoImports.names(file)];
+      if (!candidates.length) continue;
+      const text = ctx.fs.readText(file);
+      const names = candidates.filter((name) => text?.includes(name));
+      if (!names.length) continue;
+      const source = await sourceOf(file);
+      if (source) addAutoImportWrites(ctx, source, names, binding, autoImports, writes);
+    }
+  }
+  return [...writes.values()].sort((a, b) =>
+    a.file === b.file ? a.range.start - b.range.start : a.file < b.file ? -1 : 1,
+  );
+}
+
+/** The writes in the files that import `binding`, following re-exports through their slots. */
+async function writesThroughImports(
+  ctx: RuleContext,
+  graph: ImportGraph,
+  binding: SharedStateBinding,
+  sourceOf: (file: string) => Promise<LoadedSource | undefined>,
+): Promise<SharedStateWrite[]> {
   const slots = new Map<string, ExportSlot>();
   const pending: ExportSlot[] = [];
   const exportSlot = (file: string, name: string) => {
@@ -125,10 +161,8 @@ export async function findSharedStateWrites(
   };
   const owner = exportSlot(binding.file, binding.exportName);
   const consumers: Array<() => SharedStateWrite[]> = [];
-  const sources = new Map<string, Promise<LoadedSource | undefined>>();
   const importers = new Map<string, Map<string, Set<string>>>();
-  while (pending.length) {
-    const target = pending.pop()!;
+  for (let target = pending.pop(); target; target = pending.pop()) {
     let byImporter = importers.get(target.file);
     if (!byImporter) {
       importers.set(target.file, (byImporter = new Map()));
@@ -140,9 +174,7 @@ export async function findSharedStateWrites(
       }
     }
     for (const [file, specifiers] of byImporter) {
-      let loading = sources.get(file);
-      if (!loading) sources.set(file, (loading = loadSource(ctx, file)));
-      const source = await loading;
+      const source = await sourceOf(file);
       if (!source) continue;
       const scan = scanImports(
         source,
@@ -155,79 +187,46 @@ export async function findSharedStateWrites(
         consumers.push(() => writesInFile(ctx, source, scan, owner, binding));
     }
   }
-  for (const collect of consumers)
-    for (const write of collect()) writes.set(`${write.file}:${write.range.start}`, write);
-  const autoImports = binding.autoImports;
-  if (autoImports) {
-    const call = binding.access === "call";
-    for (const file of graph.files) {
-      if (file === binding.file) continue;
-      const candidates = [...autoImports.names(file)];
-      if (!candidates.length) continue;
-      const text = ctx.fs.readText(file);
-      const names = candidates.filter((name) => text?.includes(name));
-      if (!names.length) continue;
-      let loading = sources.get(file);
-      if (!loading) sources.set(file, (loading = loadSource(ctx, file)));
-      const source = await loading;
-      if (!source) continue;
-      for (const name of names) {
-        const implicit =
-          usesAutoImport(source, name, "implicit") && autoImports.resolve(file, name, "implicit");
-        const explicit =
-          usesAutoImport(source, name, "explicit") && autoImports.resolve(file, name, "explicit");
-        if (!implicit && !explicit) continue;
-        const alias: ExportSlot = { file: NUXT_IMPORTS, name, origins: [] };
-        const imported = explicit
-          ? scanImports(source, new Set([NUXT_IMPORTS]), alias, call, () => {})
-          : [];
-        const found = writesInFile(
-          ctx,
-          source,
-          imported,
-          alias,
-          binding,
-          implicit ? name : undefined,
-        );
-        for (const write of found) {
-          const key = `${write.file}:${write.range.start}`;
-          if (implicit === "by-name") {
-            if (!writes.has(key)) writes.set(key, { ...write, byName: true });
-          } else writes.set(key, write);
-        }
-      }
-    }
-  }
-  return [...writes.values()].sort((a, b) =>
-    a.file === b.file ? a.range.start - b.range.start : a.file < b.file ? -1 : 1,
-  );
+  return consumers.flatMap((collect) => collect());
 }
 
-/** Whether `source` reaches `name` with no import or declaration, or imports it from `#imports`. */
-function usesAutoImport(
+/** Writes through the names Nuxt auto-imports, added to `writes` unless a precise write exists. */
+function addAutoImportWrites(
+  ctx: RuleContext,
   source: LoadedSource,
-  name: string,
-  kind: "implicit" | "explicit",
-): boolean {
-  return [source.script, source.setup].some((scope) =>
-    kind === "implicit"
-      ? scope?.scopeManager.globalScope?.through.some(
-          (reference) => reference.identifier.name === name && reference.isValueReference,
-        )
-      : (scope?.ast.body as Node[] | undefined)?.some(
-          (statement) =>
-            statement.type === "ImportDeclaration" &&
-            statement.importKind !== "type" &&
-            statement.source.value === NUXT_IMPORTS &&
-            statement.specifiers.some(
-              (specifier: Node) =>
-                specifier.importKind !== "type" &&
-                (specifier.type === "ImportNamespaceSpecifier" ||
-                  (specifier.type === "ImportSpecifier" &&
-                    exportedName(specifier.imported) === name)),
-            ),
-        ),
-  );
+  names: readonly string[],
+  binding: SharedStateBinding,
+  autoImports: NonNullable<SharedStateBinding["autoImports"]>,
+  writes: Map<string, SharedStateWrite>,
+): void {
+  const { file } = source;
+  for (const name of names) {
+    const implicit =
+      usesAutoImport(source, name, "implicit") && autoImports.resolve(file, name, "implicit");
+    const explicit =
+      usesAutoImport(source, name, "explicit") && autoImports.resolve(file, name, "explicit");
+    if (!implicit && !explicit) continue;
+    const alias: ExportSlot = { file: NUXT_IMPORTS, name, origins: [] };
+    const imported = explicit
+      ? scanImports(source, new Set([NUXT_IMPORTS]), alias, binding.access === "call", () => {})
+      : [];
+    const found = writesInFile(ctx, source, imported, alias, binding, implicit ? name : undefined);
+    for (const write of found) {
+      const key = `${write.file}:${write.range.start}`;
+      if (implicit === "by-name") {
+        if (!writes.has(key)) writes.set(key, { ...write, byName: true });
+      } else writes.set(key, write);
+    }
+  }
+}
+
+/** An identifier that no declaration in `scope` binds, so it reads a global. */
+function isUnbound(scope: ScriptScope, id: Node): boolean {
+  return !scope.references.get(id)?.resolved?.defs.length;
+}
+
+function isGlobalIn(scope: ScriptScope): IsGlobal {
+  return (id) => isUnbound(scope, id);
 }
 
 /** Direct writes through `this` in `fn`, outside nested functions that rebind it. */
@@ -236,13 +235,13 @@ export function findThisWrites(
   file: string,
   text: string,
   scope: ScriptScope,
-  fn: Node,
+  fn: FunctionNode,
   collectionAt: CollectionAt,
 ): SharedStateWrite[] {
-  const parentOf = parentIndex(scope);
-  const isGlobal = (id: Node) => !scope.references.get(id)?.resolved?.defs.length;
+  const parents = parentIndex(scope);
+  const isGlobal = isGlobalIn(scope);
   return thisExpressions(fn.body, scope.visitorKeys).flatMap((self) => {
-    const write = classifyWrite(self, parentOf, "reactive", false, collectionAt, isGlobal);
+    const write = classifyWrite(self, parents, "reactive", false, collectionAt, isGlobal);
     return write ? [toWrite(ctx, file, text, write, "script")] : [];
   });
 }
@@ -260,15 +259,15 @@ export function findLocalStateWrites(
   shape: SharedStateBinding["shape"],
   collectionAt: CollectionAt,
 ): LocalStateWrite[] {
-  const parentOf = parentIndex(scope);
-  const isGlobal = (id: Node) => !scope.references.get(id)?.resolved?.defs.length;
+  const parents = parentIndex(scope);
+  const isGlobal = isGlobalIn(scope);
   const writes: LocalStateWrite[] = [];
   const add = (write: ClassifiedWrite | undefined) => {
     if (!write) return;
-    let enclosing = parentOf(write.node);
-    while (enclosing && !/Function(?:Declaration|Expression)$/.test(enclosing.type)) {
+    let enclosing = parents(write.node);
+    while (enclosing && !isFunctionNode(enclosing)) {
       if (enclosing.type === "PropertyDefinition" || enclosing.type === "ClassBody") return;
-      enclosing = parentOf(enclosing);
+      enclosing = parents(enclosing);
     }
     writes.push({
       ...toWrite(ctx, file, text, write, "script"),
@@ -280,36 +279,41 @@ export function findLocalStateWrites(
   };
   for (const reference of variable.references) {
     if (reference.init) continue;
-    add(classifyWrite(reference.identifier, parentOf, shape, false, collectionAt, isGlobal));
+    add(
+      classifyWrite(scopeNode(reference.identifier), parents, shape, false, collectionAt, isGlobal),
+    );
   }
   if (shape !== "reactive") return writes;
   for (const definition of variable.defs) {
-    const literal = unwrapExpression(
-      unwrapExpression((definition.node as Node)?.init, TYPE_AND_PARENS)?.arguments?.[0],
-      TYPE_AND_PARENS,
-    );
+    const declarator = scopeNode(definition.node);
+    if (declarator.type !== "VariableDeclarator") continue;
+    const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
+    if (init?.type !== "CallExpression" && init?.type !== "NewExpression") continue;
+    const literal = unwrapExpression(init.arguments.at(0), TYPE_AND_PARENS);
     if (literal?.type !== "ObjectExpression") continue;
     for (const property of literal.properties) {
-      if (property.type !== "Property" || property.value?.type !== "FunctionExpression") continue;
+      if (property.type !== "Property" || property.value.type !== "FunctionExpression") continue;
       for (const self of thisExpressions(property.value.body, scope.visitorKeys))
-        add(classifyWrite(self, parentOf, "reactive", false, collectionAt, isGlobal));
+        add(classifyWrite(self, parents, "reactive", false, collectionAt, isGlobal));
     }
   }
   return writes;
 }
 
 /** `this` in a function body, outside nested functions that rebind it. */
-function thisExpressions(body: Node, keys: ScriptScope["visitorKeys"]): Node[] {
-  const found: Node[] = [];
-  const stack: Node[] = [body];
-  while (stack.length) {
-    const node = stack.pop();
+function thisExpressions(
+  body: Node | null,
+  keys: ScriptScope["visitorKeys"],
+): NodeOf<"ThisExpression">[] {
+  const found: NodeOf<"ThisExpression">[] = [];
+  const stack: Node[] = body ? [body] : [];
+  for (let node = stack.pop(); node; node = stack.pop()) {
     if (node.type === "ThisExpression") found.push(node);
     if (rebindsThis(node)) continue;
     for (const key of keys[node.type] ?? []) {
-      const value = node[key];
+      const value: unknown = Reflect.get(node, key);
       for (const child of Array.isArray(value) ? value : [value])
-        if (child && typeof child.type === "string") stack.push(child);
+        if (isNode(child)) stack.push(child);
     }
   }
   return found;
@@ -324,29 +328,33 @@ export function rebindsThis(node: Node): boolean {
 }
 
 /** Only literal initializers and unshadowed collection constructors establish a receiver kind. */
-export function stateCollections(scope: ScriptScope, initialValue: Node): CollectionAt {
+export function stateCollections(
+  scope: ScriptScope,
+  initialValue: Node | null | undefined,
+): CollectionAt {
   return (path) => {
-    let value = unwrapExpression(initialValue, TYPE_AND_PARENS);
+    let value: Node | null | undefined = unwrapExpression(initialValue, TYPE_AND_PARENS);
     for (const key of path) {
       if (key === null) return undefined;
       if (value?.type === "ArrayExpression" && /^(0|[1-9]\d*)$/.test(key)) {
-        if (value.elements.some((item: Node) => item?.type === "SpreadElement")) return undefined;
-        value = unwrapExpression(value.elements[Number(key)], TYPE_AND_PARENS);
+        if (value.elements.some((item) => item?.type === "SpreadElement")) return undefined;
+        value = unwrapExpression(value.elements.at(Number(key)), TYPE_AND_PARENS);
         continue;
       }
       if (value?.type !== "ObjectExpression") return undefined;
-      let propertyValue: Node;
+      let propertyValue: Node | undefined;
       for (const property of value.properties) {
         const name =
           property.type === "Property" ? propertyName(property.key, property.computed) : null;
-        if (name === null || name === key)
-          propertyValue = name !== null && property.kind === "init" ? property.value : undefined;
+        if (property.type !== "Property" || name === null) propertyValue = undefined;
+        else if (name === key)
+          propertyValue = property.kind === "init" ? property.value : undefined;
       }
       value = unwrapExpression(propertyValue, TYPE_AND_PARENS);
     }
     if (value?.type === "ArrayExpression") return "array";
-    if (value?.type !== "NewExpression" || value.callee?.type !== "Identifier") return undefined;
-    if (scope.references.get(value.callee)?.resolved?.defs.length) return undefined;
+    if (value?.type !== "NewExpression" || value.callee.type !== "Identifier") return undefined;
+    if (!isUnbound(scope, value.callee)) return undefined;
     switch (value.callee.name) {
       case "Array":
         return "array";
@@ -354,119 +362,10 @@ export function stateCollections(scope: ScriptScope, initialValue: Node): Collec
         return "map";
       case "Set":
         return "set";
+      default:
+        return undefined;
     }
   };
-}
-
-interface LoadedSource {
-  file: string;
-  text: string;
-  script?: ScriptScope;
-  setup?: ScriptScope;
-  descriptor?: SFCDescriptor;
-}
-
-async function loadSource(ctx: RuleContext, file: string): Promise<LoadedSource | undefined> {
-  const text = ctx.fs.readText(file);
-  if (text === undefined) return undefined;
-  if (file.endsWith(".vue")) {
-    const { descriptor } = await parseSfcFile(file, text);
-    const parseBlock = (block: SFCDescriptor["script"]) => {
-      if (!block || block.src) return undefined;
-      const script = createVueScriptForParsing({ script: block }, text);
-      return (
-        analyzeScript(script.text, script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts") ??
-        undefined
-      );
-    };
-    return {
-      file,
-      text,
-      script: parseBlock(descriptor.script),
-      setup: parseBlock(descriptor.scriptSetup),
-      descriptor,
-    };
-  }
-  if (!SCRIPT_RE.test(file)) return undefined;
-  const scope = analyzeScript(text, /\.[jt]sx$/.test(file) ? "tsx" : "ts");
-  return scope ? { file, text, script: scope } : undefined;
-}
-
-interface ImportedRoot {
-  variable: ScopeVariable;
-  scope: ScriptScope;
-  entry: Entry;
-}
-
-function scanImports(
-  source: LoadedSource,
-  specifiers: ReadonlySet<string>,
-  slot: ExportSlot,
-  call: boolean,
-  forward: (name: string, namespace: boolean) => void,
-): ImportedRoot[] {
-  const imported: ImportedRoot[] = [];
-  const { script, setup } = source;
-  const scanForwarding = (id: Node, parentOf: ParentOf, namespace: boolean) => {
-    const parent = parentOf(id);
-    if (
-      parent?.type === "ExportSpecifier" &&
-      parent.local === id &&
-      parent.exportKind !== "type" &&
-      parentOf(parent)?.exportKind !== "type"
-    )
-      forward(exportedName(parent.exported), namespace);
-    let outer = parent;
-    while (outer && WRAPPERS.has(outer.type)) outer = parentOf(outer);
-    if (
-      outer?.type === "ExportDefaultDeclaration" &&
-      unwrapExpression(outer.declaration, TYPE_AND_PARENS) === id
-    )
-      forward("default", namespace);
-  };
-  for (const scope of [script, setup]) {
-    if (!scope) continue;
-    const parentOf = parentIndex(scope);
-    const explicit = explicitExports(scope);
-    const stars = (scope.ast.body as Node[]).filter(isStarExport);
-    for (const statement of scope.ast.body as Node[]) {
-      if (!specifiers.has(statement.source?.value)) continue;
-      if (statement.type === "ImportDeclaration" && statement.importKind !== "type") {
-        for (const specifier of statement.specifiers ?? []) {
-          if (specifier.importKind === "type") continue;
-          const namespace = specifier.type === "ImportNamespaceSpecifier";
-          if (!namespace && importedName(specifier) !== slot.name) continue;
-          for (const variable of scope.scopeManager.getDeclaredVariables(specifier)) {
-            imported.push({ variable, scope, entry: { slot, namespace, call } });
-            for (const reference of variable.references)
-              scanForwarding(reference.identifier, parentOf, namespace);
-            if (script && scope === setup)
-              for (const id of unresolvedIds(script, variable.name))
-                scanForwarding(id, parentIndex(script), namespace);
-          }
-        }
-      } else if (statement.type === "ExportNamedDeclaration" && statement.exportKind !== "type") {
-        for (const specifier of statement.specifiers ?? [])
-          if (specifier.exportKind !== "type" && exportedName(specifier.local) === slot.name)
-            forward(exportedName(specifier.exported), false);
-      } else if (statement.type === "ExportAllDeclaration" && statement.exportKind !== "type") {
-        if (statement.exported) forward(exportedName(statement.exported), true);
-        else if (stars.length === 1 && slot.name !== "default" && !explicit.has(slot.name))
-          forward(slot.name, false);
-      }
-    }
-  }
-  return imported;
-}
-
-function importedName(specifier: Node): string {
-  return specifier.type === "ImportDefaultSpecifier" ? "default" : exportedName(specifier.imported);
-}
-
-function* unresolvedIds(scope: ScriptScope, name: string): Iterable<Node> {
-  for (const reference of scope.scopeManager.globalScope?.through ?? [])
-    if (reference.isValueReference && reference.identifier.name === name)
-      yield reference.identifier;
 }
 
 function writesInFile(
@@ -483,28 +382,30 @@ function writesInFile(
   const scriptNames = moduleValueNames(script);
   const setupNames = moduleValueNames(setup);
   const hoistedSetupNames = new Set<string>();
-  for (const statement of (setup?.ast.body ?? []) as Node[]) {
+  for (const statement of setup?.ast.body ?? []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    for (const specifier of statement.specifiers ?? [])
-      if (specifier.importKind !== "type") hoistedSetupNames.add(specifier.local.name);
+    for (const specifier of statement.specifiers)
+      if (specifier.type !== "ImportSpecifier" || specifier.importKind !== "type")
+        hoistedSetupNames.add(specifier.local.name);
   }
   const collectionAt = binding.collectionAt ?? (() => undefined);
 
   const visitReference = (id: Node, entry: Entry, scope: ScriptScope) => {
-    const parentOf = parentIndex(scope);
-    const match = rootFrom(id, entry, parentOf, owner);
+    const parents = parentIndex(scope);
+    const match = rootFrom(id, entry, parents, owner);
     if (!match) return;
     const { root } = match;
-    const isGlobal = (name: Node) =>
-      !scope.references.get(name)?.resolved?.defs.length &&
-      !(scope === setup ? scriptNames : hoistedSetupNames).has(name.name);
-    const write = classifyWrite(root, parentOf, binding.shape, false, collectionAt, isGlobal);
+    const isGlobal: IsGlobal = (name) =>
+      isUnbound(scope, name) && !(scope === setup ? scriptNames : hoistedSetupNames).has(name.name);
+    const write = classifyWrite(root, parents, binding.shape, false, collectionAt, isGlobal);
     if (write) writes.push(toWrite(ctx, file, text, write, "script"));
     if (!entry.call) return;
-    const declarator = parentOf(root);
+    const declarator = parents(root);
     if (declarator?.type !== "VariableDeclarator" || declarator.init !== root) return;
-    if (declarator.id?.type !== "Identifier" || parentOf(declarator)?.kind !== "const") return;
-    for (const derived of scope.scopeManager.getDeclaredVariables(declarator))
+    const declaration = parents(declarator);
+    if (declarator.id.type !== "Identifier" || declaration?.type !== "VariableDeclaration") return;
+    if (declaration.kind !== "const") return;
+    for (const derived of declaredVariables(scope, declarator))
       visitRoots(derived, { call: false }, scope);
   };
 
@@ -519,17 +420,14 @@ function writesInFile(
         for (const id of unresolvedIds(script, variable.name)) visitReference(id, entry, script);
     }
     for (const reference of variable.references)
-      if (!reference.init) visitReference(reference.identifier, entry, scope);
+      if (!reference.init) visitReference(scopeNode(reference.identifier), entry, scope);
   };
 
   if (implicitName) {
     const call = binding.access === "call";
     for (const scope of [script, setup]) {
-      for (const reference of scope?.scopeManager.globalScope?.through ?? []) {
-        if (reference.identifier.name !== implicitName || !reference.isValueReference) continue;
-        if (scope === setup && scriptNames.has(implicitName)) continue;
-        visitReference(reference.identifier, { call }, scope!);
-      }
+      if (!scope || (scope === setup && scriptNames.has(implicitName))) continue;
+      for (const id of unresolvedIds(scope, implicitName)) visitReference(id, { call }, scope);
     }
   }
 
@@ -550,57 +448,6 @@ function writesInFile(
   return writes;
 }
 
-function moduleValueNames(scope: ScriptScope | undefined): Set<string> {
-  return new Set(
-    scope?.scopeManager.scopes.flatMap((lexical) =>
-      lexical.variables
-        .filter(
-          (variable) =>
-            isModuleVariable(variable) &&
-            variable.isValueVariable &&
-            variable.defs.some(
-              (definition) =>
-                definition.type !== "ImportBinding" ||
-                ((definition.parent as Node).importKind !== "type" &&
-                  (definition.node as Node).importKind !== "type"),
-            ),
-        )
-        .map((variable) => variable.name),
-    ),
-  );
-}
-
-function isStarExport(statement: Node): boolean {
-  return (
-    statement.type === "ExportAllDeclaration" &&
-    statement.exportKind !== "type" &&
-    !statement.exported
-  );
-}
-
-function explicitExports(scope: ScriptScope): Set<string> {
-  const names = new Set<string>();
-  for (const statement of scope.ast.body as Node[]) {
-    if (statement.exportKind === "type") continue;
-    if (statement.type === "ExportDefaultDeclaration") names.add("default");
-    if (statement.type === "ExportAllDeclaration" && statement.exported)
-      names.add(exportedName(statement.exported));
-    if (statement.type !== "ExportNamedDeclaration") continue;
-    for (const specifier of statement.specifiers ?? [])
-      if (specifier.exportKind !== "type") names.add(exportedName(specifier.exported));
-    const declaration = statement.declaration;
-    for (const node of declaration?.type === "VariableDeclaration"
-      ? declaration.declarations
-      : declaration
-        ? [declaration]
-        : [])
-      for (const variable of scope.scopeManager.getDeclaredVariables(node))
-        names.add(variable.name);
-    if (declaration?.id?.name) names.add(declaration.id.name);
-  }
-  return names;
-}
-
 function templateWrites(
   ctx: RuleContext,
   source: LoadedSource,
@@ -614,17 +461,17 @@ function templateWrites(
   walkTemplateExpressions(templateAstFromDescriptor(source.descriptor), (ast, locals, mode) => {
     const shadowed = mode === "handler" ? new Set([...locals, "$event"]) : locals;
     const references = templateExpressionReferences(ast).map(({ id }) => id);
-    const globals = new Set(references);
-    const isGlobal = (id: Node) =>
+    const globals = new Set<Node>(references);
+    const isGlobal: IsGlobal = (id) =>
       !shadowed.has(id.name) && !scriptNames.has(id.name) && globals.has(id);
     for (const id of references) {
       const entry = names.get(id.name);
       if (!entry || shadowed.has(id.name)) continue;
-      const match = rootFrom(id, entry, parentOf, owner);
+      const match = rootFrom(id, entry, linkedParentOf, owner);
       if (!match) continue;
       const write = classifyWrite(
         match.root,
-        parentOf,
+        linkedParentOf,
         shape,
         match.direct,
         collectionAt,
@@ -642,7 +489,7 @@ interface ClassifiedWrite {
   node: Node;
   target: Node;
   path: PropertyPath;
-  assignment?: Node;
+  assignment?: Assignment;
   assignedKeys?: readonly string[];
 }
 
@@ -652,7 +499,7 @@ interface ClassifiedWrite {
  */
 function classifyWrite(
   root: Node,
-  parentOf: ParentOf,
+  parents: ParentLookup,
   shape: SharedStateBinding["shape"],
   unwrapped: boolean,
   collectionAt: CollectionAt,
@@ -661,15 +508,17 @@ function classifyWrite(
 ): ClassifiedWrite | undefined {
   const segments: Array<string | null> = [];
   let node = root;
-  let parent: Node;
+  let lastMember: NodeOf<"MemberExpression"> | undefined;
+  let parent: Node | undefined;
   for (;;) {
-    parent = parentOf(node);
-    while (parent && WRAPPERS.has(parent.type)) {
+    parent = parents(node);
+    while (parent && isTransparent(parent)) {
       node = parent;
-      parent = parentOf(node);
+      parent = parents(node);
     }
     if (parent?.type !== "MemberExpression" || parent.object !== node) break;
     segments.push(memberName(parent));
+    lastMember = parent;
     node = parent;
   }
   let depth = segments.length;
@@ -682,7 +531,7 @@ function classifyWrite(
   const path = segments.slice(segments.length - depth);
   if (modelTarget && node === modelTarget && writable)
     return { kind: "v-model", node, target: node, path };
-  const assignment = writable && assignmentOf(node, parentOf);
+  const assignment = writable ? assignmentOf(node, parents) : undefined;
   if (assignment)
     return {
       kind: "assignment",
@@ -700,7 +549,7 @@ function classifyWrite(
     depth >= 1
   )
     return { kind: "delete", node: parent, target: node, path };
-  if (parent?.type === "CallExpression" && parent.callee === node && segments.length) {
+  if (parent?.type === "CallExpression" && parent.callee === node && lastMember) {
     const method = segments.at(-1);
     if (depth >= 1 && method) {
       const collection = collectionAt(segments.slice(segments.length - depth, -1));
@@ -712,14 +561,14 @@ function classifyWrite(
         return {
           kind: "mutating-call",
           node: parent,
-          target: unwrapExpression(node, TYPE_AND_PARENS).object,
+          target: lastMember.object,
           path: path.slice(0, -1),
         };
     }
   }
   if (
     parent?.type === "CallExpression" &&
-    parent.arguments[0] === node &&
+    parent.arguments.at(0) === node &&
     parent.arguments.length > 1 &&
     depth >= 0 &&
     isObjectAssign(parent.callee, isGlobal)
@@ -731,14 +580,15 @@ function classifyWrite(
       path,
       assignedKeys: path.length
         ? undefined
-        : [...new Set((parent.arguments as Node[]).slice(1).flatMap(objectLiteralKeys))],
+        : [...new Set(parent.arguments.slice(1).flatMap(objectLiteralKeys))],
     };
   return undefined;
 }
 
-export function assignmentOf(node: Node, parentOf: ParentOf): Node {
+/** What writes `node` when it is an assignment target, directly or inside a destructuring pattern. */
+export function assignmentOf(node: Node, parents: ParentLookup): Assignment | undefined {
   let target = node;
-  for (let parent = parentOf(target); parent; parent = parentOf(target)) {
+  for (let parent = parents(target); parent; parent = parents(target)) {
     if (
       parent.type === "AssignmentExpression" ||
       parent.type === "ForInStatement" ||
@@ -748,48 +598,50 @@ export function assignmentOf(node: Node, parentOf: ParentOf): Node {
     if (
       (parent.type === "AssignmentPattern" && parent.left === target) ||
       (parent.type === "RestElement" && parent.argument === target) ||
-      (parent.type === "ArrayPattern" && parent.elements.includes(target)) ||
+      (parent.type === "ArrayPattern" && parent.elements.some((element) => element === target)) ||
       (parent.type === "Property" &&
         parent.value === target &&
-        parentOf(parent)?.type === "ObjectPattern") ||
-      (parent.type === "ObjectPattern" && parent.properties.includes(target))
+        parents(parent)?.type === "ObjectPattern") ||
+      (parent.type === "ObjectPattern" && parent.properties.some((property) => property === target))
     )
       target = parent;
     else return undefined;
   }
+  return undefined;
 }
 
 /** Match export slots against the reference's actual member chain, not all possible paths. */
 function rootFrom(
   id: Node,
   entry: Entry,
-  parentOf: ParentOf,
+  parents: ParentLookup,
   owner: ExportSlot,
 ): { root: Node; direct: boolean } | undefined {
-  const memberOf = (node: Node, name: string): Node => {
-    const parent = parentOf(node);
-    if (
-      parent?.type === "MemberExpression" &&
+  const memberOf = (node: Node, name: string) => {
+    const parent = parents(node);
+    return parent?.type === "MemberExpression" &&
       parent.object === node &&
       memberName(parent) === name
-    )
-      return parent;
+      ? parent
+      : undefined;
   };
   const finish = (node: Node) => {
     const direct = node === id;
     if (!entry.call) return { root: node, direct };
-    const call = parentOf(node);
-    if (call?.type === "CallExpression" && call.callee === node) return { root: call, direct };
+    const call = parents(node);
+    return call?.type === "CallExpression" && call.callee === node
+      ? { root: call, direct }
+      : undefined;
   };
   if (!entry.slot) return finish(id);
   const first = entry.namespace ? memberOf(id, entry.slot.name) : id;
   if (!first) return undefined;
   if (entry.slot === owner) return finish(first);
 
-  const pending = [{ slot: entry.slot, node: first }];
+  const pending: Array<{ slot: ExportSlot; node: Node }> = [{ slot: entry.slot, node: first }];
   const visited = new Map<Node, Set<ExportSlot>>();
-  while (pending.length) {
-    const { slot, node } = pending.pop()!;
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const { slot, node } = next;
     if (slot === owner) {
       const match = finish(node);
       if (match) return match;
@@ -800,10 +652,11 @@ function rootFrom(
     if (slots.has(slot)) continue;
     slots.add(slot);
     for (const origin of slot.origins) {
-      const next = origin.namespace ? memberOf(node, origin.slot.name) : node;
-      if (next) pending.push({ slot: origin.slot, node: next });
+      const member = origin.namespace ? memberOf(node, origin.slot.name) : node;
+      if (member) pending.push({ slot: origin.slot, node: member });
     }
   }
+  return undefined;
 }
 
 function toWrite(
@@ -831,55 +684,38 @@ function offsetsOf(node: Node): [number, number] {
   return node.range ?? [node.start, node.end];
 }
 
-const parentIndexes = new WeakMap<ScriptScope, ParentOf>();
-
-export function parentIndex(scope: ScriptScope): ParentOf {
-  let index = parentIndexes.get(scope);
-  if (index) return index;
-  const parents = new WeakMap<object, Node>();
-  const keys = scope.visitorKeys;
-  const stack: Node[] = [scope.ast];
-  while (stack.length) {
-    const node = stack.pop();
-    for (const key of keys[node.type] ?? []) {
-      const value = node[key];
-      for (const child of Array.isArray(value) ? value : [value]) {
-        if (!child || typeof child.type !== "string") continue;
-        parents.set(child, node);
-        stack.push(child);
-      }
-    }
-  }
-  index = (node) => parents.get(node);
-  parentIndexes.set(scope, index);
-  return index;
-}
-
 function isObjectAssign(callee: Node, isGlobal: IsGlobal): boolean {
   return (
-    callee?.type === "MemberExpression" &&
-    callee.object?.type === "Identifier" &&
+    callee.type === "MemberExpression" &&
+    callee.object.type === "Identifier" &&
     callee.object.name === "Object" &&
     isGlobal(callee.object) &&
     memberName(callee) === "assign"
   );
 }
 
+/**
+ * The name a member access spells, such as `b` for `a.b`, `a["b"]` and `a[0]` (as `"0"`). Unlike
+ * core/ast `memberName`, a number key has a name and a template literal key does not.
+ */
 export function memberName(node: Node): string | null {
-  return propertyName(node.property, node.computed);
+  return node.type === "MemberExpression" ? propertyName(node.property, node.computed) : null;
 }
 
 function propertyName(property: Node, computed: boolean): string | null {
-  if (!computed && property?.type === "Identifier") return property.name;
-  if (property?.type === "Literal" && ["string", "number"].includes(typeof property.value))
+  if (!computed && property.type === "Identifier") return property.name;
+  if (
+    property.type === "Literal" &&
+    (typeof property.value === "string" || typeof property.value === "number")
+  )
     return String(property.value);
   return null;
 }
 
 function objectLiteralKeys(node: Node): string[] {
   const object = unwrapExpression(node, TYPE_AND_PARENS);
-  if (object?.type !== "ObjectExpression") return [];
-  return object.properties.flatMap((property: Node) => {
+  if (object.type !== "ObjectExpression") return [];
+  return object.properties.flatMap((property) => {
     if (property.type === "SpreadElement") return objectLiteralKeys(property.argument);
     const name = ownPropertyName(property);
     return name === null ? [] : [name];
@@ -898,12 +734,4 @@ export function ownPropertyName(property: Node): string | null {
   )
     return null;
   return name;
-}
-
-function exportedName(node: Node): string {
-  return node?.type === "Identifier" ? node.name : String(node?.value);
-}
-
-function isModuleVariable(variable: ScopeVariable): boolean {
-  return variable.scope.type === "module" || variable.scope.type === "global";
 }
