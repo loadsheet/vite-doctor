@@ -28,13 +28,6 @@ import { findStatementBinding } from "./script-index.js";
 // never called, and treats `import()` as the module instance every request shares. The flow is in
 // request-values-flow.ts, name resolution in request-values-bindings.ts.
 
-/** The three function node types, as a set of names for callers that test an untyped node. */
-export const FUNCTION_TYPES: ReadonlySet<string> = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
-
 export interface RequestValueSources {
   /** A node that is request data by itself, such as `useRoute()` or `getQuery(event)`. */
   isSource(node: Node): boolean;
