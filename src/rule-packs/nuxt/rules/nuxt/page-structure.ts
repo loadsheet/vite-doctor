@@ -21,12 +21,8 @@ import {
   inferNuxtAppSourceDirectory,
   readNuxtConfigFile,
 } from "./app-source-directory.js";
-import {
-  nuxtAppSources,
-  nuxtInventoryRoot,
-  toPosixPath,
-  type NuxtAppSource,
-} from "./file-classification.js";
+import { nuxtAppSources, nuxtInventoryRoot, type NuxtAppSource } from "./file-classification.js";
+import { toPosixPath } from "../../../../core/project-paths.js";
 import {
   ENVIRONMENT_OVERRIDE_KEYS,
   exportedConfigObject,

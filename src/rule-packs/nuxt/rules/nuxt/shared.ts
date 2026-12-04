@@ -20,6 +20,7 @@ import {
 import { parentOf, TYPE_PARENS_CHAIN, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export { createRule };
+export { toPosixPath } from "../../../../core/project-paths.js";
 export {
   findAncestor,
   namePattern,
@@ -39,7 +40,6 @@ export {
   nuxtPagePath,
   rendersOnServer,
   resolveSameFile,
-  toPosixPath,
   NUXT_APP_DIRS,
   type NuxtFileClass,
 } from "./file-classification.js";

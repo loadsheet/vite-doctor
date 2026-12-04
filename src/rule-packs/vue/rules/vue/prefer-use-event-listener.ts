@@ -3,6 +3,7 @@ import { createRule, namePattern, report } from "./shared.js";
 import { replaceableEventListeners } from "./resource-cleanup-evidence/index.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { isRecord } from "../../../../core/internal/utils.js";
+import { toPosixPath } from "../../../../core/project-paths.js";
 
 const RULE_ID = "vue/lifecycle/prefer-use-event-listener";
 const NUXT_CONFIG_FILES = [
@@ -156,8 +157,4 @@ function isNuxtVueRuntimeCandidate(path: string) {
     return false;
   if (path === "app.vue" || path === "app/app.vue") return true;
   return /^(app\/)?(components|composables|layouts|middleware|pages|plugins|utils)\//.test(path);
-}
-
-function toPosixPath(path: string) {
-  return path.replace(/\\/g, "/");
 }
