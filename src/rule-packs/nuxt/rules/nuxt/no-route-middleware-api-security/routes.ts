@@ -10,11 +10,11 @@ import {
   defaultExportOf,
   isFunctionNode,
   isNode,
+  moduleExportName,
   type FunctionNode,
   type Node,
 } from "../../../../../core/ast.js";
 import { parseScriptSync } from "../../../../../core/internal/script.js";
-import { exportedName } from "../../../../../core/internal/shared-state-sources.js";
 import { guardFunctionVerdict, guardStatement, guardVerdict, isGuardedFunction } from "./guards.js";
 import { FUNCTION_TYPES, hasFunctionBinding, hasHandlerBinding } from "./identity.js";
 import {
@@ -140,7 +140,7 @@ function routeDefinition(
     .find(({ specifier }) => specifier.local.name === callee.name);
   const named =
     imported?.specifier.type === "ImportSpecifier"
-      ? { source: imported.source, name: exportedName(imported.specifier.imported) }
+      ? { source: imported.source, name: moduleExportName(imported.specifier.imported) }
       : undefined;
   const directFrameworkImport =
     named !== undefined && HANDLER_FACTORY_SOURCES.includes(named.source);

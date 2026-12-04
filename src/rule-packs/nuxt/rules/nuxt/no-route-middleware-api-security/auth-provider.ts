@@ -1,9 +1,14 @@
 import type { RuleContext } from "../../../../../core/primitives.js";
 import type { Directive, Program, Statement } from "oxc-parser";
 import { dirname, join } from "pathe";
-import { defaultExportOf, isNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  defaultExportOf,
+  isNode,
+  moduleExportName,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { parseScriptSync } from "../../../../../core/internal/script.js";
-import { exportedName } from "../../../../../core/internal/shared-state-sources.js";
 import { toPosixPath } from "../shared.js";
 import { bindsName, isCurrentRequest, readProjectFile, resolveProjectModule } from "./modules.js";
 
@@ -103,7 +108,10 @@ function isPackageAuthMount(ctx: RuleContext, file: string, program: Program): b
   )
     return false;
   const [specifier] = statement.specifiers;
-  if (exportedName(specifier.local) !== "default" || exportedName(specifier.exported) !== "default")
+  if (
+    moduleExportName(specifier.local) !== "default" ||
+    moduleExportName(specifier.exported) !== "default"
+  )
     return false;
   const source = statement.source.value;
   const match = source.match(/^((?:@[^/]+\/)?[^/.#~@][^/]*)(\/.*)?$/);
@@ -272,7 +280,7 @@ function createsProvider(program: Program, name: string, exported = false): bool
       statement.specifiers.some(
         (specifier) =>
           specifier.exportKind !== "type" &&
-          exportedName(specifier.exported) === name &&
+          moduleExportName(specifier.exported) === name &&
           specifier.local.type === "Identifier" &&
           createsProvider(program, specifier.local.name),
       )
@@ -315,7 +323,7 @@ function isProviderBinding(
           statement.exportKind !== "type"
             ? statement.specifiers.flatMap((specifier) =>
                 specifier.exportKind !== "type" &&
-                exportedName(specifier.exported) === name &&
+                moduleExportName(specifier.exported) === name &&
                 specifier.local.type === "Identifier"
                   ? [specifier.local.name]
                   : [],
@@ -371,7 +379,7 @@ function reexportedName(
       : undefined;
   }
   const binding = node.specifiers.find(
-    (item) => item.exportKind !== "type" && exportedName(item.exported) === name,
+    (item) => item.exportKind !== "type" && moduleExportName(item.exported) === name,
   );
   return binding?.local.type === "Identifier" ? binding.local.name : undefined;
 }

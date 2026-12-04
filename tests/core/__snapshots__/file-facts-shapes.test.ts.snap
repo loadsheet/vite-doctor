@@ -31,7 +31,7 @@ exports[`File Facts record every import, export and call shape 1`] = `
     },
     {
       "line": 22,
-      "source": null,
+      "source": "./template",
     },
     {
       "line": 23,
@@ -54,7 +54,7 @@ exports[`File Facts record every import, export and call shape 1`] = `
       "kind": "value",
       "line": 6,
       "localName": "d",
-      "name": "d",
+      "name": "e",
       "source": undefined,
     },
     {
@@ -67,7 +67,7 @@ exports[`File Facts record every import, export and call shape 1`] = `
     {
       "kind": "value",
       "line": 7,
-      "localName": undefined,
+      "localName": "f",
       "name": "g",
       "source": "./re",
     },

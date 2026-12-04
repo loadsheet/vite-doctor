@@ -11,11 +11,10 @@ import type {
   NuxtProjectInfo,
   RuleFileSystem,
 } from "../primitives.js";
-import { isNode, staticString, walk, type NodeOf } from "../ast.js";
+import { isNode, moduleExportName, staticString, walk, type NodeOf } from "../ast.js";
 import { camelize, pascalCase, tagCandidates } from "./component-facts.js";
 import { sourceFacts } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
-import { exportedName } from "./shared-state-sources.js";
 import { NUXT_CLIENT_ONLY_TAG, nuxtDefaultSlotSsr } from "./sfc.js";
 import { createGraphIndex, type GraphIndex } from "./workspace-graph-index.js";
 
@@ -560,7 +559,7 @@ function collectUntrackedRegistryReferences(
         for (const specifier of node.specifiers) {
           if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
           const name =
-            specifier.type === "ImportSpecifier" ? exportedName(specifier.imported) : undefined;
+            specifier.type === "ImportSpecifier" ? moduleExportName(specifier.imported) : undefined;
           const local = specifier.local.name;
           if (name === "resolveComponent" && ["vue", "#imports"].includes(node.source.value))
             resolverNames.add(local);
@@ -587,7 +586,7 @@ function collectUntrackedRegistryReferences(
           add();
         } else {
           for (const specifier of node.specifiers)
-            if (specifier.exportKind !== "type") add(exportedName(specifier.local));
+            if (specifier.exportKind !== "type") add(moduleExportName(specifier.local));
         }
       }
     });
