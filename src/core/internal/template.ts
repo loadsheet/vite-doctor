@@ -1,7 +1,6 @@
 import { DecodingMode, EntityDecoder, htmlDecodeTree } from "entities/decode";
+import type { SFCDescriptor, SFCTemplateBlock } from "@vue/compiler-sfc";
 import type {
-  ScriptAstNode,
-  ScriptAstNodeOf,
   TemplateAstNode,
   TemplateAttributeNode,
   TemplateCommentNode,
@@ -17,7 +16,7 @@ import type {
 } from "../primitives.js";
 import { parseScriptSync } from "./script.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
-import { setParent } from "../ast.js";
+import { isNode, patternNames, setParent, type Node, type NodeOf } from "../ast.js";
 
 export const TemplateNodeType = {
   ROOT: 0,
@@ -33,7 +32,7 @@ export const TemplateNodeType = {
 /** Options for every SFC parse, so the AST does not depend on NODE_ENV. */
 export const SFC_TEMPLATE_PARSE_OPTIONS = { comments: true } as const;
 
-const KIND_BY_TYPE: Record<number, TemplateNodeKind> = {
+const KIND_BY_TYPE: Record<TemplateAstNode["type"], TemplateNodeKind> = {
   0: "root",
   1: "element",
   2: "text",
@@ -49,10 +48,13 @@ export const templateNodeKinds: ReadonlySet<string> = new Set(Object.values(KIND
 type TemplateHandler = (node: TemplateAstNode, parent: TemplateParentNode | undefined) => void;
 type TemplateHandlerTable = Partial<Record<string, TemplateHandler[]>>;
 
-export function templateAstFromDescriptor(descriptor: unknown): TemplateRootNode | null {
-  const template = (descriptor as { template?: { ast?: unknown; lang?: string } | null })?.template;
+export function templateAstFromDescriptor(
+  descriptor: Pick<SFCDescriptor, "template"> | undefined,
+): TemplateRootNode | null {
+  const template = descriptor?.template;
   if (!template?.ast) return null;
   if (template.lang && template.lang !== "html") return null;
+  // Boundary: the public template node types describe the compiler-dom nodes this AST is made of.
   return template.ast as TemplateRootNode;
 }
 
@@ -60,9 +62,10 @@ export function dispatchTemplate(root: TemplateRootNode, visitors: readonly Temp
   const table: TemplateHandlerTable = {};
   for (const visitor of visitors) {
     for (const key in visitor) {
-      const handler = (visitor as Record<string, unknown>)[key];
+      const handler: unknown = Reflect.get(visitor, key);
       if (typeof handler !== "function") continue;
-      const bound: TemplateHandler = (node, parent) => handler.call(visitor, node, parent);
+      const bound: TemplateHandler = (node, parent) =>
+        Reflect.apply(handler, visitor, [node, parent]);
       (table[key] ??= []).push(bound);
     }
   }
@@ -70,17 +73,23 @@ export function dispatchTemplate(root: TemplateRootNode, visitors: readonly Temp
   const ends: number[] = [];
   collectTemplateNodes(root, undefined, nodes, ends);
   const open: number[] = [];
+  const closeThrough = (limit: number) => {
+    for (let top = open.at(-1); top !== undefined && ends[top] <= limit; top = open.at(-1)) {
+      open.pop();
+      runExit(top);
+    }
+  };
   for (let index = 0; index < nodes.length; index++) {
-    while (open.length > 0 && ends[open.at(-1)!]! <= index) runExit(open.pop()!);
-    const [node, parent, kind] = nodes[index]!;
+    closeThrough(index);
+    const [node, parent, kind] = nodes[index];
     const handlers = table[kind];
     if (handlers) for (const handler of handlers) handler(node, parent);
     open.push(index);
   }
-  while (open.length > 0) runExit(open.pop()!);
+  closeThrough(Infinity);
 
   function runExit(index: number) {
-    const [node, parent, kind] = nodes[index]!;
+    const [node, parent, kind] = nodes[index];
     const handlers = table[`${kind}:exit`];
     if (handlers) for (const handler of handlers) handler(node, parent);
   }
@@ -93,7 +102,6 @@ function collectTemplateNodes(
   ends: number[],
 ) {
   const kind = KIND_BY_TYPE[node.type];
-  if (!kind) return;
   const index = nodes.push([node, parent, kind]) - 1;
   if (node.type === TemplateNodeType.ELEMENT) {
     for (const prop of node.props) collectTemplateNodes(prop, node, nodes, ends);
@@ -166,14 +174,26 @@ export function startTagEnd(element: TemplateElementNode, source: string): numbe
   return close === -1 || close > element.loc.end.offset ? element.loc.end.offset : close + 1;
 }
 
-const parsedExpressions = new WeakMap<TemplateExpressionNode, ScriptAstNode | null>();
+type CompilerRoot = NonNullable<SFCTemplateBlock["ast"]>;
+type CompilerElement = Extract<CompilerRoot["children"][number], { props: unknown }>;
+type CompilerDirective = Extract<CompilerElement["props"][number], { exp: unknown }>;
+/** compiler-core's expression node, which the public `TemplateExpressionNode` describes. */
+type CompilerExpression = Extract<NonNullable<CompilerDirective["exp"]>, { isStatic: boolean }>;
+
+/** The Babel AST compiler-sfc recorded for an expression: see `parseTemplateExpression`. */
+function babelAstOf(expression: TemplateExpressionNode): CompilerExpression["ast"] {
+  // Boundary: the public expression type leaves out compiler-core's `ast` field.
+  return (expression as CompilerExpression).ast;
+}
+
+const parsedExpressions = new WeakMap<TemplateExpressionNode, Node | null>();
 
 /**
  * compiler-sfc parses template expressions with Babel and records how: `ast` is `undefined` for
  * a whole `v-for`, a Program for multi-statement `v-on` handlers, an arrow function at offset 0
  * for `v-slot` and `v-for` aliases, and `false` when the expression is invalid.
  */
-export function parseTemplateExpression(expression: TemplateExpressionNode): ScriptAstNode | null {
+export function parseTemplateExpression(expression: TemplateExpressionNode): Node | null {
   const cached = parsedExpressions.get(expression);
   if (cached !== undefined) return cached;
   const parsed = parseExpression(expression);
@@ -181,13 +201,9 @@ export function parseTemplateExpression(expression: TemplateExpressionNode): Scr
   return parsed;
 }
 
-function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | null {
+function parseExpression(expression: TemplateExpressionNode): Node | null {
   if (expression.isStatic || !expression.content.trim()) return null;
-  const babel = (expression as { ast?: unknown }).ast as
-    | { type?: string; start?: number }
-    | null
-    | false
-    | undefined;
+  const babel = babelAstOf(expression);
   if (babel === undefined || babel === false) return null;
   if (babel && (babel.type === "Program" || babel.start === 0)) return null;
   const { content } = expression;
@@ -199,25 +215,24 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
       preserveParens: false,
     });
     if (result.errors.some((error) => error.severity === "Error")) return null;
-    const statement = result.program.body[0];
+    const statement = result.program.body.at(0);
     if (result.program.body.length !== 1 || statement?.type !== "ExpressionStatement") return null;
-    const root = statement.expression as unknown as ScriptAstNode;
-    shiftAndLink(root as unknown as Record<string, unknown>, undefined, (offset) =>
-      fileOffset(offset - 1),
-    );
+    const root = statement.expression;
+    shiftAndLink(root, undefined, (offset) => fileOffset(offset - 1));
     return root;
   } catch {
+    // A parser failure, or an expression nested too deeply to walk, leaves no usable AST.
     return null;
   }
 }
 
 /** The parameter pattern of a `v-slot` or `v-for` alias, which Vue leaves unparsed. */
-export function parseTemplateParameter(expression: TemplateExpressionNode): ScriptAstNode | null {
-  const arrow = templateParameterArrow(expression);
-  return arrow?.params.length === 1 ? arrow.params[0]! : null;
+export function parseTemplateParameter(expression: TemplateExpressionNode): Node | null {
+  const params = templateParameterArrow(expression)?.params;
+  return params?.length === 1 ? (params.at(0) ?? null) : null;
 }
 
-type ParameterArrow = ScriptAstNodeOf<"ArrowFunctionExpression">;
+type ParameterArrow = NodeOf<"ArrowFunctionExpression">;
 
 const parameterArrows = new WeakMap<TemplateExpressionNode, ParameterArrow | null>();
 
@@ -237,15 +252,14 @@ function parseParameterArrow(expression: TemplateExpressionNode): ParameterArrow
       sourceType: "module",
     });
     if (result.errors.some((error) => error.severity === "Error")) return null;
-    const statement = result.program.body[0];
+    const statement = result.program.body.at(0);
     const fn = statement?.type === "ExpressionStatement" ? statement.expression : null;
     if (fn?.type !== "ArrowFunctionExpression") return null;
     const fileOffset = contentFileOffsets(expression);
-    shiftAndLink(fn as unknown as Record<string, unknown>, undefined, (offset) =>
-      fileOffset(offset - 1),
-    );
+    shiftAndLink(fn, undefined, (offset) => fileOffset(offset - 1));
     return fn;
   } catch {
+    // A parser failure, or an alias nested too deeply to walk, leaves no usable pattern.
     return null;
   }
 }
@@ -253,8 +267,9 @@ function parseParameterArrow(expression: TemplateExpressionNode): ParameterArrow
 /** Inline event handlers may be a statement list instead of an expression. */
 function parseTemplateHandler(
   expression: TemplateExpressionNode,
-): { ast: ScriptAstNode; statementBody?: ScriptAstNode } | null {
-  if ((expression as { ast?: { type?: string } }).ast?.type !== "Program") {
+): { ast: Node; statementBody?: Node } | null {
+  const babel = babelAstOf(expression);
+  if (!babel || babel.type !== "Program") {
     const ast = parseTemplateExpression(expression);
     return ast && { ast };
   }
@@ -267,18 +282,14 @@ function parseTemplateHandler(
       sourceType: "module",
     });
     if (result.errors.some((error) => error.severity === "Error")) return null;
-    const statement = result.program.body[0];
+    const statement = result.program.body.at(0);
     const root = statement?.type === "ExpressionStatement" ? statement.expression : undefined;
     if (root?.type !== "ArrowFunctionExpression" || root.body.type !== "BlockStatement")
       return null;
-    shiftAndLink(root as unknown as Record<string, unknown>, undefined, (offset) =>
-      fileOffset(offset - prefix.length),
-    );
-    return {
-      ast: root as unknown as ScriptAstNode,
-      statementBody: root.body as unknown as ScriptAstNode,
-    };
+    shiftAndLink(root, undefined, (offset) => fileOffset(offset - prefix.length));
+    return { ast: root, statementBody: root.body };
   } catch {
+    // A parser failure, or a handler nested too deeply to walk, leaves no usable AST.
     return null;
   }
 }
@@ -300,10 +311,10 @@ function contentFileOffsets(expression: TemplateExpressionNode): (offset: number
   if (!decoded) return (offset) => loc.start.offset + Math.max(raw.indexOf(content), 0) + offset;
   return (offset) =>
     offset < 0
-      ? loc.start.offset + decoded[0]! + offset
+      ? loc.start.offset + decoded[0] + offset
       : offset > content.length
-        ? loc.start.offset + decoded[content.length]! + offset - content.length
-        : loc.start.offset + decoded[offset]!;
+        ? loc.start.offset + decoded[content.length] + offset - content.length
+        : loc.start.offset + decoded[offset];
 }
 
 /** The decoded expression text between two file offsets of nodes parsed from `expression`. */
@@ -338,7 +349,7 @@ function decodedOffsets(raw: string, content: string, mode: DecodingMode): numbe
     }
     if (!consumed) {
       consumed = 1;
-      decoded = raw[offset]!;
+      decoded = raw.charAt(offset);
     }
     if (!content.startsWith(decoded, start)) return undefined;
     for (let end = start + decoded.length; start < end; start++) offsets[start] = offset;
@@ -365,24 +376,29 @@ function mapForExpression(expression: TemplateExpressionNode, whole: TemplateExp
   return mapped;
 }
 
+/**
+ * Calls `visit` for each child of `node` that is a node, in visitor-key order. Keys in `skip` are
+ * left out.
+ */
+function eachChild(node: Node, visit: (child: Node) => void, skip?: ReadonlySet<string>) {
+  for (const key of getNodeVisitorKeys(node)) {
+    if (skip?.has(key)) continue;
+    const value: unknown = Reflect.get(node, key);
+    if (Array.isArray(value)) {
+      for (const child of value) if (isNode(child)) visit(child);
+    } else if (isNode(value)) visit(value);
+  }
+}
+
 function shiftAndLink(
-  node: Record<string, unknown>,
-  parent: unknown,
+  node: Node,
+  parent: Node | undefined,
   fileOffset: (offset: number) => number,
 ) {
-  if (typeof node.start === "number") node.start = fileOffset(node.start);
-  if (typeof node.end === "number") node.end = fileOffset(node.end);
+  node.start = fileOffset(node.start);
+  node.end = fileOffset(node.end);
   if (parent) setParent(node, parent);
-  for (const key of getNodeVisitorKeys(node as { type?: string } & Record<string, unknown>)) {
-    const value = node[key];
-    if (Array.isArray(value)) {
-      for (const child of value)
-        if (child && typeof child === "object" && typeof child.type === "string")
-          shiftAndLink(child, node, fileOffset);
-    } else if (value && typeof value === "object" && typeof (value as any).type === "string") {
-      shiftAndLink(value as Record<string, unknown>, node, fileOffset);
-    }
-  }
+  eachChild(node, (child) => shiftAndLink(child, node, fileOffset));
 }
 
 export function findTemplateAttribute(
@@ -416,7 +432,7 @@ export function templateDirectiveBindings(directive: TemplateDirectiveNode): str
   if (cached) return cached;
   const names = new Set<string>();
   for (const arrow of directiveParameterArrows(directive))
-    for (const pattern of arrow.params) collectPatternNames(pattern, names);
+    for (const pattern of arrow.params) addPatternNames(pattern, names);
   const bindings = [...names];
   directiveBindings.set(directive, bindings);
   return bindings;
@@ -437,43 +453,52 @@ function* directiveParameterArrows(directive: TemplateDirectiveNode) {
 }
 
 export interface TemplateExpressionReference {
-  id: ScriptAstNode & { type: "Identifier"; name: string };
+  id: NodeOf<"Identifier">;
   /** `w` for a plain assignment target, `rw` for compound assignments and updates. */
   mode: "r" | "w" | "rw";
   inBindingDefault?: true;
 }
 
 /** Identifiers in a parsed template expression that refer to names declared outside it. */
-export function templateExpressionReferences(
-  expression: ScriptAstNode,
-): TemplateExpressionReference[] {
+export function templateExpressionReferences(expression: Node): TemplateExpressionReference[] {
   const references: TemplateExpressionReference[] = [];
-  visitReferences(expression as AnyEstree, [], references);
+  visitReferences(expression, [], references);
   return references;
 }
 
-type AnyEstree = Record<string, any> & { type: string };
-
-const TS_VALUE_WRAPPERS = new Set([
+const TS_VALUE_WRAPPERS: ReadonlySet<string> = new Set([
   "TSAsExpression",
   "TSSatisfiesExpression",
   "TSNonNullExpression",
   "TSTypeAssertion",
   "TSInstantiationExpression",
 ]);
-const TYPE_KEYS = new Set(["typeAnnotation", "typeArguments", "typeParameters", "returnType"]);
+const TYPE_KEYS: ReadonlySet<string> = new Set([
+  "typeAnnotation",
+  "typeArguments",
+  "typeParameters",
+  "returnType",
+]);
+/** Node types whose body opens a new `var` scope, so `collectDeclaredNames` stops there. */
+const VAR_SCOPE_TYPES: ReadonlySet<string> = new Set([
+  "FunctionDeclaration",
+  "ClassDeclaration",
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "ClassExpression",
+  "StaticBlock",
+]);
 
 function visitReferences(
-  node: AnyEstree | null | undefined,
+  node: Node | null | undefined,
   scopes: Set<string>[],
   references: TemplateExpressionReference[],
   mode: TemplateExpressionReference["mode"] = "r",
 ) {
-  if (!node || typeof node.type !== "string") return;
+  if (!node) return;
   switch (node.type) {
     case "Identifier":
-      if (!scopes.some((scope) => scope.has(node.name)))
-        references.push({ id: node as TemplateExpressionReference["id"], mode });
+      if (!scopes.some((scope) => scope.has(node.name))) references.push({ id: node, mode });
       return;
     case "MemberExpression":
       visitReferences(node.object, scopes, references);
@@ -494,17 +519,17 @@ function visitReferences(
     case "FunctionExpression":
     case "FunctionDeclaration": {
       const scope = new Set<string>();
-      if (node.id?.name) scope.add(node.id.name);
-      for (const param of node.params ?? []) collectPatternNames(param, scope);
+      if (node.id) scope.add(node.id.name);
+      for (const param of node.params) addPatternNames(param, scope);
       const inner = [...scopes, scope];
-      for (const param of node.params ?? []) visitPatternReferences(param, inner, references);
+      for (const param of node.params) visitPatternReferences(param, inner, references);
       collectDeclaredNames(node.body, scope);
       visitReferences(node.body, inner, references);
       return;
     }
     case "ClassExpression":
     case "ClassDeclaration": {
-      const inner = node.id?.name ? [...scopes, new Set([node.id.name])] : scopes;
+      const inner = node.id ? [...scopes, new Set([node.id.name])] : scopes;
       visitReferences(node.superClass, inner, references);
       visitReferences(node.body, inner, references);
       return;
@@ -516,7 +541,7 @@ function visitReferences(
       return;
     case "CatchClause": {
       const scope = new Set<string>();
-      if (node.param) collectPatternNames(node.param, scope);
+      addPatternNames(node.param, scope);
       const inner = [...scopes, scope];
       visitPatternReferences(node.param, inner, references);
       visitReferences(node.body, inner, references);
@@ -527,7 +552,7 @@ function visitReferences(
       const scope = new Set<string>();
       if (node.type === "StaticBlock")
         for (const statement of node.body) collectDeclaredNames(statement, scope);
-      for (const statement of node.body ?? []) collectLexicalNames(statement, scope);
+      for (const statement of node.body) collectLexicalNames(statement, scope);
       visitReferencesChildren(node, [...scopes, scope], references);
       return;
     }
@@ -535,7 +560,7 @@ function visitReferences(
     case "ForInStatement":
     case "ForOfStatement": {
       const scope = new Set<string>();
-      collectLexicalNames(node.init ?? node.left, scope);
+      collectLexicalNames(node.type === "ForStatement" ? node.init : node.left, scope);
       visitReferencesChildren(node, [...scopes, scope], references);
       return;
     }
@@ -560,16 +585,11 @@ function visitReferences(
       return;
   }
   if (node.type.startsWith("TS") && !TS_VALUE_WRAPPERS.has(node.type)) return;
-  for (const key of getNodeVisitorKeys(node)) {
-    if (TYPE_KEYS.has(key)) continue;
-    const value = node[key];
-    if (Array.isArray(value)) for (const child of value) visitReferences(child, scopes, references);
-    else visitReferences(value, scopes, references);
-  }
+  visitReferencesChildren(node, scopes, references);
 }
 
 function visitTarget(
-  target: AnyEstree | null | undefined,
+  target: Node | null | undefined,
   scopes: Set<string>[],
   references: TemplateExpressionReference[],
   mode: TemplateExpressionReference["mode"],
@@ -580,7 +600,7 @@ function visitTarget(
       visitReferences(target, scopes, references, mode);
       return;
     case "ObjectPattern":
-      for (const property of target.properties ?? []) {
+      for (const property of target.properties) {
         if (property.type === "RestElement")
           visitTarget(property.argument, scopes, references, "w");
         else {
@@ -590,7 +610,7 @@ function visitTarget(
       }
       return;
     case "ArrayPattern":
-      for (const element of target.elements ?? []) visitTarget(element, scopes, references, "w");
+      for (const element of target.elements) visitTarget(element, scopes, references, "w");
       return;
     case "RestElement":
       visitTarget(target.argument, scopes, references, "w");
@@ -605,7 +625,7 @@ function visitTarget(
 }
 
 function visitPatternReferences(
-  pattern: AnyEstree | null | undefined,
+  pattern: Node | null | undefined,
   scopes: Set<string>[],
   references: TemplateExpressionReference[],
 ) {
@@ -614,98 +634,54 @@ function visitPatternReferences(
     visitPatternReferences(pattern.left, scopes, references);
     const start = references.length;
     visitReferences(pattern.right, scopes, references);
-    for (let index = start; index < references.length; index++)
-      references[index]!.inBindingDefault = true;
+    for (const reference of references.slice(start)) reference.inBindingDefault = true;
   } else if (pattern.type === "ObjectPattern") {
-    for (const property of pattern.properties ?? []) {
+    for (const property of pattern.properties) {
       if (property.type === "RestElement") continue;
       if (property.computed) visitReferences(property.key, scopes, references);
       visitPatternReferences(property.value, scopes, references);
     }
   } else if (pattern.type === "ArrayPattern") {
-    for (const element of pattern.elements ?? [])
-      visitPatternReferences(element, scopes, references);
+    for (const element of pattern.elements) visitPatternReferences(element, scopes, references);
   } else if (pattern.type === "RestElement") {
     visitPatternReferences(pattern.argument, scopes, references);
   }
 }
 
-function collectPatternNames(pattern: AnyEstree | null | undefined, names: Set<string>) {
-  if (!pattern) return;
-  switch (pattern.type) {
-    case "Identifier":
-      names.add(pattern.name);
-      return;
-    case "AssignmentPattern":
-      collectPatternNames(pattern.left, names);
-      return;
-    case "RestElement":
-      collectPatternNames(pattern.argument, names);
-      return;
-    case "ObjectPattern":
-      for (const property of pattern.properties ?? [])
-        collectPatternNames(
-          property.type === "RestElement" ? property.argument : property.value,
-          names,
-        );
-      return;
-    case "ArrayPattern":
-      for (const element of pattern.elements ?? []) collectPatternNames(element, names);
-      return;
-    case "TSParameterProperty":
-      collectPatternNames(pattern.parameter, names);
-  }
+function addPatternNames(pattern: Node | null | undefined, names: Set<string>) {
+  for (const name of patternNames(pattern)) names.add(name);
 }
 
-function collectLexicalNames(node: AnyEstree | null | undefined, scope: Set<string>) {
+function collectLexicalNames(node: Node | null | undefined, scope: Set<string>) {
   if (node?.type === "VariableDeclaration" && node.kind !== "var")
-    for (const declaration of node.declarations ?? []) collectPatternNames(declaration.id, scope);
-  if ((node?.type === "FunctionDeclaration" || node?.type === "ClassDeclaration") && node.id?.name)
+    for (const declaration of node.declarations) addPatternNames(declaration.id, scope);
+  if ((node?.type === "FunctionDeclaration" || node?.type === "ClassDeclaration") && node.id)
     scope.add(node.id.name);
 }
 
-function collectDeclaredNames(node: AnyEstree | null | undefined, scope: Set<string>) {
-  if (!node || typeof node.type !== "string") return;
+function collectDeclaredNames(node: Node | null | undefined, scope: Set<string>) {
+  if (!node) return;
   if (node.type === "VariableDeclaration" && node.kind === "var")
-    for (const declaration of node.declarations ?? []) collectPatternNames(declaration.id, scope);
-  if (
-    [
-      "FunctionDeclaration",
-      "ClassDeclaration",
-      "ArrowFunctionExpression",
-      "FunctionExpression",
-      "ClassExpression",
-      "StaticBlock",
-    ].includes(node.type)
-  )
-    return;
-  for (const key of getNodeVisitorKeys(node)) {
-    const value = node[key];
-    if (Array.isArray(value)) for (const child of value) collectDeclaredNames(child, scope);
-    else if (value && typeof value === "object") collectDeclaredNames(value, scope);
-  }
+    for (const declaration of node.declarations) addPatternNames(declaration.id, scope);
+  if (VAR_SCOPE_TYPES.has(node.type)) return;
+  eachChild(node, (child) => collectDeclaredNames(child, scope));
 }
 
 function visitReferencesChildren(
-  node: AnyEstree,
+  node: Node,
   scopes: Set<string>[],
   references: TemplateExpressionReference[],
 ) {
-  for (const key of getNodeVisitorKeys(node)) {
-    if (TYPE_KEYS.has(key)) continue;
-    const value = node[key];
-    if (Array.isArray(value)) for (const child of value) visitReferences(child, scopes, references);
-    else visitReferences(value, scopes, references);
-  }
+  eachChild(node, (child) => visitReferences(child, scopes, references), TYPE_KEYS);
 }
 
 export type TemplateExpressionMode = "render" | "handler" | "model" | "parameter";
 export type TemplateExpressionVisitor = (
-  ast: ScriptAstNode,
+  ast: Node,
   locals: ReadonlySet<string>,
   mode: TemplateExpressionMode,
   event?: string,
-  statementBody?: ScriptAstNode,
+  statementBody?: Node,
 ) => void;
 
 /**

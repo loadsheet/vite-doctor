@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
 import type { RuleFileSystem, SfcBlockHashes, SfcHandle, SourceRange } from "../primitives.js";
 import { loadTypeScript, loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
 import { parseScriptResult, type ParsedScriptAst, type ScriptParseLang } from "./script.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS, templateAstFromDescriptor } from "./template.js";
 
+// Boundary: a dynamic `import()` of a computed specifier is typed `any`; callers name the module type.
 const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
 
 export const NUXT_CLIENT_ONLY_TAG = /^(?:Lazy|lazy-)?(?:ClientOnly|client-only)$/;
@@ -40,6 +41,7 @@ export function sfcSetupBindings(file: string, source: string, fs: RuleFileSyste
     const { descriptor, errors } = loadVueCompilerSfc().parse(source, { filename: file });
     if (!errors.length && descriptor.scriptSetup) return compileBindings(descriptor, file, fs);
   } catch {
+    // Vue cannot parse or compile this file, so it has no bindings to report.
     return undefined;
   }
 }
@@ -48,9 +50,10 @@ export function sfcSetupBindings(file: string, source: string, fs: RuleFileSyste
 export function templateUsedImports(sfc: SfcHandle | undefined, names: readonly string[]) {
   const used = new Set<string>();
   if (!sfc || !names.length) return used;
+  // Boundary: `SfcHandle.descriptor` is `unknown`; `parseSfcFile` builds it with compiler-sfc.
   const descriptor = sfc.descriptor as SFCDescriptor;
-  const template = descriptor?.template;
-  if (!descriptor?.scriptSetup || !template || template.src || template.lang) return used;
+  const template = descriptor.template;
+  if (!descriptor.scriptSetup || !template || template.src || template.lang) return used;
   const imports = names.map((name) => `binding as ${name}`).join(", ");
   const { parse, compileScript } = loadVueCompilerSfc();
   try {
@@ -62,6 +65,7 @@ export function templateUsedImports(sfc: SfcHandle | undefined, names: readonly 
     const { imports: bindings } = compileScript(probe.descriptor, { id: sfc.file });
     for (const name of names) if (bindings?.[name]?.isUsedInTemplate) used.add(name);
   } catch {
+    // Vue cannot compile the probe, so no import counts as used in the template.
     return used;
   }
   return used;
@@ -150,12 +154,14 @@ export function nuxtDefaultSlotSsr(
       }
     }
   } catch {
+    // Vue cannot compile this file for SSR, so no slot offset is known.
     return new Map();
   }
   return slotsByOffset;
 }
 
 function isLocatedVNode(value: object): value is { loc: { start: { offset: number } } } {
+  // Boundary: `collectCodegen` walks arbitrary compiler-core objects; the fields are checked below.
   const node = value as { type?: number; loc?: { source?: string; start?: { offset?: number } } };
   return node.type === 13 && !!node.loc?.source && typeof node.loc.start?.offset === "number";
 }
@@ -206,21 +212,35 @@ export async function parseSfcFile(
   };
 }
 
+/** The script blocks of an SFC descriptor, or of a `{ script }` stand-in for one block. */
+type ScriptBlocks = Partial<Pick<SFCDescriptor, "script" | "scriptSetup">>;
+
+/** The script blocks of `descriptor`, which callers hold as `SfcHandle.descriptor` (`unknown`). */
+function declaredScriptBlocks(descriptor: unknown): ScriptBlocks {
+  // Callers pass a compiler-sfc descriptor, a `{ script }` stand-in, or nothing; `{}` has no blocks.
+  return descriptor ?? {};
+}
+
+/** The `<script>` and `<script setup>` blocks, in source order. */
+function scriptBlocksOf(declared: ScriptBlocks): SFCScriptBlock[] {
+  return [declared.script, declared.scriptSetup]
+    .filter((block) => block !== undefined && block !== null)
+    .sort((left, right) => left.loc.start.offset - right.loc.start.offset);
+}
+
 export function createVueScriptForParsing(
-  descriptor: any,
+  descriptor: unknown,
   source: string,
 ): { text: string; lang: ScriptParseLang } {
-  const blocks = [descriptor?.script, descriptor?.scriptSetup]
-    .filter(Boolean)
-    .sort((left, right) => (left.loc?.start?.offset ?? 0) - (right.loc?.start?.offset ?? 0));
+  const blocks = scriptBlocksOf(declaredScriptBlocks(descriptor));
   const text: string[] = source
     .split("")
     .map((char) => (char === "\n" || char === "\r" ? char : " "));
   for (const block of blocks) {
-    const start = block.loc?.start?.offset;
-    if (typeof start !== "number" || !block.content) continue;
+    if (!block.content) continue;
+    const start = block.loc.start.offset;
     for (let index = 0; index < block.content.length; index++) {
-      text[start + index] = block.content[index]!;
+      text[start + index] = block.content.charAt(index);
     }
   }
   return { text: text.join(""), lang: vueScriptLang(blocks) };
@@ -228,9 +248,9 @@ export function createVueScriptForParsing(
 
 export function parseVueScripts(
   file: string,
-  descriptor: any,
+  descriptor: unknown,
   source: string,
-): Record<string, unknown> | null {
+): ParsedScriptAst | null {
   return parseVueScriptsResult(file, descriptor, source).ast;
 }
 
@@ -242,12 +262,11 @@ export function vueModuleScopeForStatement(statement: object) {
 
 export function parseVueScriptsResult(
   file: string,
-  descriptor: any,
+  descriptor: unknown,
   source: string,
 ): { ast: ParsedScriptAst | null; errors: string[]; incomplete: boolean } {
-  const blocks = [descriptor?.script, descriptor?.scriptSetup]
-    .filter(Boolean)
-    .sort((left, right) => (left.loc?.start?.offset ?? 0) - (right.loc?.start?.offset ?? 0));
+  const declared = declaredScriptBlocks(descriptor);
+  const blocks = scriptBlocksOf(declared);
   const lang = vueScriptLang(blocks);
   let program: ParsedScriptAst | null = null;
   let moduleStatements: ParsedScriptAst["body"] | undefined;
@@ -267,7 +286,7 @@ export function parseVueScriptsResult(
     if (!ast) continue;
     const body = ast.body;
     if (blocks.length === 2) {
-      if (block === descriptor.script) moduleStatements = body.slice();
+      if (block === declared.script) moduleStatements = body.slice();
       else setupImports = body.filter((statement) => statement.type === "ImportDeclaration");
     }
     if (!program) program = ast;
@@ -284,8 +303,8 @@ export function parseVueScriptsResult(
   return { ast: program, errors, incomplete };
 }
 
-function vueScriptLang(blocks: any[]): ScriptParseLang {
-  const langs = blocks.map((block) => String(block.lang ?? "js").toLowerCase());
+function vueScriptLang(blocks: SFCScriptBlock[]): ScriptParseLang {
+  const langs = blocks.map((block) => (block.lang ?? "js").toLowerCase());
   if (langs.includes("tsx")) return "tsx";
   if (langs.includes("jsx")) return "jsx";
   if (langs.includes("ts")) return "ts";
