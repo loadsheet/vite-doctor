@@ -4,8 +4,16 @@ import {
   type DoctorRule,
   type RuleContext,
 } from "../../../core/index.js";
+import type {
+  Argument,
+  ArrayExpression,
+  CallExpression,
+  Expression,
+  MemberExpression,
+  ObjectProperty,
+  Program,
+} from "oxc-parser";
 import {
-  FUNCTION_TYPES,
   holdsRequestValue,
   requestImportName,
   resolveLexicalBinding,
@@ -19,7 +27,7 @@ import {
   recordRouteRulesGap,
 } from "../../../core/internal/route-rules.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
+import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import {
   h3Name,
   eventMemberDependency,
@@ -31,21 +39,39 @@ import {
 import { nitroFileRoutePath, nitroRouteFile } from "../../nitro/rules/server-layout.js";
 import { readStaticConfigOptions } from "../../nitro/rules/nitro-static-config.js";
 import { diagnostics } from "../diagnostics.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import {
+  isFunctionNode,
+  isNode,
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
-function propertyName(property: AnyNode) {
-  if (!property.computed && property.key?.type === "Identifier") return property.key.name;
-  if (property.key?.type === "Literal" && typeof property.key.value === "string")
+type MaybeNode = Node | null | undefined;
+type PersonalRead = EventRequestRead & { label: string };
+
+function propertyName(property: ObjectProperty) {
+  if (!property.computed && property.key.type === "Identifier") return property.key.name;
+  if (property.key.type === "Literal" && typeof property.key.value === "string")
     return property.key.value;
   return undefined;
 }
 
-function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
-  const options = unwrapExpression(node.arguments?.[1], TYPE_AND_PARENS);
+function isFunctionValue(
+  node: MaybeNode,
+): node is NodeOf<"ArrowFunctionExpression" | "FunctionExpression"> {
+  return node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
+}
+
+function hasMeaningfulCacheControl(node: CallExpression, read: EventRequestRead) {
+  const options = unwrapExpression(node.arguments.at(1), TYPE_AND_PARENS);
   if (options?.type !== "ObjectExpression") return false;
-  const controls = new Map<string, AnyNode>();
-  const collect = (value: AnyNode) => {
-    value = unwrapExpression(value, TYPE_AND_PARENS);
+  const controls = new Map<string, Expression | undefined>();
+  const collect = (input: MaybeNode) => {
+    const value = unwrapExpression(input, TYPE_AND_PARENS);
     if (value?.type !== "ObjectExpression") {
       controls.clear();
       return;
@@ -55,7 +81,6 @@ function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
         collect(property.argument);
         continue;
       }
-      if (property.type !== "Property") continue;
       const name = propertyName(property);
       if (name === undefined) controls.clear();
       else {
@@ -79,22 +104,20 @@ function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
   }
   return [...controls].some(([name, value]) => {
     if (name === "shouldBypassCache") {
-      if (!["ArrowFunctionExpression", "FunctionExpression"].includes(value?.type)) return false;
+      if (!isFunctionValue(value)) return false;
       const body = value.body;
+      const only =
+        body?.type === "BlockStatement" && body.body.length === 1 ? body.body.at(0) : undefined;
       const result =
-        body.type === "BlockStatement"
-          ? body.body.length === 1 && body.body[0].type === "ReturnStatement"
-            ? body.body[0].argument
+        body?.type === "BlockStatement"
+          ? only?.type === "ReturnStatement"
+            ? only.argument
             : undefined
           : body;
       return result?.type === "Literal" && result.value === true;
     }
     if (read.kind === "headers") return false;
-    if (name === "getKey")
-      return (
-        ["ArrowFunctionExpression", "FunctionExpression"].includes(value?.type) ||
-        isDynamicOption(value)
-      );
+    if (name === "getKey") return isFunctionValue(value) || isDynamicOption(value);
     if (name === "allowCookies") {
       if (value?.type === "ArrayExpression") return hasNonEmptyStringArray(value);
       return isDynamicOption(value);
@@ -102,8 +125,8 @@ function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
     if (name === "allowAuthorization") return value?.type === "Literal" && value.value === true;
     if (name !== "varies") return false;
     if (value?.type === "ArrayExpression")
-      return value.elements.some((entry: AnyNode) => {
-        entry = unwrapExpression(entry, TYPE_AND_PARENS);
+      return value.elements.some((element) => {
+        const entry = unwrapExpression(element, TYPE_AND_PARENS);
         if (allowCookies !== undefined && entry?.type === "Literal" && entry.value === "cookie")
           return false;
         return hasVaryHeader(entry);
@@ -112,30 +135,31 @@ function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
   });
 }
 
-function isUndefinedOption(node: AnyNode): boolean {
+function isUndefinedOption(node: MaybeNode): boolean {
   return node?.type === "Identifier" && node.name === "undefined";
 }
 
-function knownVariesHeaders(array: AnyNode): string[] {
-  return array.elements.flatMap((element: AnyNode) => {
+function knownVariesHeaders(array: ArrayExpression): string[] {
+  return array.elements.flatMap((element) => {
     const value = unwrapExpression(element, TYPE_AND_PARENS);
     if (value?.type === "SpreadElement") {
       const spread = unwrapExpression(value.argument, TYPE_AND_PARENS);
-      return spread?.type === "ArrayExpression" ? knownVariesHeaders(spread) : [];
+      return spread.type === "ArrayExpression" ? knownVariesHeaders(spread) : [];
     }
     const header = staticRequestString(value);
     return header === undefined ? [] : [header];
   });
 }
 
-function usesDefaultKey(callback: AnyNode): boolean {
+function usesDefaultKey(callback: MaybeNode): boolean {
   if (callback?.type === "Literal" && callback.value === null) return true;
-  if (!FUNCTION_TYPES.has(callback?.type) || callback.generator) return false;
-  let result = callback.body;
-  if (result.type === "BlockStatement") {
+  if (!isFunctionNode(callback) || callback.generator) return false;
+  let result: MaybeNode = callback.body;
+  if (result?.type === "BlockStatement") {
     if (!result.body.length) return true;
-    if (result.body.length !== 1 || result.body[0].type !== "ReturnStatement") return false;
-    result = result.body[0].argument;
+    const only = result.body.length === 1 ? result.body.at(0) : undefined;
+    if (only?.type !== "ReturnStatement") return false;
+    result = only.argument;
   }
   result = unwrapExpression(result, TYPE_AND_PARENS);
   return (
@@ -146,11 +170,11 @@ function usesDefaultKey(callback: AnyNode): boolean {
   );
 }
 
-function hasNonEmptyStringArray(node: AnyNode): boolean {
+function hasNonEmptyStringArray(node: ArrayExpression): boolean {
   return (
     node.elements.length > 0 &&
-    node.elements.every((element: AnyNode) => {
-      element = unwrapExpression(element, TYPE_AND_PARENS);
+    node.elements.every((entry) => {
+      const element = unwrapExpression(entry, TYPE_AND_PARENS);
       return (
         element?.type === "Literal" && typeof element.value === "string" && element.value.length > 0
       );
@@ -158,32 +182,34 @@ function hasNonEmptyStringArray(node: AnyNode): boolean {
   );
 }
 
-function hasVaryHeader(node: AnyNode): boolean {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
+function hasVaryHeader(input: MaybeNode): boolean {
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (node?.type === "Literal") return typeof node.value === "string" && node.value.length > 0;
   if (node?.type === "TemplateLiteral")
-    return node.expressions.length > 0 || node.quasis.some((part: AnyNode) => part.value.cooked);
+    return node.expressions.length > 0 || node.quasis.some((part) => part.value.cooked);
   if (node?.type === "SpreadElement") {
     const value = unwrapExpression(node.argument, TYPE_AND_PARENS);
-    return value?.type === "ArrayExpression"
-      ? value.elements.some(hasVaryHeader)
+    return value.type === "ArrayExpression"
+      ? value.elements.some((element) => hasVaryHeader(element))
       : isDynamicOption(value);
   }
   return isDynamicOption(node);
 }
 
-function isDynamicOption(node: AnyNode): boolean {
+const DYNAMIC_OPTION_TYPES: ReadonlySet<string> = new Set([
+  "MemberExpression",
+  "CallExpression",
+  "ChainExpression",
+  "ConditionalExpression",
+  "LogicalExpression",
+  "AwaitExpression",
+  "NewExpression",
+  "TaggedTemplateExpression",
+]);
+
+function isDynamicOption(node: MaybeNode): boolean {
   if (node?.type === "Identifier") return node.name !== "undefined";
-  return [
-    "MemberExpression",
-    "CallExpression",
-    "ChainExpression",
-    "ConditionalExpression",
-    "LogicalExpression",
-    "AwaitExpression",
-    "NewExpression",
-    "TaggedTemplateExpression",
-  ].includes(node?.type);
+  return !!node && DYNAMIC_OPTION_TYPES.has(node.type);
 }
 
 export const noPersonalizedCachedHandler = createRule({
@@ -208,19 +234,20 @@ export const noPersonalizedCachedHandler = createRule({
   create(ctx) {
     if (!ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return;
     return {
-      Program(program: AnyNode) {
-        let wrapped = false;
+      Program(program) {
+        const cachedCalls: CallExpression[] = [];
         walkScriptLocal(program, (node) => {
           if (
-            node.type !== "CallExpression" ||
-            !CACHED_HANDLERS.has(h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS)) ?? "")
+            node.type === "CallExpression" &&
+            CACHED_HANDLERS.has(h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS)) ?? "")
           )
-            return;
-          wrapped = true;
+            cachedCalls.push(node);
+        });
+        for (const node of cachedCalls) {
           const read = personalReads(handlerFunction(node)).find(
             (read) => !hasMeaningfulCacheControl(node, read),
           );
-          if (!read) return;
+          if (!read) continue;
           ctx.helpers.report(
             ctx,
             node,
@@ -234,8 +261,8 @@ export const noPersonalizedCachedHandler = createRule({
               category: "cache",
             },
           );
-        });
-        if (!wrapped) reportRouteRuleCache(ctx, program);
+        }
+        if (!cachedCalls.length) reportRouteRuleCache(ctx, program);
       },
     };
   },
@@ -243,7 +270,7 @@ export const noPersonalizedCachedHandler = createRule({
 
 // Nitro wraps a plain handler in cachedEventHandler when the route rules for its route set
 // `cache` or `swr`, so the same reads leak without a cachedEventHandler call in the file.
-function reportRouteRuleCache(ctx: RuleContext, program: AnyNode) {
+function reportRouteRuleCache(ctx: RuleContext, program: Program) {
   const call = exportedEventHandler(program);
   if (!call) return;
   const reads = personalReads(handlerFunction(call));
@@ -255,13 +282,15 @@ function reportRouteRuleCache(ctx: RuleContext, program: AnyNode) {
     return;
   }
   if (fact.state !== "resolved") return;
-  const uncovered = fact.routes.flatMap((route) => {
-    const { rules } = route;
-    if (!rules.cache) return [];
-    const { varies, swr } = rules.cache;
-    const read = reads.find((read) => !variesOnHeaders(varies, read.headers));
-    return read ? [{ route, read, swr }] : [];
-  })[0];
+  const uncovered = fact.routes
+    .flatMap((route) => {
+      const { rules } = route;
+      if (!rules.cache) return [];
+      const { varies, swr } = rules.cache;
+      const read = reads.find((read) => !variesOnHeaders(varies, read.headers));
+      return read ? [{ route, read, swr }] : [];
+    })
+    .at(0);
   if (!uncovered) return;
   const { route: cached, read, swr } = uncovered;
   ctx.helpers.report(
@@ -303,8 +332,8 @@ const PERSONAL_READERS = new Set([
   "requireUserSession",
 ]);
 
-function exportedEventHandler(program: AnyNode): AnyNode {
-  for (const statement of program.body ?? []) {
+function exportedEventHandler(program: Program): CallExpression | null {
+  for (const statement of program.body) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     const call = localValue(statement.declaration);
     return call?.type === "CallExpression" &&
@@ -315,33 +344,39 @@ function exportedEventHandler(program: AnyNode): AnyNode {
   return null;
 }
 
-function localValue(expression: AnyNode): AnyNode {
+function localValue(expression: MaybeNode): MaybeNode {
   const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "Identifier") return node;
   const binding = resolveLexicalBinding(node);
-  if (binding?.type === "VariableDeclarator" && parentOf(binding)?.kind === "const")
+  const declaration = parentOf(binding);
+  if (
+    binding?.type === "VariableDeclarator" &&
+    declaration?.type === "VariableDeclaration" &&
+    declaration.kind === "const"
+  )
     return unwrapExpression(binding.init, TYPE_AND_PARENS);
   return binding;
 }
 
 /** The function an h3 handler factory receives, or its `{ handler }` option. */
-function handlerFunction(call: AnyNode): AnyNode {
-  const argument = unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS);
+function handlerFunction(call: CallExpression): MaybeNode {
+  const argument = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
   if (argument?.type !== "ObjectExpression") return localValue(argument);
   const property = argument.properties.find(
-    (entry: AnyNode) => entry.type === "Property" && propertyName(entry) === "handler",
+    (entry): entry is ObjectProperty =>
+      entry.type === "Property" && propertyName(entry) === "handler",
   );
   return property ? localValue(property.value) : null;
 }
 
-function personalReads(input: AnyNode): Array<EventRequestRead & { label: string }> {
+function personalReads(input: MaybeNode): PersonalRead[] {
   const handler = unwrapExpression(input, TYPE_AND_PARENS);
-  if (!FUNCTION_TYPES.has(handler?.type)) return [];
+  if (!isFunctionNode(handler)) return [];
   const event: RequestValueSources = {
     isSource: () => false,
     parameter: (fn, index) => fn === handler && index === 0,
   };
-  const reads: Array<EventRequestRead & { label: string }> = [];
+  const reads: PersonalRead[] = [];
   walkScriptLocal(handler.body, (node) => {
     const read = personalRead(node, event);
     if (read) reads.push(read);
@@ -349,12 +384,12 @@ function personalReads(input: AnyNode): Array<EventRequestRead & { label: string
   return reads;
 }
 
-function personalRead(node: AnyNode, event: RequestValueSources) {
+function personalRead(node: Node, event: RequestValueSources): PersonalRead | undefined {
   if (node.type === "CallExpression") {
     const name = h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS));
-    if (name && PERSONAL_READERS.has(name) && holdsRequestValue(node.arguments?.[0], event))
+    if (name && PERSONAL_READERS.has(name) && holdsRequestValue(node.arguments.at(0), event))
       return { ...eventReaderDependency(name, node.arguments), label: `${name}()` };
-  } else {
+  } else if (node.type === "MemberExpression") {
     const dependency = eventMemberDependency(node);
     if (dependency && holdsRequestValue(node.object, event))
       return {
@@ -381,7 +416,7 @@ export const preferCachedEventHandler = createRule({
     const method = routeMethodSuffix(ctx.file.relativePath);
     if (method && method !== "GET" && method !== "HEAD") return;
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         const call = exportedEventHandler(node);
         const roots = call && eventHandlerFunctions(call);
         if (!roots) return;
@@ -397,7 +432,9 @@ export const preferCachedEventHandler = createRule({
                 source === "@nuxthub/core" ||
                 source === "#imports",
             );
-            return EXPENSIVE_CALLS.has(name === undefined ? call.callee.name : (name ?? ""));
+            const callee =
+              name === undefined && call.callee.type === "Identifier" ? call.callee.name : name;
+            return !!callee && EXPENSIVE_CALLS.has(callee);
           })
         )
           return;
@@ -428,17 +465,19 @@ const BODY_READERS = new Set([
   "readFormData",
 ]);
 
-function eventHandlerFunctions(call: AnyNode): AnyNode[] | undefined {
-  const options = localValue(call.arguments?.[0]);
-  if (FUNCTION_TYPES.has(options?.type)) return [options];
+function eventHandlerFunctions(call: CallExpression): FunctionNode[] | undefined {
+  const options = localValue(call.arguments.at(0));
+  if (isFunctionNode(options)) return [options];
   if (options?.type !== "ObjectExpression") return;
-  const properties = new Map<string, AnyNode>();
+  const properties = new Map<string, ObjectProperty>();
   for (const property of options.properties) {
-    if (property.type !== "Property" || propertyName(property) === undefined) return;
-    properties.set(propertyName(property)!, property);
+    if (property.type !== "Property") return;
+    const name = propertyName(property);
+    if (name === undefined) return;
+    properties.set(name, property);
   }
   const handler = localValue(properties.get("handler")?.value);
-  if (properties.get("handler")?.kind !== "init" || !FUNCTION_TYPES.has(handler?.type)) return;
+  if (properties.get("handler")?.kind !== "init" || !isFunctionNode(handler)) return;
   const roots = [handler];
   for (const name of ["onRequest", "onBeforeResponse"]) {
     const property = properties.get(name);
@@ -446,30 +485,30 @@ function eventHandlerFunctions(call: AnyNode): AnyNode[] | undefined {
     if (property.kind !== "init") return;
     const value = localValue(property.value);
     const hooks = value?.type === "ArrayExpression" ? value.elements.map(localValue) : [value];
-    if (hooks.some((hook: AnyNode) => !FUNCTION_TYPES.has(hook?.type))) return;
+    if (!hooks.every(isFunctionNode)) return;
     roots.push(...hooks);
   }
   return roots;
 }
 
-function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
+function publicHandlerCalls(roots: FunctionNode[]): CallExpression[] | undefined {
   const functions = new Set(roots);
-  const calls: AnyNode[] = [];
-  const members: AnyNode[] = [];
-  const edges: Array<{ callee: AnyNode; arguments: AnyNode[] }> = [];
+  const calls: CallExpression[] = [];
+  const members: MemberExpression[] = [];
+  const edges: Array<{ callee: FunctionNode; arguments: Argument[] }> = [];
   for (const fn of functions) {
     walkHandlerBody(fn.body, functions, (node) => {
       if (node.type === "MemberExpression") members.push(node);
       if (node.type !== "CallExpression") return;
       calls.push(node);
       const callee = localValue(node.callee);
-      if (FUNCTION_TYPES.has(callee?.type)) {
+      if (isFunctionNode(callee)) {
         functions.add(callee);
         edges.push({ callee, arguments: node.arguments });
       }
     });
   }
-  const parameters = new Map<AnyNode, Set<number>>(roots.map((fn) => [fn, new Set([0])]));
+  const parameters = new Map<Node, Set<number>>(roots.map((fn) => [fn, new Set([0])]));
   const event: RequestValueSources = {
     isSource: () => false,
     parameter: (fn, index) => parameters.get(fn)?.has(index) ?? false,
@@ -496,7 +535,7 @@ function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
       const name = h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS));
       return (
         personalRead(node, event) ||
-        BODY_READERS.has(name ?? "") ||
+        (name !== null && BODY_READERS.has(name)) ||
         ((name === "setResponseHeader" || name === "setHeader") &&
           node.arguments.length >= 3 &&
           staticRequestString(node.arguments[1])?.toLowerCase() === "cache-control" &&
@@ -508,15 +547,15 @@ function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
   return calls;
 }
 
-function walkHandlerBody(node: AnyNode, functions: Set<AnyNode>, visit: (node: AnyNode) => void) {
-  if (!node?.type) return;
-  if (FUNCTION_TYPES.has(node.type)) {
+function walkHandlerBody(node: unknown, functions: Set<FunctionNode>, visit: (node: Node) => void) {
+  if (!isNode(node)) return;
+  if (isFunctionNode(node)) {
     if (parentOf(node)?.type === "CallExpression") functions.add(node);
     return;
   }
   visit(node);
   for (const key of getNodeVisitorKeys(node)) {
-    const child = node[key];
+    const child: unknown = Reflect.get(node, key);
     if (Array.isArray(child)) {
       for (const entry of child) walkHandlerBody(entry, functions, visit);
     } else walkHandlerBody(child, functions, visit);

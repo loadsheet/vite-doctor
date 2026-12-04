@@ -1,5 +1,4 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
 
 const noQueryContentLegacyApi = createRule({
@@ -16,7 +15,7 @@ const noQueryContentLegacyApi = createRule({
   },
   create(ctx) {
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "queryContent")) return;
         ctx.helpers.report(
           ctx,
