@@ -25,7 +25,7 @@ test.each([
   ],
   [
     `${IMPORT}; createRouter({ routes: ${cycle("['path']: '/a', redirect: '/b'", "path: '/b', redirect: '/a'")} })`,
-    0,
+    1,
   ],
   [
     `${IMPORT}; createRouter({ routes: ${cycle("path: `/a`, redirect: `/b`", "path: '/b', redirect: '/a'")} })`,

@@ -1,4 +1,13 @@
-import { isFunctionNode, type Node, type NodeOf, scopeNode } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  isNullish,
+  memberName,
+  propertyName,
+  scopeNode,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { isClientGuardedExecution } from "../../../../../core/internal/doctor-helpers/guard-context.js";
 import {
   type Acquisition,
@@ -14,13 +23,11 @@ import {
   identity,
   isComponentSetup,
   isImportMeta,
-  memberName,
   MOUNT_HOOKS,
   owner,
   parentNode,
-  propertyName,
   type ResourceState,
-  unwrap,
+  RESOURCE_WRAPPERS,
   vueApi,
 } from "./state.js";
 import { callSites, isScopeHook } from "./vue-owner.js";
@@ -37,7 +44,7 @@ function conditionValue(
   expression: Node | null | undefined,
   resource?: ConditionEvidence,
 ): boolean | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Literal") return Boolean(node.value);
   const clientValue = clientFlagValue(state, node);
   if (resource && clientValue !== undefined && acquiresOnlyOnClient(state, resource.node))
@@ -51,7 +58,9 @@ function conditionValue(
     return true;
   if (resource?.handle && node?.type === "BinaryExpression") {
     const sides = [node.left, node.right];
-    const nullish = sides.some((side) => isNullish(state, side));
+    const nullish = sides.some((side) =>
+      isNullish(unwrapExpression(side, RESOURCE_WRAPPERS), (id) => !bindingOf(state, id)),
+    );
     if (nullish && sides.some((side) => identity(state, side) === resource.handle)) {
       if (node.operator === "!==" || node.operator === "!=") return true;
       if (node.operator === "===" || node.operator === "==") return false;
@@ -64,14 +73,14 @@ function clientFlagValue(
   state: ResourceState,
   expression: Node | null | undefined,
 ): boolean | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (state.ctx.project.framework !== "nuxt" || !node) return undefined;
   if (node.type === "UnaryExpression" && node.operator === "!") {
     const value = clientFlagValue(state, node.argument);
     return value === undefined ? undefined : !value;
   }
   if (node.type !== "MemberExpression") return undefined;
-  const object = unwrap(node.object);
+  const object = unwrapExpression(node.object, RESOURCE_WRAPPERS);
   const unboundProcess =
     object.type === "Identifier" && object.name === "process" && !state.bindings.get(object);
   if (isImportMeta(object) ? node.computed : !unboundProcess) return undefined;
@@ -101,10 +110,10 @@ function insideClientGuard(state: ResourceState, node: Node): boolean {
 }
 
 export function acquiresOnlyOnClient(state: ResourceState, acquisition: Acquisition): boolean {
-  const callee = unwrap(acquisition.callee);
+  const callee = unwrapExpression(acquisition.callee, RESOURCE_WRAPPERS);
   if (callee.type === "Identifier" && browserApi(state, callee) === "addEventListener") return true;
   if (callee.type === "MemberExpression" && browserApi(state, callee)) {
-    const receiver = unwrap(callee.object);
+    const receiver = unwrapExpression(callee.object, RESOURCE_WRAPPERS);
     if (receiver.type === "Identifier" && ["window", "document", "self"].includes(receiver.name))
       return true;
   }
@@ -178,14 +187,14 @@ function skipsDuringSsr(state: ResourceState, call: NodeOf<"CallExpression">): b
   const api = vueApi(state, call.callee);
   if (api === "watchPostEffect") return true;
   if (api !== "watch") return false;
-  const options = unwrap(call.arguments.at(2));
+  const options = unwrapExpression(call.arguments.at(2), RESOURCE_WRAPPERS);
   if (!options) return true;
   return (
     options.type === "ObjectExpression" &&
     options.properties.every((property) => {
       const name = propertyName(property);
       if (property.type !== "Property" || property.computed || name === undefined) return false;
-      const value = unwrap(property.value);
+      const value = unwrapExpression(property.value, RESOURCE_WRAPPERS);
       if (name === "immediate") return value.type === "Literal" && !value.value;
       if (name === "flush") return value.type === "Literal" && value.value !== "sync";
       return true;
@@ -340,15 +349,6 @@ export function suspendsBefore(
 
 export function within(node: Node, container: Node | null | undefined): boolean {
   return !!container && node.start >= container.start && node.end <= container.end;
-}
-
-export function isNullish(state: ResourceState, node: Node | null | undefined): boolean {
-  const value = unwrap(node);
-  return (
-    (value?.type === "Literal" && value.value === null) ||
-    (value?.type === "Identifier" && value.name === "undefined" && !bindingOf(state, value)) ||
-    (value?.type === "UnaryExpression" && value.operator === "void")
-  );
 }
 
 export function exclusiveBranches(state: ResourceState, first: Node, second: Node): boolean {

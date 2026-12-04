@@ -1,10 +1,15 @@
-import { isFunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  isNullish,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { releasesThrough } from "./cleanup.js";
 import {
   alwaysExits,
   exclusiveBranches,
   executes,
-  isNullish,
   suspendsBefore,
   within,
 } from "./control-flow.js";
@@ -17,7 +22,7 @@ import {
   type Resource,
   type ResourceKind,
   type ResourceState,
-  unwrap,
+  RESOURCE_WRAPPERS,
   vueApi,
 } from "./state.js";
 
@@ -36,7 +41,10 @@ export function emptiedBefore(state: ResourceState, release: Node, resource: Res
         identity(state, node.left) === resource.handle,
     )
     .at(-1);
-  return !!previous && isNullish(state, previous.right);
+  return (
+    !!previous &&
+    isNullish(unwrapExpression(previous.right, RESOURCE_WRAPPERS), (id) => !bindingOf(state, id))
+  );
 }
 
 // A watcher that reuses one outer handle owns the previous run's resource through that handle:
@@ -135,7 +143,7 @@ function guardedBy(
 }
 
 function impliesEmpty(state: ResourceState, test: Node, handle: string): boolean {
-  const node = unwrap(test);
+  const node = unwrapExpression(test, RESOURCE_WRAPPERS);
   if (node.type === "UnaryExpression" && node.operator === "!")
     return identity(state, node.argument) === handle;
   if (node.type === "LogicalExpression" && node.operator === "&&")
@@ -143,8 +151,9 @@ function impliesEmpty(state: ResourceState, test: Node, handle: string): boolean
   if (node.type === "BinaryExpression" && (node.operator === "===" || node.operator === "==")) {
     const sides = [node.left, node.right];
     return (
-      sides.some((side) => isNullish(state, side)) &&
-      sides.some((side) => identity(state, side) === handle)
+      sides.some((side) =>
+        isNullish(unwrapExpression(side, RESOURCE_WRAPPERS), (id) => !bindingOf(state, id)),
+      ) && sides.some((side) => identity(state, side) === handle)
     );
   }
   return false;
@@ -155,7 +164,7 @@ function comparedLiteral(
   test: Node,
   parameter: Node,
 ): { literal: unknown } | undefined {
-  const node = unwrap(test);
+  const node = unwrapExpression(test, RESOURCE_WRAPPERS);
   if (node.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "=="))
     return undefined;
   const variable = bindingOf(state, parameter);
@@ -163,8 +172,8 @@ function comparedLiteral(
     [node.left, node.right],
     [node.right, node.left],
   ]) {
-    const value = unwrap(other);
-    const sideNode = unwrap(side);
+    const value = unwrapExpression(other, RESOURCE_WRAPPERS);
+    const sideNode = unwrapExpression(side, RESOURCE_WRAPPERS);
     if (
       sideNode.type === "Identifier" &&
       variable &&
@@ -178,13 +187,16 @@ function comparedLiteral(
 }
 
 function acquisitionKind(state: ResourceState, expression: Node): ResourceKind | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   return state.resources.find((resource) => resource.node === node)?.kind;
 }
 
 function empties(state: ResourceState, expression: Node): boolean {
-  const value = unwrap(expression);
-  return isNullish(state, value) || (value.type === "Literal" && !value.value);
+  const value = unwrapExpression(expression, RESOURCE_WRAPPERS);
+  return (
+    isNullish(unwrapExpression(value, RESOURCE_WRAPPERS), (id) => !bindingOf(state, id)) ||
+    (value.type === "Literal" && !value.value)
+  );
 }
 
 // Whether every path from the start of `region` to `target` releases the resource first.

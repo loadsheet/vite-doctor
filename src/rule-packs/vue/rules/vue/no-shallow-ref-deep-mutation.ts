@@ -3,6 +3,11 @@ import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
 import {
   declaredVariables,
+  literalValueOf,
+  memberName,
+  moduleExportName,
+  propertyKeyOrIndex,
+  propertyName,
   scopeNode,
   type FunctionNode,
   type Node,
@@ -18,8 +23,6 @@ import {
 import {
   constBinding,
   indexedScript,
-  memberName,
-  propertyName,
   unwrapTs,
   valueParent,
   vueApiCall,
@@ -341,7 +344,7 @@ function mutatesPlainValue(
     let found: Node | undefined;
     for (const property of node.properties) {
       if (property.type !== "Property" || property.kind !== "init") return false;
-      const name = property.computed ? undefined : keyName(property.key);
+      const name = propertyKeyOrIndex(property.key, property.computed);
       if (name === undefined || name === "__proto__") return false;
       if (name === key) found = property.value;
     }
@@ -356,15 +359,6 @@ function mutatesPlainValue(
   );
 }
 
-/**
- * The name a non-computed object key spells, numbers included: `{ 0: x }` names `"0"`. Kept apart
- * from vue-api `propertyName`, which names only string keys.
- */
-function keyName(key: NodeOf<"Property">["key"]): string | undefined {
-  if (key.type === "Identifier") return key.name;
-  return key.type === "Literal" ? String(key.value) : undefined;
-}
-
 function plainKind(script: IndexedScript | undefined, node: Node | undefined): string | undefined {
   if (node?.type === "ObjectExpression") {
     return node.properties.every(
@@ -372,7 +366,7 @@ function plainKind(script: IndexedScript | undefined, node: Node | undefined): s
         property.type === "Property" &&
         property.kind === "init" &&
         !property.computed &&
-        keyName(property.key) !== "__proto__",
+        propertyKeyOrIndex(property.key, false) !== "__proto__",
     )
       ? "object"
       : undefined;
@@ -559,9 +553,12 @@ function callsLater(
     if (call.arguments[1] !== argument) return false;
     if (call.arguments.length < 3) return !asyncSetup;
     const options = watchOptions(call.arguments.at(2));
-    if (!options || (options.has("immediate") && literalValue(options.get("immediate")) !== false))
+    if (
+      !options ||
+      (options.has("immediate") && literalValueOf(options.get("immediate")) !== false)
+    )
       return false;
-    const flush = literalValue(options.get("flush"));
+    const flush = literalValueOf(options.get("flush"));
     if (asyncSetup) return flush === "post" && inTopLevelSetup(script, call, asyncSetup);
     return !options.has("flush") || flush === "pre" || flush === "post";
   }
@@ -569,7 +566,7 @@ function callsLater(
     if (call.arguments[0] !== argument) return false;
     if (
       watcher === "watchEffect" &&
-      literalValue(watchOptions(call.arguments.at(1))?.get("flush")) !== "post"
+      literalValueOf(watchOptions(call.arguments.at(1))?.get("flush")) !== "post"
     )
       return false;
     return !asyncSetup || inTopLevelSetup(script, call, asyncSetup);
@@ -637,7 +634,7 @@ function isNuxtReady(
       ? memberName(callee)
       : undefined
     : specifier.type === "ImportSpecifier"
-      ? propertyName(specifier.imported)
+      ? moduleExportName(specifier.imported)
       : undefined;
   if (!name) return false;
   const source = declaration.source.value;
@@ -653,15 +650,11 @@ function watchOptions(wrapped: Node | undefined): Map<string, Node> | undefined 
   for (const property of node.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init")
       return undefined;
-    const key = propertyName(property.key);
+    const key = propertyName(property);
     if (key === undefined || key === "__proto__") return undefined;
     options.set(key, unwrapTs(property.value));
   }
   return options;
-}
-
-function literalValue(node: Node | undefined) {
-  return node?.type === "Literal" ? node.value : undefined;
 }
 
 function isGlobal(script: IndexedScript, wrapped: Node, name: string): boolean {

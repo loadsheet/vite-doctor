@@ -1,5 +1,12 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { isNode, type Node, scopeNode, scopeProgram } from "../../../../../core/ast.js";
+import {
+  isNode,
+  type Node,
+  scopeNode,
+  scopeProgram,
+  memberName,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import {
   analyzeScript,
@@ -20,12 +27,11 @@ import {
   identity,
   index,
   listenerTarget,
-  memberName,
   owner,
   type Resource,
   type ResourceKind,
   type ResourceState,
-  unwrap,
+  RESOURCE_WRAPPERS,
   vueApi,
   WATCHERS,
 } from "./state.js";
@@ -103,7 +109,7 @@ function resourceEvidence(ctx: RuleContext, clientComponent = false) {
 
 function mayAcquireResource(node: Node): boolean {
   if (node.type === "CallExpression" || node.type === "NewExpression") {
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, RESOURCE_WRAPPERS);
     const name =
       callee.type === "Identifier"
         ? callee.name
@@ -208,7 +214,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     )
       kind = "observer";
     if (node.type === "NewExpression" && api === "WebSocket") kind = "socket";
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, RESOURCE_WRAPPERS);
     if (
       node.type === "CallExpression" &&
       (api === "addEventListener" ||

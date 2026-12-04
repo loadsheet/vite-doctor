@@ -23,7 +23,7 @@ test.each([
   [
     "a template-keyed member",
     "vueuse[`useVModel`](props, 'modelValue', emit, { defaultValue: 1 })",
-    ["Use defineModel({ type: String })."],
+    [],
   ],
   [
     "a number-keyed member",
@@ -62,7 +62,11 @@ test.each([
     "useVModel(props, 'modelValue', emit, { defaultValue: 1 } satisfies object)",
     [],
   ],
-  ["a computed option key", "useVModel(props, 'modelValue', emit, { ['passive']: true })", []],
+  [
+    "a computed option key",
+    "useVModel(props, 'modelValue', emit, { ['passive']: true })",
+    ["Use defineModel({ type: String })."],
+  ],
   ["a spread option", "useVModel(props, 'modelValue', emit, { ...options })", []],
 ])("VUE0014 reads %s", async (_, call, expected) => {
   const result = await suggestions(
@@ -91,7 +95,7 @@ test.each([
   [
     "computed prop keys",
     "defineProps({ ['modelValue']: String })\ndefineEmits(['update:modelValue'])",
-    [],
+    ["Use defineModel({ type: String })."],
   ],
   [
     "a getter option",

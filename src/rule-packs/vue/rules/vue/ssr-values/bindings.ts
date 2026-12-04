@@ -3,12 +3,15 @@ import {
   isFunctionNode,
   patternNames,
   propertyIdentifier,
+  propertyKeyOrIndex,
+  unwrapExpression,
   type FunctionNode,
   type Node,
   type NodeOf,
+  walk,
 } from "../../../../../core/ast.js";
 import { type ScriptModule } from "./index.js";
-import { parentOrImported, unwrap, walk } from "./syntax.js";
+import { parentOrImported, SSR_WRAPPERS } from "./syntax.js";
 
 type Declarator = NodeOf<"VariableDeclarator">;
 
@@ -109,10 +112,11 @@ export function moduleName(name: ModuleExportName): string {
 /** The default values a parameter declares, including defaults inside its destructuring. */
 export function defaultValues(param: Node | undefined): Node[] {
   const values: Node[] = [];
-  walk(param, (child) => {
-    if (child.type === "AssignmentPattern") values.push(child.right);
-    return !isFunctionNode(child);
-  });
+  if (param)
+    walk(param, (child) => {
+      if (child.type === "AssignmentPattern") values.push(child.right);
+      return !isFunctionNode(child);
+    });
   return values;
 }
 
@@ -128,20 +132,22 @@ export function reassignments(
   while (scope && !isFunctionNode(scope) && scope.type !== "Program")
     scope = parentOrImported(scope);
   const values: Node[] = [];
-  walk(isFunctionNode(scope) ? scope.body : scope, (child) => {
-    if (isFunctionNode(child)) return false;
-    if (child.type === "AssignmentExpression") {
-      const left = unwrap(child.left);
-      if (
-        left.type === "Identifier" &&
-        left.name === reference.name &&
-        child.end < reference.start &&
-        resolveName(left, reference.name, module)?.node === declarator
-      )
-        values.push(child.right);
-    }
-    return true;
-  });
+  const body = isFunctionNode(scope) ? scope.body : scope;
+  if (body)
+    walk(body, (child) => {
+      if (isFunctionNode(child)) return false;
+      if (child.type === "AssignmentExpression") {
+        const left = unwrapExpression(child.left, SSR_WRAPPERS);
+        if (
+          left.type === "Identifier" &&
+          left.name === reference.name &&
+          child.end < reference.start &&
+          resolveName(left, reference.name, module)?.node === declarator
+        )
+          values.push(child.right);
+      }
+      return true;
+    });
   return values;
 }
 
@@ -149,7 +155,7 @@ const STATE_APIS = new Set(["ref", "shallowRef", "reactive", "shallowReactive", 
 
 export function isStateCall(node: Node | null | undefined, module: ScriptModule): boolean {
   if (node?.type !== "CallExpression") return false;
-  const callee = unwrap(node.callee);
+  const callee = unwrapExpression(node.callee, SSR_WRAPPERS);
   const name =
     callee.type === "Identifier"
       ? callee.name
@@ -173,18 +179,6 @@ export function isStateCall(node: Node | null | undefined, module: ScriptModule)
   return api !== undefined && STATE_APIS.has(api);
 }
 
-// Unlike core's propertyKey, a number key counts and a template literal does not.
-function staticKey(node: Node | null | undefined, computed: boolean): string | null {
-  if (!computed && node?.type === "Identifier") return node.name;
-  return node?.type === "Literal" && ["string", "number"].includes(typeof node.value)
-    ? String(node.value)
-    : null;
-}
-
-export function memberKey(node: NodeOf<"MemberExpression">): string | null {
-  return staticKey(node.property, node.computed);
-}
-
 export function objectProperty(
   object: NodeOf<"ObjectExpression">,
   key: string | null | undefined,
@@ -193,8 +187,8 @@ export function objectProperty(
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties.at(index);
     if (property?.type !== "Property") return undefined;
-    const name = staticKey(property.key, property.computed);
-    if (name === null) return undefined;
+    const name = propertyKeyOrIndex(property.key, property.computed);
+    if (name === undefined) return undefined;
     if (name === key) return property.kind === "init" ? property.value : undefined;
   }
   return undefined;

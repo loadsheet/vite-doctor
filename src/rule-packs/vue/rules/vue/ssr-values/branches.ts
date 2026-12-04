@@ -1,12 +1,14 @@
 import {
   isFunctionNode,
   propertyIdentifier,
+  unwrapExpression,
   type Node,
   type NodeOf,
+  walk,
 } from "../../../../../core/ast.js";
 import { objectProperty } from "./bindings.js";
 import { BROWSER_READS, type SsrValue } from "./index.js";
-import { isMethodCallback, parentOrImported, unwrap, walk } from "./syntax.js";
+import { isMethodCallback, parentOrImported, SSR_WRAPPERS } from "./syntax.js";
 import { type PropertyPath } from "./trace.js";
 
 type Declarator = NodeOf<"VariableDeclarator">;
@@ -89,7 +91,7 @@ export function projectedBranches(
 
   function evaluate(value: Node, facts: Facts, select: Select): BranchResult {
     if (--budget < 0) return { values: [] };
-    value = unwrap(value);
+    value = unwrapExpression(value, SSR_WRAPPERS);
     if (value.type === "ConditionalExpression") {
       const yes = branch(value.consequent, select);
       const no = branch(value.alternate, select);
@@ -114,7 +116,9 @@ export function projectedBranches(
     let selected: Node | undefined = value;
     for (const key of path) {
       selected =
-        selected?.type === "ObjectExpression" ? unwrap(objectProperty(selected, key)) : undefined;
+        selected?.type === "ObjectExpression"
+          ? unwrapExpression(objectProperty(selected, key), SSR_WRAPPERS)
+          : undefined;
     }
     const values = trace(value, path);
     return isPrimitiveLiteral(selected) ? { values, constants: [selected.value] } : { values };
@@ -172,17 +176,18 @@ function hasEnvironmentGuard(test: Node): boolean {
   walk(test, (node) => {
     if (found || isFunctionNode(node)) return false;
     if (node.type === "UnaryExpression" && node.operator === "typeof") {
-      const argument = unwrap(node.argument);
+      const argument = unwrapExpression(node.argument, SSR_WRAPPERS);
       const name =
         argument.type === "Identifier"
           ? argument.name
-          : argument.type === "MemberExpression" && isGlobalThis(unwrap(argument.object))
+          : argument.type === "MemberExpression" &&
+              isGlobalThis(unwrapExpression(argument.object, SSR_WRAPPERS))
             ? propertyIdentifier(argument)
             : undefined;
       if (name !== undefined && BROWSER_READS.has(name)) found = true;
     }
     if (node.type === "MemberExpression" && !node.computed) {
-      const object = unwrap(node.object);
+      const object = unwrapExpression(node.object, SSR_WRAPPERS);
       const property = propertyIdentifier(node);
       if (
         (property === "client" || property === "server" || property === "browser") &&

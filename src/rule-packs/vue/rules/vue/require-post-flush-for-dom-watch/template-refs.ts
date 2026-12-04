@@ -13,7 +13,11 @@ export function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPat
   const refs = new Map<string, ConditionPaths>();
   const root = ctx.file.templateAst;
   if (!root) return refs;
-  const walk = (node: TemplateParentNode, conditions: ConditionPaths, aliases: Set<string>) => {
+  const visitElements = (
+    node: TemplateParentNode,
+    conditions: ConditionPaths,
+    aliases: Set<string>,
+  ) => {
     for (const element of node.children) {
       if (element.type !== TemplateNodeType.ELEMENT) continue;
       const local = new Set(aliases);
@@ -43,9 +47,9 @@ export function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPat
       }
       const ref = ctx.helpers.getStaticVueAttributeValue(element, "ref");
       if (ref && scoped.size > 0) refs.set(ref, new Map([...(refs.get(ref) ?? []), ...scoped]));
-      walk(element, scoped, local);
+      visitElements(element, scoped, local);
     }
   };
-  walk(root, new Map(), new Set());
+  visitElements(root, new Map(), new Set());
   return refs;
 }

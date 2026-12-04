@@ -3,12 +3,15 @@ import { type ScopeVariable } from "../../../../../core/internal/script-scope.js
 import {
   isFunctionNode,
   isNode,
+  memberName,
+  propertyName,
   scopeNode,
   type FunctionNode,
   type Node,
   type NodeOf,
+  propertyKeyOrIndex,
 } from "../../../../../core/ast.js";
-import { memberName, propertyName, vueApiCall } from "../vue-api.js";
+import { vueApiCall } from "../vue-api.js";
 import { classifyCall } from "./calls.js";
 import { importBindingValue } from "./modules.js";
 import {
@@ -30,7 +33,6 @@ import {
   declaratorOf,
   isDefineProps,
   isModuleLevel,
-  memberKey,
   moduleVariable,
   unwrapValue,
 } from "./syntax.js";
@@ -137,7 +139,7 @@ function classifyObject(
   const values: Node[] = [];
   for (const property of node.properties) {
     if (property.type === "SpreadElement") values.push(property.argument);
-    else if (key === undefined || key === "*" || propertyName(property.key) === key)
+    else if (key === undefined || key === "*" || propertyName(property) === key)
       values.push(property.value);
     else if (property.computed) values.push(property.value);
   }
@@ -181,7 +183,12 @@ function classifyMember(
   const object = unwrapValue(node.object);
   if (memberName(node) === "value" && FORM_TARGETS.has(memberName(object) ?? ""))
     return untrusted(`a form field's value (\`${sourceText(state, node, where)}\`)`);
-  return classify(state, object, [memberKey(node), ...path], where);
+  return classify(
+    state,
+    object,
+    [propertyKeyOrIndex(node.property, node.computed) ?? "*", ...path],
+    where,
+  );
 }
 
 function classifyGlobal(name: string, path: string[]): HtmlSource {
@@ -275,7 +282,7 @@ function classifyDeclared(
       getter?.type === "ObjectExpression"
         ? getter.properties.find(
             (property): property is ObjectProperty =>
-              property.type === "Property" && propertyName(property.key) === "get",
+              property.type === "Property" && propertyName(property) === "get",
           )?.value
         : getter;
     result = get ? returns(state, get, inner, where) : unknown("a computed() without a getter");
@@ -309,7 +316,7 @@ function classifyDeclared(
       member?.type === "MemberExpression" &&
       (written.length > 0 || member.object === scopeNode(reference.identifier))
     ) {
-      written.push(memberKey(member));
+      written.push(propertyKeyOrIndex(member.property, member.computed) ?? "*");
       const parent = script.parent(member);
       if (parent?.type !== "MemberExpression" || parent.object !== member) break;
       member = parent;

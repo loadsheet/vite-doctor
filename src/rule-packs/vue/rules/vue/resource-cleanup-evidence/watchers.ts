@@ -4,6 +4,7 @@ import {
   type Node,
   type NodeOf,
   scopeNode,
+  unwrapExpression,
 } from "../../../../../core/ast.js";
 import { type ScopeVariable as Variable } from "../../../../../core/internal/script-scope.js";
 import { disposes, disposesThrough, releasesThrough } from "./cleanup.js";
@@ -29,7 +30,7 @@ import {
   parentNode,
   type Resource,
   type ResourceState,
-  unwrap,
+  RESOURCE_WRAPPERS,
   vueApi,
   VUEUSE_CLEANUP,
   VUEUSE_SOURCES,
@@ -69,7 +70,7 @@ export function cleansWatcher(state: ResourceState, resource: Resource): boolean
 function stableWatcherListener(state: ResourceState, resource: FunctionOwned): boolean {
   if (resource.event?.capture === undefined) return false;
   const stable = (expression: Node | undefined) => {
-    const node = unwrap(expression);
+    const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
     if (node?.type === "Literal") return true;
     if (node?.type !== "Identifier") return false;
     const binding = state.bindings.get(node);
@@ -95,7 +96,7 @@ export function watcherCleanup(state: ResourceState, resource: FunctionOwned): b
     (node) => {
       if (owner(state, node, false) !== resource.owner) return false;
       if (node.type !== "CallExpression") return false;
-      const callee = unwrap(node.callee);
+      const callee = unwrapExpression(node.callee, RESOURCE_WRAPPERS);
       const boundCleanup =
         registrar &&
         state.bindings.get(callee) === registrar &&
@@ -135,8 +136,6 @@ export function releasedOnTeardown(state: ResourceState, resource: FunctionOwned
   )
     return false;
   const registrationEvidence = { node: resource.node };
-  const walk = (body: Node | null | undefined, predicate: (node: Node) => boolean) =>
-    executes(state, body, predicate, resource);
   return state.nodes.some((node) => {
     if (
       !isCleanupRegistration(state, node) ||
@@ -161,10 +160,14 @@ export function releasedOnTeardown(state: ResourceState, resource: FunctionOwned
       return false;
     const teardown = callback(state, node.arguments.at(0));
     if (!teardown) return false;
-    return walk(withoutRunOnceGuard(state, teardown, resource), (call) =>
-      resource.event
-        ? disposesThrough(state, call, resource)
-        : releasesThrough(state, call, resource, true),
+    return executes(
+      state,
+      withoutRunOnceGuard(state, teardown, resource),
+      (call) =>
+        resource.event
+          ? disposesThrough(state, call, resource)
+          : releasesThrough(state, call, resource, true),
+      resource,
     );
   });
 }
@@ -234,7 +237,7 @@ function withoutRunOnceGuard(
     return body;
   const onlySetHere = flag.references.every((reference) => {
     if (!reference.isWrite()) return true;
-    const value = unwrap(scopeNode(reference.writeExpr));
+    const value = unwrapExpression(scopeNode(reference.writeExpr), RESOURCE_WRAPPERS);
     if (reference.init) return value?.type === "Literal" && !value.value;
     const at = scopeNode(reference.identifier).start;
     return (

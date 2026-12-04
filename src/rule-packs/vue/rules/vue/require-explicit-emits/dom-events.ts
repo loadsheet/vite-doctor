@@ -10,7 +10,8 @@ import {
 } from "../../../../../core/rule-authoring.js";
 import { camelize } from "../../../../../core/internal/component-facts.js";
 import { readHandler, type EmitCall } from "./handler.js";
-import { capitalize, fallthroughEvent, hyphenate } from "./names.js";
+import { capitalize } from "../../../../../core/internal/component-facts-template.js";
+import { fallthroughEvent, hyphenate } from "./names.js";
 
 // Native events a user action fires, and whether they bubble. Names such as `select`, `scroll` or
 // `close` are common custom events, so they stay off the list.

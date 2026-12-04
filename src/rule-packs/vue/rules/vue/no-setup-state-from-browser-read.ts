@@ -2,16 +2,18 @@ import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { createRule, report } from "./shared.js";
 import { renderTemplateReads } from "./template-reads.js";
-import { indexedScript, propertyName, valueParent, vueApiCall } from "./vue-api.js";
+import { indexedScript, valueParent, vueApiCall } from "./vue-api.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
 import { createSsrValueTracer, type SsrValue } from "./ssr-values/index.js";
-import { unwrap } from "./ssr-values/syntax.js";
+import { SSR_WRAPPERS } from "./ssr-values/syntax.js";
 import {
   declaredVariables,
   isFunctionNode,
   isNode,
   parentOf,
+  propertyName,
   scopeNode,
+  unwrapExpression,
   type FunctionNode,
   type Node,
 } from "../../../../core/ast.js";
@@ -51,7 +53,7 @@ export const noSetupStateFromBrowserRead = createRule({
         if (!api) return;
         if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
         if (!isSetupScope(ctx, node)) return;
-        const initial = unwrap(node.arguments.at(0));
+        const initial = unwrapExpression(node.arguments.at(0), SSR_WRAPPERS);
         if (!initial) return;
         const getter = api === "computed" && isFunctionNode(initial) ? initial : undefined;
         if (api === "computed" && !getter) return;
@@ -139,12 +141,13 @@ function isComposable(fn: FunctionNode): boolean {
 function isSetupOption(fn: FunctionNode): boolean {
   const property = parentOf(fn);
   if (property?.type !== "Property" || property.value !== fn) return false;
-  if (propertyName(property.key) !== "setup") return false;
+  if (propertyName(property) !== "setup") return false;
   const options = parentOf(property);
   if (options?.type !== "ObjectExpression") return false;
   const owner = parentOf(options);
   if (owner?.type === "ExportDefaultDeclaration") return true;
-  const callee = owner?.type === "CallExpression" ? unwrap(owner.callee) : undefined;
+  const callee =
+    owner?.type === "CallExpression" ? unwrapExpression(owner.callee, SSR_WRAPPERS) : undefined;
   return callee?.type === "Identifier" && /^define(Component|NuxtComponent)$/.test(callee.name);
 }
 

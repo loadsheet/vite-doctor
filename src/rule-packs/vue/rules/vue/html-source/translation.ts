@@ -1,10 +1,16 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { Argument, ObjectProperty } from "oxc-parser";
 import { type ScopeVariable } from "../../../../../core/internal/script-scope.js";
-import { isFunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  memberName,
+  propertyName,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { isNuxtI18nImport } from "../i18n-imports.js";
 import { staticNuxtLocaleKeys } from "../i18n-locales.js";
-import { memberName, propertyName, type IndexedScript } from "../vue-api.js";
+import { type IndexedScript } from "../vue-api.js";
 import {
   type HtmlSource,
   type Unit,
@@ -149,7 +155,7 @@ function hasLocaleWrites(
       if (
         property?.type === "Property" &&
         (!property.computed || property.key.type === "Literal") &&
-        LOCALE_WRITES.has(propertyName(property.key) ?? "")
+        LOCALE_WRITES.has(propertyName(property) ?? "")
       ) {
         return !!reassigned || !isIndependentComposer(init);
       }
@@ -207,7 +213,7 @@ function hasIndependentI18nOptions(node: Node | undefined, requireLocal: boolean
   let scope: Node | undefined;
   for (const property of options.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init") return false;
-    const name = propertyName(property.key);
+    const name = propertyName(property);
     if (name === "useScope") scope = unwrapValue(property.value);
     else if (name !== "messages" || !isFreshLocaleResource(property.value)) return false;
   }
@@ -226,7 +232,7 @@ function isFreshLocaleResource(input: Node): boolean {
         property.type === "Property" &&
         !property.computed &&
         property.kind === "init" &&
-        propertyName(property.key) !== "__proto__" &&
+        propertyName(property) !== "__proto__" &&
         isFreshLocaleResource(property.value),
     )
   );
@@ -242,7 +248,7 @@ export function isI18nComposerTranslation(variable: ScopeVariable, unit: Unit): 
   )
     return false;
   const property = unit.script.parent(definition.name);
-  if (property?.type !== "Property" || property.computed || propertyName(property.key) !== "t")
+  if (property?.type !== "Property" || property.computed || propertyName(property) !== "t")
     return false;
   const init = unwrapValue(declaratorOf(definition).init);
   return (

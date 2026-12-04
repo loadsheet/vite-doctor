@@ -7,7 +7,7 @@ import {
 } from "../../../../../core/ast.js";
 
 // Core's TYPE_PARENS_CHAIN plus `TSInstantiationExpression`.
-const WRAPPERS: WrapperSet = new Set([
+export const SSR_WRAPPERS: WrapperSet = new Set([
   "ParenthesizedExpression",
   "TSAsExpression",
   "TSSatisfiesExpression",
@@ -16,7 +16,7 @@ const WRAPPERS: WrapperSet = new Set([
   "TSInstantiationExpression",
   "ChainExpression",
 ]);
-const WRAPPER_TYPES: ReadonlySet<string> = WRAPPERS;
+const WRAPPER_TYPES: ReadonlySet<string> = SSR_WRAPPERS;
 
 /** Whether `node` is part of an `h()` call or JSX inside `fn`. */
 export function isVnodeContent(node: Node, fn?: Node): boolean {
@@ -28,7 +28,7 @@ export function isVnodeContent(node: Node, fn?: Node): boolean {
   ) {
     if (parent.type === "JSXElement" || parent.type === "JSXFragment") return true;
     if (parent.type === "CallExpression") {
-      const callee = unwrap(parent.callee);
+      const callee = unwrapExpression(parent.callee, SSR_WRAPPERS);
       if (
         callee.type === "Identifier" &&
         (callee.name === "h" || callee.name === "createVNode") &&
@@ -46,18 +46,18 @@ export function isMethodCallback(fn: Node): boolean {
   return (
     call?.type === "CallExpression" &&
     call.callee !== fn &&
-    unwrap(call.callee).type === "MemberExpression"
+    unwrapExpression(call.callee, SSR_WRAPPERS).type === "MemberExpression"
   );
 }
 
 export function missingLocale(node: Node | undefined): boolean {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, SSR_WRAPPERS);
   return !value || (value.type === "Identifier" && value.name === "undefined");
 }
 
 /** Whether date options leave out `timeZone`. Options Doctor cannot read count as setting it. */
 export function missingTimeZone(node: Node | undefined): boolean {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, SSR_WRAPPERS);
   if (!value || (value.type === "Identifier" && value.name === "undefined")) return true;
   if (value.type !== "ObjectExpression") return false;
   // A computed `[timeZone]` key counts as `timeZone`, unlike core's propertyName.
@@ -105,10 +105,6 @@ export function isTypeofOperand(node: Node): boolean {
   );
 }
 
-export function unwrap<T extends Node | null | undefined>(node: T) {
-  return unwrapExpression(node, WRAPPERS);
-}
-
 // Doctor links parents only in the file a Rule analyzes; imported modules get their own links.
 const importedParents = new WeakMap<Node, Node>();
 
@@ -129,36 +125,5 @@ export function linkParents(program: Node) {
         stack.push(child);
       }
     }
-  }
-}
-
-const SKIPPED_KEYS = new Set([
-  "__doctorParent",
-  "parent",
-  "typeAnnotation",
-  "returnType",
-  "typeParameters",
-  "typeArguments",
-]);
-
-/**
- * Visits `node` and its descendants. Returning `false` skips a node's children. Unlike core's
- * `walk`, it follows property order rather than source order and skips type annotations.
- */
-export function walk(node: Node | null | undefined, visit: (node: Node) => boolean) {
-  walkInPropertyOrder(node, visit);
-}
-
-function walkInPropertyOrder(value: unknown, visit: (node: Node) => boolean) {
-  if (Array.isArray(value)) {
-    const children: unknown[] = value;
-    for (const child of children) walkInPropertyOrder(child, visit);
-    return;
-  }
-  if (!isNode(value) || !visit(value)) return;
-  for (const key of Object.keys(value)) {
-    if (SKIPPED_KEYS.has(key)) continue;
-    const child: unknown = Reflect.get(value, key);
-    if (child && typeof child === "object") walkInPropertyOrder(child, visit);
   }
 }

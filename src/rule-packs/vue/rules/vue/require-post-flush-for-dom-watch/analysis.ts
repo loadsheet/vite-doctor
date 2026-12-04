@@ -1,7 +1,13 @@
 import type { RuleContext } from "../../../../../core/index.js";
 import type { ScopeVariable, ScriptScope } from "../../../../../core/internal/script-scope.js";
-import { isNode, scopeNode, type Node } from "../../../../../core/ast.js";
-import { memberName, propertyName } from "../vue-api.js";
+import {
+  isNode,
+  memberName,
+  moduleExportName,
+  scopeNode,
+  type Node,
+} from "../../../../../core/ast.js";
+
 import type { ConditionPaths } from "./template-refs.js";
 
 /** What one file's watcher analysis shares between its steps. */
@@ -60,7 +66,6 @@ export function vueFunction(
     const specifier = scopeNode(definition.node);
     if (namespace) return specifier.type === "ImportNamespaceSpecifier" && has;
     if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") return false;
-    const imported = propertyName(specifier.imported);
-    return imported !== undefined && names.includes(imported);
+    return names.includes(moduleExportName(specifier.imported));
   });
 }

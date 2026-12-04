@@ -890,7 +890,14 @@ exports[`reads props runtime spread 1`] = `
 ]
 `;
 
-exports[`reads props runtime template key 1`] = `[]`;
+exports[`reads props runtime template key 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
 
 exports[`reads props satisfies 1`] = `
 [

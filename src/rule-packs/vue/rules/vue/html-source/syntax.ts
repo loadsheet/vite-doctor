@@ -3,6 +3,8 @@ import type { Argument } from "oxc-parser";
 import { type ScopeVariable } from "../../../../../core/internal/script-scope.js";
 import {
   isFunctionNode,
+  moduleExportName,
+  propertyName,
   scopeNode,
   staticString,
   TYPE_PARENS_CHAIN,
@@ -11,7 +13,7 @@ import {
   type NodeOf,
   type WrapperSet,
 } from "../../../../../core/ast.js";
-import { memberName, propertyName, type IndexedScript } from "../vue-api.js";
+import { type IndexedScript } from "../vue-api.js";
 import type { Unit } from "./state.js";
 import { FIXED_FETCH_OPTIONS } from "./tables.js";
 
@@ -43,13 +45,13 @@ export function declaredProps(script: IndexedScript): Set<string> {
     if (callee.name !== "defineProps") continue;
     const type = call.typeArguments?.params.at(0);
     for (const member of type?.type === "TSTypeLiteral" ? type.members : []) {
-      const name = member.type === "TSPropertySignature" ? propertyName(member.key) : undefined;
+      const name = member.type === "TSPropertySignature" ? propertyName(member) : undefined;
       if (name) names.add(name);
     }
     const runtime = unwrapValue(call.arguments.at(0));
     if (runtime?.type === "ObjectExpression")
       for (const property of runtime.properties) {
-        const name = property.type === "Property" ? propertyName(property.key) : undefined;
+        const name = property.type === "Property" ? propertyName(property) : undefined;
         if (name) names.add(name);
       }
     if (runtime?.type === "ArrayExpression")
@@ -90,7 +92,7 @@ export function importBinding(definition: ImportBindingDefinition): ImportedName
     case "ImportNamespaceSpecifier":
       return { source, imported: "*" };
     case "ImportSpecifier":
-      return { source, imported: propertyName(specifier.imported) ?? specifier.local.name };
+      return { source, imported: moduleExportName(specifier.imported) };
     default:
       return { source, imported: definition.name.name };
   }
@@ -119,13 +121,6 @@ export function isModuleLevel(variable: ScopeVariable): boolean {
 
 export function isLocalSpecifier(source: string): boolean {
   return /^(?:\.|\/|[~@]{1,2}\/)/.test(source);
-}
-
-export function memberKey(node: NodeOf<"MemberExpression">): string {
-  const name = memberName(node);
-  if (name !== undefined) return name;
-  if (node.computed && node.property.type === "Literal") return String(node.property.value);
-  return "*";
 }
 
 export function contains(outer: Node, inner: Node): boolean {
@@ -182,7 +177,7 @@ function dataPropertyName(
 ): string | undefined {
   if (property.type !== "Property" || property.computed || property.kind !== "init")
     return undefined;
-  return propertyName(property.key);
+  return propertyName(property);
 }
 
 export function hasFixedFetchOptions(options: Node | null | undefined): boolean {

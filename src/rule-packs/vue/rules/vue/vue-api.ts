@@ -11,6 +11,8 @@ import {
   declaredVariables,
   isFunctionNode,
   isNode,
+  memberName,
+  moduleExportName,
   scopeNode,
   scopeProgram,
   TYPE_WRAPPERS,
@@ -143,28 +145,6 @@ export function valueParent(
 }
 
 /**
- * The name an import or export specifier, or a non-computed key, spells. Kept apart from core
- * `propertyKey`: it gives no name for a template literal.
- */
-export function propertyName(node: Node | null | undefined): string | undefined {
-  if (node?.type === "Identifier") return node.name;
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  return undefined;
-}
-
-/**
- * `b` for `a.b`, `a["b"]` and `a.#b`. Kept apart from core `memberName`, which names no private
- * field and names `` a[`b`] ``.
- */
-export function memberName(node: Node | null | undefined): string | undefined {
-  if (node?.type !== "MemberExpression") return undefined;
-  if (!node.computed) return node.property.name;
-  return node.property.type === "Literal" && typeof node.property.value === "string"
-    ? node.property.value
-    : undefined;
-}
-
-/**
  * The Vue API `callee` calls when it is one of `names`: an import from Vue, a member of a Vue
  * namespace import, or an unbound name such as a Nuxt or unplugin-auto-import auto-import.
  */
@@ -200,7 +180,7 @@ function vueImportName(variable: ScopeVariable): string | undefined {
     const specifier = scopeNode(definition.node);
     if (specifier.type === "ImportNamespaceSpecifier") return "*";
     if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") return undefined;
-    return propertyName(specifier.imported);
+    return moduleExportName(specifier.imported);
   }
   return undefined;
 }

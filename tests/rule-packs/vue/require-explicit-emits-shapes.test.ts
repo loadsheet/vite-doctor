@@ -40,7 +40,7 @@ test.each([
   ],
   ["a template literal element", "defineEmits([`other`])", 1],
   ["a spread element", "defineEmits([...names])", 0],
-  ["a computed object key", "defineEmits({ ['other']: null })", 0],
+  ["a computed object key", "defineEmits({ ['other']: null })", 1],
 ])("reads defineEmits with %s", async (_, call, count) => {
   const script = `<script setup lang="ts">\n${call}\n</script>\n`;
   expect(await reportCount(withHandler("$emit('click')", script))).toBe(count);

@@ -1,7 +1,7 @@
 import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
 import { scriptScope, type ScopeVariable } from "../../../../core/internal/script-scope.js";
-import { isNode, scopeProgram, type Node, type NodeOf } from "../../../../core/ast.js";
-import { memberName } from "./vue-api.js";
+import { isNode, memberName, scopeProgram, type Node, type NodeOf } from "../../../../core/ast.js";
+
 import { type RuleContext } from "../../../../core/index.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";

@@ -1,5 +1,5 @@
 import type { Program, TSSignature } from "oxc-parser";
-import { patternNames, type Node, type NodeOf } from "../../../../../core/ast.js";
+import { patternNames, propertyName, type Node, type NodeOf } from "../../../../../core/ast.js";
 import type { SfcHandle } from "../../../../../core/index.js";
 import { declarationOf, unwrapTs, walkNodes } from "./nodes.js";
 
@@ -52,7 +52,7 @@ export function distinctLiteralKeys(array: ArrayLiteral): Set<string> {
         )
           return false;
         const property = object.properties.findLast(
-          (prop) => prop.type === "Property" && keyText(prop.key) === field,
+          (prop) => prop.type === "Property" && propertyName(prop) === field,
         );
         const literal = unwrapTs(property?.type === "Property" ? property.value : undefined);
         if (literal?.type !== "Literal") return false;
@@ -190,22 +190,6 @@ function elementType(type: Node | null | undefined): Node | undefined {
   return undefined;
 }
 
-/** The text of a key, whether or not it is computed: `id` and `"id"` give `id`, and so does `[id]`. */
-function keyText(key: Node | null | undefined): string | undefined {
-  if (key?.type === "Identifier") return key.name;
-  return key?.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
-}
-
-function memberKey(member: Node, allowComputed: boolean): string | undefined {
-  if (
-    member.type !== "Property" &&
-    member.type !== "TSPropertySignature" &&
-    member.type !== "TSMethodSignature"
-  )
-    return undefined;
-  return member.computed && !allowComputed ? undefined : keyText(member.key);
-}
-
 function isRequiredScalar(member: TSSignature): boolean {
   return (
     member.type === "TSPropertySignature" &&
@@ -218,7 +202,7 @@ function isRequiredScalar(member: TSSignature): boolean {
 
 function addMembers(collector: Collector, type: Node | null | undefined): void {
   for (const member of membersOf(collector.types, type)) {
-    const key = memberKey(member, true);
+    const key = propertyName(member);
     if (key !== undefined && (!collector.verify || isRequiredScalar(member)))
       collector.fields.add(key);
   }
@@ -234,7 +218,7 @@ function addLiteral(collector: Collector, array: ArrayLiteral): void {
     (object) =>
       new Set(
         object.properties.flatMap((property) => {
-          const key = property.type === "Property" ? keyText(property.key) : undefined;
+          const key = property.type === "Property" ? propertyName(property) : undefined;
           return key === undefined ? [] : [key];
         }),
       ),
@@ -272,7 +256,7 @@ function inspectDeclarator(
 function inspectDefineProps(collector: Collector, node: Call, name: string): void {
   if (calleeIdentifier(node) !== "defineProps") return;
   for (const member of membersOf(collector.types, node.typeArguments?.params.at(0))) {
-    if (member.type === "TSPropertySignature" && memberKey(member, true) === name)
+    if (member.type === "TSPropertySignature" && propertyName(member) === name)
       addMembers(collector, elementType(member.typeAnnotation?.typeAnnotation));
   }
 }
@@ -327,7 +311,7 @@ function readBinding(
     if (entry.type !== "Property" || entry.computed) continue;
     const target = entry.value.type === "AssignmentPattern" ? entry.value.left : entry.value;
     if (target.type !== "Identifier" || target.name !== localName) continue;
-    const prop = keyText(entry.key);
+    const prop = propertyName(entry);
     if (prop !== undefined)
       addProp(
         collector,
@@ -344,7 +328,7 @@ function addProp(collector: Collector, macro: Call, prop: string, fallback?: Nod
   const member = membersOf(
     collector.types,
     definePropsCall(macro)?.typeArguments?.params.at(0),
-  ).find((entry) => memberKey(entry, false) === prop);
+  ).find((entry) => propertyName(entry) === prop);
   addMembers(
     collector,
     elementType(
@@ -362,7 +346,7 @@ function addProp(collector: Collector, macro: Call, prop: string, fallback?: Nod
     return;
   }
   const property = defaults.properties.findLast(
-    (entry) => entry.type === "Property" && keyText(entry.key) === prop,
+    (entry) => entry.type === "Property" && propertyName(entry) === prop,
   );
   if (property?.type === "Property") restrictToDefault(collector.fields, property.value);
 }

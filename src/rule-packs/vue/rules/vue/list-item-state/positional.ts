@@ -1,14 +1,14 @@
 import type { StringLiteral } from "oxc-parser";
-import { scopeNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  memberName,
+  moduleExportName,
+  scopeNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { isNuxtI18nImport } from "../i18n-imports.js";
-import {
-  indexedScript,
-  memberName,
-  propertyName,
-  vueApiCall,
-  type IndexedScript,
-} from "../vue-api.js";
+import { indexedScript, vueApiCall, type IndexedScript } from "../vue-api.js";
 import { declarationOf, unwrapTs } from "./nodes.js";
 
 const COMPUTED: ReadonlySet<string> = new Set(["computed"]);
@@ -152,7 +152,7 @@ function isUseI18n(ctx: RuleContext, script: IndexedScript, callee: NodeOf<"Iden
     const specifier = scopeNode(definition.node);
     const declaration = scopeNode(definition.parent);
     const imported =
-      specifier.type === "ImportSpecifier" ? propertyName(specifier.imported) : undefined;
+      specifier.type === "ImportSpecifier" ? moduleExportName(specifier.imported) : undefined;
     const source = declaration.type === "ImportDeclaration" ? declaration.source.value : undefined;
     if (source === "vue-i18n") return imported === "useI18n";
     return source === "#imports" && !!imported && isNuxtI18nImport(ctx.project.nuxt, imported);

@@ -1,9 +1,9 @@
 import type { ImportBindingDefinition } from "@typescript-eslint/scope-manager";
-import type { ExportDefaultDeclarationKind, ModuleExportName } from "oxc-parser";
+import type { ExportDefaultDeclarationKind } from "oxc-parser";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "pathe";
 import { minVersion, validRange } from "semver";
 import { parseDocument } from "yaml";
-import { isFunctionNode } from "../../../../../core/ast.js";
+import { isFunctionNode, moduleExportName } from "../../../../../core/ast.js";
 import type { NuxtProjectInfo, RuleContext } from "../../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../../core/internal/nuxt-import-paths.js";
 import {
@@ -207,18 +207,13 @@ export function exportedBinding(
       for (const declarator of declaration.declarations)
         if (declarator.id.type === "Identifier" && declarator.id.name === name) return bound(name);
     for (const specifier of statement.specifiers) {
-      if (exportName(specifier.exported) !== name) continue;
-      const local = exportName(specifier.local);
+      if (moduleExportName(specifier.exported) !== name) continue;
+      const local = moduleExportName(specifier.local);
       if (statement.source) return { source: statement.source.value, imported: local };
       return bound(local);
     }
   }
   return null;
-}
-
-/** Kept local: core/ast.ts has no export-name helper yet. */
-function exportName(name: ModuleExportName): string {
-  return name.type === "Literal" ? name.value : name.name;
 }
 
 function nuxtSourceDirs(ctx: RuleContext, nuxt: NuxtProjectInfo): string[] {

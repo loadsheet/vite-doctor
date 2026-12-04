@@ -149,7 +149,7 @@ function surfaceOf(
 }
 
 function modelPropName(call: MacroCall): string {
-  const name = unwrap(call.arguments.at(0));
+  const name = unwrapBabelTs(call.arguments.at(0));
   if (name?.type === "StringLiteral") return name.value;
   if (name?.type === "TemplateLiteral" && name.expressions.length === 0)
     return name.quasis.at(0)?.value.cooked ?? "modelValue";
@@ -157,10 +157,10 @@ function modelPropName(call: MacroCall): string {
 }
 
 /**
- * Strips TypeScript wrappers around `node`. Local because Babel's nodes are not oxc's, and
- * core's `unwrapExpression` also treats parentheses, which Babel does not produce.
+ * Strips TypeScript wrappers around a Babel `node`. Not core's `unwrapExpression`: that one reads
+ * oxc nodes, and Babel produces no parentheses.
  */
-function unwrap<T extends Argument | null | undefined>(node: T): T | Expression {
+function unwrapBabelTs<T extends Argument | null | undefined>(node: T): T | Expression {
   let current: T | Expression = node;
   while (current) {
     switch (current.type) {
@@ -188,7 +188,7 @@ function isCallTo(node: Argument | null | undefined, name: string): node is Macr
 
 /** The `name` macro call an expression is, looking through `withDefaults(defineProps(...))`. */
 function macroCall(expression: Argument | null | undefined, name: string): MacroCall | undefined {
-  const call = unwrap(expression);
+  const call = unwrapBabelTs(expression);
   if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return undefined;
   const target =
     name === "defineProps" && call.callee.name === "withDefaults" ? call.arguments.at(0) : call;
@@ -233,13 +233,16 @@ function optionsPropSurface(script: SFCScriptBlock): PropSurface | null {
   if (options?.type !== "ObjectExpression") return null;
   const props = options.properties.find(
     (property): property is ObjectProperty =>
-      property.type === "ObjectProperty" && !property.computed && keyName(property.key) === "props",
+      property.type === "ObjectProperty" &&
+      !property.computed &&
+      babelKeyName(property.key) === "props",
   );
   const count = props && completeDeclarationSize(props.value);
   return props && count !== undefined ? surfaceOf(count, script.loc.start.offset, props) : null;
 }
 
-function keyName(key: ObjectProperty["key"]): string | undefined {
+// Not core `propertyKey`, which reads oxc nodes: Babel spells a string key `StringLiteral`.
+function babelKeyName(key: ObjectProperty["key"]): string | undefined {
   if (key.type === "Identifier") return key.name;
   return key.type === "StringLiteral" ? key.value : undefined;
 }

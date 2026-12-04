@@ -1,6 +1,8 @@
 import {
   acquireScope,
   isNode,
+  memberName,
+  propertyName,
   scopeNode,
   type FunctionNode,
   type Node,
@@ -13,8 +15,6 @@ import { createRule, namePattern, report } from "./shared.js";
 import {
   constBinding,
   indexedScript,
-  memberName,
-  propertyName,
   unwrapTs,
   valueParent,
   vueApiCall,
@@ -161,7 +161,7 @@ function plainOptions(argument: Node | undefined, effect: boolean): boolean {
   if (options.type !== "ObjectExpression") return false;
   return options.properties.every((property) => {
     if (property.type !== "Property" || property.computed) return false;
-    const key = propertyName(property.key);
+    const key = propertyName(property);
     if (key === "flush") return property.value.type === "Literal" && property.value.value === "pre";
     if (key === "onTrack" || key === "onTrigger") return true;
     return !effect && (key === "immediate" || key === "deep");
@@ -174,7 +174,7 @@ function immediate(argument: Node | undefined): boolean | undefined {
   if (options.type !== "ObjectExpression") return undefined;
   for (const property of options.properties) {
     if (property.type !== "Property" || property.computed) return undefined;
-    if (propertyName(property.key) !== "immediate") continue;
+    if (propertyName(property) !== "immediate") continue;
     const value = unwrapTs(property.value);
     if (value.type === "Literal") return Boolean(value.value);
     if (value.type === "Identifier" && value.name === "undefined") return false;

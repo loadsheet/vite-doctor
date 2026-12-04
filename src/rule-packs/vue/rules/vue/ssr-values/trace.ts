@@ -1,15 +1,18 @@
 import { dirname, resolve } from "pathe";
 import {
   isFunctionNode,
+  unwrapExpression,
   type FunctionNode,
   type Node,
   type NodeOf,
+  memberName,
+  propertyKeyOrIndex,
+  walk,
 } from "../../../../../core/ast.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
 import {
   defaultValues,
   isStateCall,
-  memberKey,
   moduleName,
   objectProperty,
   reassignments,
@@ -30,8 +33,7 @@ import {
   isReference,
   isVnodeContent,
   linkParents,
-  unwrap,
-  walk,
+  SSR_WRAPPERS,
 } from "./syntax.js";
 
 export type PropertyPath = readonly (string | null)[];
@@ -60,7 +62,7 @@ export function expression(
   path: PropertyPath = [],
 ): SsrValue[] {
   const found: SsrValue[] = [];
-  const root = unwrap(node);
+  const root = unwrapExpression(node, SSR_WRAPPERS);
   // A function value runs later, if at all.
   if (!root || isFunctionNode(root)) return found;
   if (path.length) {
@@ -79,7 +81,11 @@ export function expression(
       child.type === "MemberExpression" &&
       !browserRead(child, module)
     ) {
-      found.push(...expression(state, child.object, module, seen, depth, [memberKey(child)]));
+      found.push(
+        ...expression(state, child.object, module, seen, depth, [
+          propertyKeyOrIndex(child.property, child.computed) ?? null,
+        ]),
+      );
       return false;
     }
     const label = direct(state, child, module);
@@ -132,7 +138,10 @@ function projectedExpression(
       return undefined;
     case "MemberExpression":
       if (!browserRead(node, module))
-        return expression(state, node.object, module, seen, depth, [memberKey(node), ...path]);
+        return expression(state, node.object, module, seen, depth, [
+          propertyKeyOrIndex(node.property, node.computed) ?? null,
+          ...path,
+        ]);
       return undefined;
     case "ConditionalExpression":
     case "LogicalExpression":
@@ -153,10 +162,10 @@ function projectedExpression(
     case "CallExpression": {
       const target = callTarget(state, node, module);
       if (target) return callValues(state, node, module, seen, depth, path, target);
-      const callee = unwrap(node.callee);
+      const callee = unwrapExpression(node.callee, SSR_WRAPPERS);
       if (
         callee.type === "MemberExpression" &&
-        memberKey(callee) === "parse" &&
+        memberName(callee) === "parse" &&
         isGlobal(callee.object, "JSON", module)
       )
         return expression(state, node.arguments.at(0), module, seen, depth);
@@ -193,7 +202,7 @@ function bindingValues(
   if (binding.kind !== "variable") return [];
   if (state.kind === "browser" && binding.node.id.type !== "Identifier") return [];
   const next = new Set(seen).add(binding.node);
-  const init = unwrap(binding.node.init);
+  const init = unwrapExpression(binding.node.init, SSR_WRAPPERS);
   // Reactive state reports where it is created, not again in state derived from it.
   if (state.kind === "browser" && isStateCall(init, module)) return [];
   const sources: Node[] = [
@@ -208,7 +217,7 @@ function callTarget(
   call: CallLike,
   module: ScriptModule,
 ): CallTarget | undefined {
-  const callee = unwrap(call.callee);
+  const callee = unwrapExpression(call.callee, SSR_WRAPPERS);
   if (callee.type !== "Identifier") return undefined;
   const target = resolveFunction(state, callee, module);
   return target && { ...target, name: callee.name };
@@ -234,7 +243,7 @@ export function callValues(
       args.slice(0, param.index + 1).some((arg) => arg.type === "SpreadElement")
     )
       return [];
-    const argument = unwrap(args.at(param.index));
+    const argument = unwrapExpression(args.at(param.index), SSR_WRAPPERS);
     const useDefault =
       !argument ||
       isGlobal(argument, "undefined", module) ||
@@ -305,7 +314,7 @@ function resolveFunction(
   const binding = resolveName(callee, callee.name, module);
   if (binding?.kind === "function") return { fn: binding.node, module };
   if (binding?.kind === "variable") {
-    const init = unwrap(binding.node.init);
+    const init = unwrapExpression(binding.node.init, SSR_WRAPPERS);
     return isFunctionNode(init) ? { fn: init, module } : undefined;
   }
   if (binding?.kind === "import")
@@ -330,7 +339,7 @@ function importedFunction(
         return { fn: declaration, module };
       if (declaration?.type === "VariableDeclaration")
         for (const declarator of declaration.declarations) {
-          const init = unwrap(declarator.init);
+          const init = unwrapExpression(declarator.init, SSR_WRAPPERS);
           if (
             declarator.id.type === "Identifier" &&
             declarator.id.name === name &&
@@ -346,7 +355,7 @@ function importedFunction(
         const binding = topLevelBinding(module.program, local);
         if (binding?.kind === "function") return { fn: binding.node, module };
         if (binding?.kind === "variable") {
-          const init = unwrap(binding.node.init);
+          const init = unwrapExpression(binding.node.init, SSR_WRAPPERS);
           if (isFunctionNode(init)) return { fn: init, module };
         }
         if (binding?.kind === "import")

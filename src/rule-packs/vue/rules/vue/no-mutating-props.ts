@@ -75,12 +75,12 @@ function writesThroughRefValue(message: EslintMessage, source: EslintSource): bo
   const inTemplate = !!template && template.range[0] <= start && end <= template.range[1];
   const target = mutationTarget(findMutation(inTemplate ? template : code.ast));
   for (
-    let node = unwrapExpression(target);
+    let node = unwrapLintNode(target);
     node?.type === "MemberExpression";
-    node = unwrapExpression(node.object)
+    node = unwrapLintNode(node.object)
   ) {
     if (staticMemberName(node) !== "value") continue;
-    const object = unwrapExpression(node.object);
+    const object = unwrapLintNode(node.object);
     if (
       object?.type === "MemberExpression" ||
       message.message !== 'Unexpected mutation of "value" prop.' ||
@@ -99,7 +99,7 @@ function writesThroughRefValue(message: EslintMessage, source: EslintSource): bo
         node.type === "UnaryExpression" ||
         node.type === "CallExpression" ||
         (parentNode(node)?.type === "VExpressionContainer" &&
-          unwrapExpression(node)?.type === "MemberExpression")
+          unwrapLintNode(node)?.type === "MemberExpression")
       )
         return node;
     }
@@ -166,9 +166,9 @@ function staticMemberName(node: NodeOfType<"MemberExpression">): string | undefi
     return key.quasis.at(0)?.value.cooked ?? undefined;
 }
 
-// Kept apart from core `unwrapExpression`: this AST has no parentheses and no `satisfies` or `<T>x`
-// wrapper is crossed, and its node types are the parsers' own.
-function unwrapExpression(node: LintNode | null | undefined): LintNode | null | undefined {
+// Not core `unwrapExpression`, which reads oxc nodes: these are ESLint's, with no parentheses, and
+// no `satisfies` or `<T>x` wrapper is crossed.
+function unwrapLintNode(node: LintNode | null | undefined): LintNode | null | undefined {
   while (
     node?.type === "ChainExpression" ||
     node?.type === "TSAsExpression" ||

@@ -22,13 +22,14 @@ import {
   findLocalStateWrites,
   stateCollections,
 } from "../../../../core/internal/shared-state-writes.js";
-import { propertyName, unwrapTs, vueApiCall } from "./vue-api.js";
+import { unwrapTs, vueApiCall } from "./vue-api.js";
 import {
   acquireScope,
   declaredVariables,
   isFunctionNode,
   isNode,
   isNodeOf,
+  propertyName,
   scopeNode,
   scopeProgram,
   type Node,
@@ -255,7 +256,7 @@ function scriptState(
   let evidence: string | undefined;
   const visit = (node: Node, parent: Node | undefined, perInstance: boolean) => {
     if (evidence) return;
-    const key = node.type === "Property" && !node.computed ? propertyName(node.key) : undefined;
+    const key = node.type === "Property" && !node.computed ? propertyName(node) : undefined;
     if (
       node.type === "Property" &&
       (key === "setup" || key === "data") &&
@@ -393,8 +394,8 @@ function vitePropsDestructure(
       if (node.type !== "Property") return;
       const value = unwrapTs(node.value);
       if (value.type === "ObjectExpression")
-        for (const child of value.properties) owners.set(child, propertyName(node.key));
-      if (propertyName(node.key) === "propsDestructure")
+        for (const child of value.properties) owners.set(child, propertyName(node));
+      if (propertyName(node) === "propsDestructure")
         (owners.get(node) === "features" ? features : others).push(literalSetting(node.value));
     });
     if (features.length) return combineSettings(features);

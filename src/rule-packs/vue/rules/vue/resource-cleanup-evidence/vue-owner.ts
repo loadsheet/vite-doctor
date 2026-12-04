@@ -1,4 +1,10 @@
-import { isFunctionNode, type Node, type NodeOf, scopeNode } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+  scopeNode,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
 import { renderTemplateReads, templateHandlerReads } from "../template-reads.js";
 import { disposes, lifecycleCleanup } from "./cleanup.js";
 import { executes, mayExit, runsSynchronously, within } from "./control-flow.js";
@@ -14,7 +20,7 @@ import {
   parentNode,
   type Resource,
   type ResourceState,
-  unwrap,
+  RESOURCE_WRAPPERS,
   vueApi,
 } from "./state.js";
 import { isCleanupRegistration, watcherCleanup } from "./watchers.js";
@@ -171,7 +177,7 @@ export function sharedListenerCleanup(state: ResourceState, resource: Resource):
   if (!isScopeHook(state, parentNode(state, mounted), mounted) || resource.owner === mounted)
     return false;
   if (!acquiresBeforeTeardown(state, resource.node)) return false;
-  const callee = unwrap(resource.node.callee);
+  const callee = unwrapExpression(resource.node.callee, RESOURCE_WRAPPERS);
   const implicitWindow = callee.type === "Identifier" && resource.event?.browser;
   if (
     (!implicitWindow &&
@@ -248,7 +254,7 @@ export function sharedListenerCleanup(state: ResourceState, resource: Resource):
 }
 
 function stableAcrossInstances(state: ResourceState, expression: Node | null | undefined): boolean {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Literal") return true;
   if (node?.type !== "Identifier") return false;
   const binding = state.bindings.get(node);
@@ -265,7 +271,7 @@ function counterGuard(
   count: number,
   operator: "+=" | "-=",
 ) {
-  const test = unwrap(guard.test);
+  const test = unwrapExpression(guard.test, RESOURCE_WRAPPERS);
   if (test.type !== "BinaryExpression" || test.operator !== "===") return undefined;
   if (
     test.left.type !== "Identifier" ||

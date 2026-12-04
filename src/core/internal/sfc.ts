@@ -7,7 +7,8 @@ import { parseScriptResult, type ParsedScriptAst, type ScriptParseLang } from ".
 import { SFC_TEMPLATE_PARSE_OPTIONS, templateAstFromDescriptor } from "./template.js";
 
 // Boundary: a dynamic `import()` of a computed specifier is typed `any`; callers name the module type.
-const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
+export const optionalImport = <T>(specifier: string) =>
+  import(/* @vite-ignore */ specifier) as Promise<T>;
 
 export const NUXT_CLIENT_ONLY_TAG = /^(?:Lazy|lazy-)?(?:ClientOnly|client-only)$/;
 const NUXT_CLIENT_ONLY_SSR_NAME = /^_component_(?:Lazy|lazy_)?(?:ClientOnly|client_only)$/;
