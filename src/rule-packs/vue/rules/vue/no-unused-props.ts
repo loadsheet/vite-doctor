@@ -1,4 +1,5 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { Program } from "oxc-parser";
 import type {
   DoctorRule,
   RuleContext,
@@ -7,7 +8,15 @@ import type {
 } from "../../../../core/index.js";
 import { findTemplateDirective, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { camelize } from "../../../../core/internal/component-facts.js";
+import {
+  isNode,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+  type WrapperSet,
+} from "../../../../core/ast.js";
 import { createEslintVueRule, createRule } from "./shared.js";
+import { propertyName } from "./vue-api.js";
 
 const RULE_ID = "vue/props/no-unused-props";
 const NON_INHERITING_ROOT_TAGS = new Set(["Teleport", "teleport", "Suspense", "suspense"]);
@@ -47,9 +56,8 @@ function withCompleteReferences(rule: DoctorRule): DoctorRule {
     meta: rule.meta,
     create(ctx) {
       if (rendersMarkdown(ctx.file.relativePath)) return;
-      const template = (
-        ctx.file.sfc?.descriptor as { template?: { src?: string; lang?: string; content?: string } }
-      )?.template;
+      // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
+      const template = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.template;
       if (template && (template.src || (template.lang && template.lang !== "html"))) return;
       const propsNames = propsObjectNames(ctx);
       if (propsNames === null) return;
@@ -59,27 +67,31 @@ function withCompleteReferences(rule: DoctorRule): DoctorRule {
   });
 }
 
+function mergedProgram(ctx: RuleContext): Program | undefined {
+  // Boundary: the SFC handle types the script AST as a record; oxc parsed it.
+  return (ctx.file.sfc?.getScriptAst("merged") ?? undefined) as Program | undefined;
+}
+
 /** Names bound to the whole props object, or `null` when one escapes to code eslint cannot follow. */
 function propsObjectNames(ctx: RuleContext): Set<string> | null {
-  const program = ctx.file.sfc?.getScriptAst("merged");
+  const program = mergedProgram(ctx);
   if (!program) return new Set();
   const names = new Set<string>();
-  const declarations = new Set<AnyNode>();
+  const declarations = new Set<Node>();
   walk(program, null, (node) => {
     if (
       node.type === "VariableDeclarator" &&
-      node.id?.type === "Identifier" &&
+      node.id.type === "Identifier" &&
       isPropsMacro(node.init)
     ) {
       names.add(node.id.name);
       declarations.add(node.id);
     }
-    const setup = setupFunction(node);
-    const param = setup?.params?.[0];
+    const param = setupFunction(node)?.params.at(0);
     const paramIdentifier =
       param?.type === "Identifier"
         ? param
-        : param?.type === "AssignmentPattern" && param.left?.type === "Identifier"
+        : param?.type === "AssignmentPattern" && param.left.type === "Identifier"
           ? param.left
           : null;
     if (paramIdentifier) {
@@ -90,66 +102,59 @@ function propsObjectNames(ctx: RuleContext): Set<string> | null {
   if (names.size === 0) return names;
   const followedHelpers = vueImportsOf(program, PROPS_HELPERS_ESLINT_FOLLOWS);
 
-  let escapes = false;
-  walk(program, null, (node, parent) => {
-    if (escapes || node.type !== "Identifier" || !names.has(node.name) || declarations.has(node))
-      return;
-    if (!parent) return;
-    if (parent.type === "MemberExpression" && parent.object === node) return;
-    if (parent.type === "MemberExpression" && parent.property === node && !parent.computed) return;
+  const escapes = someNode(program, (node, parent) => {
+    if (node.type !== "Identifier" || !names.has(node.name) || declarations.has(node)) return false;
+    if (!parent) return false;
+    if (parent.type === "MemberExpression" && parent.object === node) return false;
+    if (parent.type === "MemberExpression" && parent.property === node && !parent.computed)
+      return false;
     if (parent.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand)
-      return;
+      return false;
     if (
       parent.type === "VariableDeclarator" &&
       parent.init === node &&
-      parent.id?.type === "ObjectPattern"
-    ) {
-      if (
-        (parent.id.properties ?? []).some((property: AnyNode) => property.type === "RestElement")
-      ) {
-        escapes = true;
-        return;
-      }
-      return;
-    }
+      parent.id.type === "ObjectPattern"
+    )
+      return parent.id.properties.some((property) => property.type === "RestElement");
     if (
       parent.type === "CallExpression" &&
-      parent.arguments?.[0] === node &&
-      parent.callee?.type === "Identifier" &&
+      parent.arguments[0] === node &&
+      parent.callee.type === "Identifier" &&
       followedHelpers.has(parent.callee.name)
     )
-      return;
-    if (parent.type.startsWith("TS")) return;
-    escapes = true;
+      return false;
+    return !parent.type.startsWith("TS");
   });
   return escapes ? null : names;
 }
 
 // eslint follows toRefs(props) only when the helper is imported from vue, not auto-imported.
-function vueImportsOf(program: AnyNode, imported: Set<string>): Set<string> {
+function vueImportsOf(program: Program, imported: Set<string>): Set<string> {
   const locals = new Set<string>();
-  for (const statement of program.body ?? []) {
-    if (statement.type !== "ImportDeclaration" || statement.source?.value !== "vue") continue;
-    for (const specifier of statement.specifiers ?? []) {
-      const name = specifier.imported?.name ?? specifier.imported?.value;
-      if (specifier.type === "ImportSpecifier" && imported.has(name))
-        locals.add(specifier.local.name);
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || statement.source.value !== "vue") continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type !== "ImportSpecifier") continue;
+      const name = propertyName(specifier.imported);
+      if (name !== undefined && imported.has(name)) locals.add(specifier.local.name);
     }
   }
   return locals;
 }
 
-function isPropsMacro(node: AnyNode): boolean {
-  if (node?.type !== "CallExpression" || node.callee?.type !== "Identifier") return false;
+function isPropsMacro(node: Node | null | undefined): boolean {
+  if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
   if (node.callee.name === "defineProps") return true;
-  return node.callee.name === "withDefaults" && isPropsMacro(node.arguments?.[0]);
+  return node.callee.name === "withDefaults" && isPropsMacro(node.arguments.at(0));
 }
 
-function setupFunction(node: AnyNode): AnyNode {
+function setupFunction(
+  node: Node,
+): NodeOf<"FunctionExpression" | "ArrowFunctionExpression"> | null {
   if (node.type !== "Property" || node.computed) return null;
-  if ((node.key?.name ?? node.key?.value) !== "setup") return null;
+  if (propertyName(node.key) !== "setup") return null;
   const value = node.value;
-  return value?.type === "FunctionExpression" || value?.type === "ArrowFunctionExpression"
+  return value.type === "FunctionExpression" || value.type === "ArrowFunctionExpression"
     ? value
     : null;
 }
@@ -164,22 +169,34 @@ function templateUsesWholeProps(template: string, names: Set<string>): boolean {
   return false;
 }
 
+/**
+ * Visits every node below `node`, following every own property except `_`-prefixed ones and
+ * `parent`. Kept apart from core `walk`, which follows visitor keys only.
+ */
 function walk(
-  node: AnyNode,
-  parent: AnyNode,
-  visit: (node: AnyNode, parent: AnyNode) => void,
+  node: unknown,
+  parent: Node | null,
+  visit: (node: Node, parent: Node | null) => void,
 ): void {
-  if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     for (const child of node) walk(child, parent, visit);
     return;
   }
-  if (typeof node.type !== "string") return;
+  if (!isNode(node)) return;
   visit(node, parent);
   for (const [key, value] of Object.entries(node)) {
     if (key.startsWith("_") || key === "parent") continue;
     if (value && typeof value === "object") walk(value, node, visit);
   }
+}
+
+/** Whether `predicate` holds for a node `walk` reaches. */
+function someNode(root: Node, predicate: (node: Node, parent: Node | null) => boolean): boolean {
+  let found = false;
+  walk(root, null, (node, parent) => {
+    found ||= predicate(node, parent);
+  });
+  return found;
 }
 
 /**
@@ -204,7 +221,7 @@ function propsKeptOffRoot(ctx: RuleContext): Set<string> {
   if (cached?.text === ctx.file.text) return cached.props;
   const kept = new Set<string>();
   keptOffRoot.set(ctx.file, { text: ctx.file.text, props: kept });
-  const program = ctx.file.sfc?.getScriptAst("merged") as AnyNode;
+  const program = mergedProgram(ctx);
   const template = ctx.file.sfc?.getTemplateAst();
   if (!template || inheritsNoAttrs(program)) return kept;
   const root = singleRoot(template.children)?.filter(
@@ -225,10 +242,11 @@ function singleRoot(children: TemplateChildNode[]): TemplateElementNode[] | unde
     if (child.type === TemplateNodeType.TEXT && !child.content.trim()) continue;
     if (child.type !== TemplateNodeType.ELEMENT) return undefined;
     const chained = findTemplateDirective(child, "else-if") || findTemplateDirective(child, "else");
-    if (chained && groups.length) groups.at(-1)!.push(child);
+    const last = groups.at(-1);
+    if (chained && last) last.push(child);
     else groups.push([child]);
   }
-  const [root] = groups;
+  const root = groups.at(0);
   if (groups.length !== 1 || !root) return undefined;
   const fallsThrough = root.every(
     (element) =>
@@ -269,37 +287,49 @@ function isRootAttribute(prop: string, root: TemplateElementNode[]): boolean {
   return false;
 }
 
-function inheritsNoAttrs(program: AnyNode): boolean {
-  let found = false;
-  walk(program, null, (node) => {
-    if (found || node.type !== "ObjectExpression") return;
-    found = (node.properties ?? []).some(
-      (property: AnyNode) =>
-        property.type === "Property" &&
-        (property.key?.name ?? property.key?.value) === "inheritAttrs" &&
-        property.value?.type === "Literal" &&
-        property.value.value === false,
-    );
-  });
-  return found;
+function inheritsNoAttrs(program: Program | undefined): boolean {
+  if (!program) return false;
+  return someNode(
+    program,
+    (node) =>
+      node.type === "ObjectExpression" &&
+      node.properties.some(
+        (property) =>
+          property.type === "Property" &&
+          propertyName(property.key) === "inheritAttrs" &&
+          property.value.type === "Literal" &&
+          property.value.value === false,
+      ),
+  );
+}
+
+type TypeDeclaration = NodeOf<"TSInterfaceDeclaration" | "TSTypeAliasDeclaration">;
+type TypeMember = NodeOf<"TSTypeLiteral">["members"][number];
+
+/** Only `as` and `satisfies`: unlike vue-api `unwrapTs`, `Object!` and `<T>x` stay wrapped. */
+const AS_OR_SATISFIES: WrapperSet = new Set(["TSAsExpression", "TSSatisfiesExpression"]);
+
+function unwrapAs<T extends Node | null | undefined>(node: T) {
+  return unwrapExpression(node, AS_OR_SATISFIES);
 }
 
 /** Declared prop names, each with whether its type is an object, array or function. */
-function declaredProps(program: AnyNode): Map<string, boolean> {
+function declaredProps(program: Program | undefined): Map<string, boolean> {
   const props = new Map<string, boolean>();
   if (!program) return props;
-  const types = new Map<string, AnyNode>();
-  for (const statement of program.body ?? []) {
+  const types = new Map<string, TypeDeclaration>();
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (
-      declaration?.id?.name &&
-      (declaration.type === "TSInterfaceDeclaration" ||
-        declaration.type === "TSTypeAliasDeclaration")
+      declaration?.type === "TSInterfaceDeclaration" ||
+      declaration?.type === "TSTypeAliasDeclaration"
     )
       types.set(declaration.id.name, declaration);
   }
-  const structured = (type: AnyNode, seen = new Set<AnyNode>()): boolean => {
+  const localType = (type: NodeOf<"TSTypeReference">) =>
+    type.typeName.type === "Identifier" ? types.get(type.typeName.name) : undefined;
+  const structured = (type: Node | null | undefined, seen = new Set<Node>()): boolean => {
     if (!type || seen.has(type)) return false;
     seen.add(type);
     switch (type.type) {
@@ -313,16 +343,15 @@ function declaredProps(program: AnyNode): Map<string, boolean> {
       case "TSParenthesizedType":
         return structured(type.typeAnnotation, seen);
       case "TSUnionType": {
-        const members = (type.types ?? []).filter(
-          (member: AnyNode) =>
-            member.type !== "TSNullKeyword" && member.type !== "TSUndefinedKeyword",
+        const members = type.types.filter(
+          (member) => member.type !== "TSNullKeyword" && member.type !== "TSUndefinedKeyword",
         );
-        return members.length > 0 && members.every((member: AnyNode) => structured(member, seen));
+        return members.length > 0 && members.every((member) => structured(member, seen));
       }
       case "TSTypeReference": {
-        const name = type.typeName?.name;
-        if (STRUCTURED_TYPE_NAMES.has(name)) return true;
-        const local = types.get(name);
+        const { typeName } = type;
+        if (typeName.type === "Identifier" && STRUCTURED_TYPE_NAMES.has(typeName.name)) return true;
+        const local = localType(type);
         if (local?.type === "TSInterfaceDeclaration") return true;
         return local ? structured(local.typeAnnotation, seen) : false;
       }
@@ -330,70 +359,68 @@ function declaredProps(program: AnyNode): Map<string, boolean> {
         return false;
     }
   };
-  const members = (type: AnyNode): AnyNode[] => {
-    if (type?.type === "TSTypeLiteral") return type.members ?? [];
+  const members = (type: Node | null | undefined): TypeMember[] => {
+    if (type?.type === "TSTypeLiteral") return type.members;
     if (type?.type === "TSTypeReference") {
-      const local = types.get(type.typeName?.name);
-      if (local?.type === "TSInterfaceDeclaration") return local.body?.body ?? [];
+      const local = localType(type);
+      if (local?.type === "TSInterfaceDeclaration") return local.body.body;
       return members(local?.typeAnnotation);
     }
-    if (type?.type === "TSIntersectionType") return (type.types ?? []).flatMap(members);
+    if (type?.type === "TSIntersectionType") return type.types.flatMap(members);
     return [];
   };
-  const readRuntime = (options: AnyNode) => {
+  const readRuntime = (options: Node | undefined) => {
     if (options?.type === "ArrayExpression") {
-      for (const element of options.elements ?? [])
-        if (typeof element?.value === "string") props.set(element.value, false);
+      for (const element of options.elements)
+        if (element?.type === "Literal" && typeof element.value === "string")
+          props.set(element.value, false);
       return;
     }
     if (options?.type !== "ObjectExpression") return;
-    for (const property of options.properties ?? []) {
-      const name = property.key?.name ?? property.key?.value;
-      if (property.type !== "Property" || typeof name !== "string") continue;
-      let value = unwrapTs(property.value);
-      if (value?.type === "ObjectExpression") {
-        const type = value.properties?.find(
-          (option: AnyNode) => (option.key?.name ?? option.key?.value) === "type",
+    for (const property of options.properties) {
+      if (property.type !== "Property") continue;
+      const name = propertyName(property.key);
+      if (name === undefined) continue;
+      let value: Node | null | undefined = unwrapAs(property.value);
+      if (value.type === "ObjectExpression") {
+        const type = value.properties.find(
+          (option) => option.type === "Property" && propertyName(option.key) === "type",
         );
-        value = unwrapTs(type?.value);
+        value = unwrapAs(type?.type === "Property" ? type.value : undefined);
       }
       const constructors =
-        value?.type === "ArrayExpression" ? (value.elements ?? []).map(unwrapTs) : [value];
+        value?.type === "ArrayExpression" ? value.elements.map(unwrapAs) : [value];
       props.set(
         name,
         constructors.length > 0 &&
           constructors.every(
-            (constructor: AnyNode) =>
+            (constructor) =>
               constructor?.type === "Identifier" && STRUCTURED_CONSTRUCTORS.has(constructor.name),
           ),
       );
     }
   };
   walk(program, null, (node) => {
-    if (node.type === "CallExpression" && node.callee?.name === "defineProps") {
-      const typeArgument = (node.typeArguments ?? node.typeParameters)?.params?.[0];
-      for (const member of members(typeArgument)) {
-        const name = member.key?.name ?? member.key?.value;
-        if (member.type === "TSPropertySignature" && typeof name === "string")
-          props.set(name, structured(member.typeAnnotation?.typeAnnotation));
-        if (member.type === "TSMethodSignature" && typeof name === "string") props.set(name, true);
-      }
-      readRuntime(node.arguments?.[0]);
-    }
     if (
-      node.type === "Property" &&
-      (node.key?.name ?? node.key?.value) === "props" &&
-      !node.computed
-    )
+      node.type === "CallExpression" &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === "defineProps"
+    ) {
+      for (const member of members(node.typeArguments?.params.at(0))) {
+        if (member.type !== "TSPropertySignature" && member.type !== "TSMethodSignature") continue;
+        const name = propertyName(member.key);
+        if (name === undefined) continue;
+        props.set(
+          name,
+          member.type === "TSMethodSignature" || structured(member.typeAnnotation?.typeAnnotation),
+        );
+      }
+      readRuntime(node.arguments.at(0));
+    }
+    if (node.type === "Property" && propertyName(node.key) === "props" && !node.computed)
       readRuntime(node.value);
   });
   return props;
-}
-
-function unwrapTs(node: AnyNode): AnyNode {
-  while (node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression")
-    node = node.expression;
-  return node;
 }
 
 const STRUCTURED_TYPE_NAMES = new Set([

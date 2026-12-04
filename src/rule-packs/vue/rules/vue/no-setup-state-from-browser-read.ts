@@ -1,19 +1,23 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { RuleContext } from "../../../../core/index.js";
 import { createRule, report } from "./shared.js";
 import { renderTemplateReads } from "./template-reads.js";
-import { indexedScript, valueParent, vueApiCall } from "./vue-api.js";
+import { indexedScript, propertyName, valueParent, vueApiCall } from "./vue-api.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
 import { createSsrValueTracer, type SsrValue } from "./ssr-values/index.js";
 import { unwrap } from "./ssr-values/syntax.js";
-import { declaredVariables, parentOf, scopeNode } from "../../../../core/ast.js";
+import {
+  declaredVariables,
+  isFunctionNode,
+  isNode,
+  parentOf,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-setup-state-from-browser-read";
 const STATE_APIS = new Set(["ref", "shallowRef", "reactive", "shallowReactive", "computed"]);
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
 
 /**
  * Reactive state whose initial value comes from a browser read during setup. The server renders
@@ -41,15 +45,15 @@ export const noSetupStateFromBrowserRead = createRule({
     const tracer = createSsrValueTracer(ctx, "browser");
     let templateReads: Set<string> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const indexed = script.nodeAt("CallExpression", node.start);
         const api = indexed && vueApiCall(script, indexed.callee, STATE_APIS);
         if (!api) return;
         if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
         if (!isSetupScope(ctx, node)) return;
-        const initial = unwrap(node.arguments?.[0]);
+        const initial = unwrap(node.arguments.at(0));
         if (!initial) return;
-        const getter = api === "computed" && FUNCTION_TYPES.has(initial.type);
+        const getter = api === "computed" && isFunctionNode(initial) ? initial : undefined;
         if (api === "computed" && !getter) return;
         if (getter) {
           const [parent] = valueParent(script, indexed);
@@ -78,7 +82,7 @@ export const noSetupStateFromBrowserRead = createRule({
           }
         }
         // An unguarded read throws during the server render instead of rendering differently.
-        const value = (getter ? tracer.returned(initial) : tracer.expression(initial)).find(
+        const value = (getter ? tracer.returned(getter) : tracer.expression(initial)).find(
           (item) => item.guarded,
         );
         if (!value) return;
@@ -106,33 +110,36 @@ function describe(value: SsrValue): string {
  * Whether a call runs once per component instance while it sets up: in `<script setup>`, in the
  * `setup` of component options, or in a composable that setup calls.
  */
-function isSetupScope(ctx: { file: { isVueSfc: boolean; sfc?: any } }, node: AnyNode): boolean {
+function isSetupScope(ctx: RuleContext, node: Node): boolean {
   let fn = parentOf(node);
-  while (fn && !FUNCTION_TYPES.has(fn.type) && fn.type !== "Program") fn = parentOf(fn);
+  while (fn && !isFunctionNode(fn) && fn.type !== "Program") fn = parentOf(fn);
   if (!fn) return false;
-  if (fn.type === "Program") return isInScriptSetup(ctx, node);
+  if (!isFunctionNode(fn)) return isInScriptSetup(ctx, node);
   if (isComposable(fn)) return true;
   return isSetupOption(fn);
 }
 
-function isInScriptSetup(ctx: { file: { isVueSfc: boolean; sfc?: any } }, node: AnyNode): boolean {
-  const block = ctx.file.sfc?.descriptor?.scriptSetup;
+function isInScriptSetup(ctx: RuleContext, node: Node): boolean {
+  // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
+  const block = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
   if (!ctx.file.isVueSfc || !block) return false;
   return node.start >= block.loc.start.offset && node.end <= block.loc.end.offset;
 }
 
-function isComposable(fn: AnyNode): boolean {
+function isComposable(fn: FunctionNode): boolean {
   const parent = parentOf(fn);
   const name =
     fn.id?.name ??
-    (parent?.type === "VariableDeclarator" && parent.init === fn ? parent.id?.name : undefined);
-  return typeof name === "string" && /^use[A-Z0-9]/.test(name);
+    (parent?.type === "VariableDeclarator" && parent.init === fn && parent.id.type === "Identifier"
+      ? parent.id.name
+      : undefined);
+  return name !== undefined && /^use[A-Z0-9]/.test(name);
 }
 
-function isSetupOption(fn: AnyNode): boolean {
+function isSetupOption(fn: FunctionNode): boolean {
   const property = parentOf(fn);
   if (property?.type !== "Property" || property.value !== fn) return false;
-  if ((property.key?.name ?? property.key?.value) !== "setup") return false;
+  if (propertyName(property.key) !== "setup") return false;
   const options = parentOf(property);
   if (options?.type !== "ObjectExpression") return false;
   const owner = parentOf(options);
@@ -141,19 +148,21 @@ function isSetupOption(fn: AnyNode): boolean {
   return callee?.type === "Identifier" && /^define(Component|NuxtComponent)$/.test(callee.name);
 }
 
-function originalNode(node: AnyNode, start: number): AnyNode {
+/** The identifier starting at `start` in the visitor AST that holds `node`. */
+function originalNode(node: Node, start: number): Node | undefined {
   let root = node;
-  while (parentOf(root)) root = parentOf(root);
-  function visit(current: AnyNode): AnyNode {
-    if (!current || typeof current !== "object") return undefined;
+  for (let parent = parentOf(root); parent; parent = parentOf(root)) root = parent;
+  function visit(current: unknown): Node | undefined {
+    if (!isNode(current)) return undefined;
     if (current.type === "Identifier" && current.start === start) return current;
     for (const [key, value] of Object.entries(current)) {
-      if (key === "__doctorParent" || key === "parent") continue;
+      if (key === "parent") continue;
       for (const child of Array.isArray(value) ? value : [value]) {
         const found = visit(child);
         if (found) return found;
       }
     }
+    return undefined;
   }
   return visit(root);
 }

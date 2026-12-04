@@ -1,5 +1,5 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
 import {
@@ -10,6 +10,7 @@ import {
   valueParent,
   vueApiCall,
   type IndexedScript,
+  type ScopeTreeNode,
 } from "./vue-api.js";
 
 const RULE_ID = "vue/attrs/no-watch-use-attrs";
@@ -34,14 +35,15 @@ export const noWatchUseAttrs = createRule({
     if (!scriptMayName(ctx, namePattern(["useAttrs"]))) return;
     let sources: Map<number, DeadSource> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         sources ??= deadAttrsSources(ctx);
         if (!sources.size) return;
-        const first = node.arguments?.[0];
-        const candidates =
-          unwrapTs(first)?.type === "ArrayExpression" ? unwrapTs(first).elements : [first];
+        const first = node.arguments.at(0);
+        const array = unwrapTs(first);
+        const candidates = array?.type === "ArrayExpression" ? array.elements : [first];
         for (const candidate of candidates) {
-          const kind = candidate ? sources.get(candidate.start) : undefined;
+          if (!candidate) continue;
+          const kind = sources.get(candidate.start);
           if (!kind) continue;
           const [why, fix] = MESSAGES[kind];
           report(ctx, candidate, RULE_ID, "error", "attrs", why, fix);
@@ -74,7 +76,7 @@ function deadAttrsSources(ctx: RuleContext): Map<number, DeadSource> {
   const script = indexedScript(ctx);
   if (!script) return result;
   try {
-    const watchOf = (node: AnyNode): AnyNode => {
+    const watchOf = (node: Node | ScopeTreeNode) => {
       const [call, child] = valueParent(script, node);
       return call?.type === "CallExpression" &&
         call.arguments[0] === child &&
@@ -82,7 +84,7 @@ function deadAttrsSources(ctx: RuleContext): Map<number, DeadSource> {
         ? call
         : undefined;
     };
-    const visitSource = (node: AnyNode) => {
+    const visitSource = (node: Node | ScopeTreeNode) => {
       const [parent, child] = valueParent(script, node);
       if (watchOf(node)) {
         result.set(child.range[0], "object");
@@ -117,7 +119,10 @@ function deadAttrsSources(ctx: RuleContext): Map<number, DeadSource> {
   return result;
 }
 
-function attrsReferences(script: IndexedScript, declarator: AnyNode): AnyNode[] {
+function attrsReferences(
+  script: IndexedScript,
+  declarator: NodeOf<"VariableDeclarator">,
+): ScopeTreeNode[] {
   const variable = constBinding(script, declarator);
   if (!variable) return [];
   return variable.references
@@ -126,11 +131,11 @@ function attrsReferences(script: IndexedScript, declarator: AnyNode): AnyNode[] 
 }
 
 /** Deep watchers traverse their source, which reads every attribute and so tracks them. */
-function watchesDeep(call: AnyNode): boolean {
-  const options = unwrapTs(call.arguments[2]);
+function watchesDeep(call: NodeOf<"CallExpression">): boolean {
+  const options = unwrapTs(call.arguments.at(2));
   if (!options) return false;
   if (options.type !== "ObjectExpression") return true;
   return options.properties.some(
-    (property: AnyNode) => property.type !== "Property" || propertyName(property.key) === "deep",
+    (property) => property.type !== "Property" || propertyName(property.key) === "deep",
   );
 }

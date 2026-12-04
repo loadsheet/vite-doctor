@@ -1,7 +1,13 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
+import {
+  declaredVariables,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { createRule, namePattern, report } from "./shared.js";
 import {
   matchesPrefix,
@@ -13,10 +19,13 @@ import {
   constBinding,
   indexedScript,
   memberName,
+  propertyName,
   unwrapTs,
   valueParent,
   vueApiCall,
   type IndexedScript,
+  type ScopeAstNode,
+  type ScopeTreeNode,
 } from "./vue-api.js";
 
 const RULE_ID = "vue/reactivity/no-shallow-ref-deep-mutation";
@@ -65,14 +74,17 @@ const ARRAY_ITERATORS = new Set([
 ]);
 const MAP_MUTATORS = new Set(["set", "delete", "clear"]);
 const SET_MUTATORS = new Set(["add", "delete", "clear"]);
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
+const PLAIN_CONSTRUCTORS = new Map([
+  ["Map", "map"],
+  ["Set", "set"],
+  ["Array", "array"],
 ]);
 
+type CallNode = ScopeAstNode<NodeOf<"CallExpression">>;
+type Owner = ScopeAstNode<FunctionNode> | undefined;
+
 interface DeepMutation {
-  node: AnyNode;
+  node: Node;
   ref: string;
   target: string;
 }
@@ -115,6 +127,7 @@ export const noShallowRefDeepMutation = createRule({
 function deepMutations(ctx: RuleContext): DeepMutation[] {
   const script = indexedScript(ctx);
   if (!script) return [];
+  // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
   const setup = descriptor?.scriptSetup;
   const asyncSetup =
@@ -129,12 +142,12 @@ function deepMutations(ctx: RuleContext): DeepMutation[] {
       if (declarator?.type !== "VariableDeclarator" || declarator.init !== child) continue;
       const variable = constBinding(script, declarator);
       if (!variable) continue;
-      const values = [call.arguments[0]];
+      const values: (Node | undefined)[] = [call.arguments.at(0)];
       const mutations: Mutation[] = [];
-      const assignedIn = new Set<AnyNode>();
+      const assignedIn = new Set<Owner>();
       const declarationOwner = script.owner(declarator);
       let hasDirectWatchSource = false;
-      const reactiveReaders = new Set<AnyNode>();
+      const reactiveReaders = new Set<Node>();
       // A triggerRef() anywhere, or a use the rule cannot follow, may notify subscribers.
       let mayTrigger = false;
       for (const reference of variable.references) {
@@ -163,7 +176,8 @@ function deepMutations(ctx: RuleContext): DeepMutation[] {
         nuxt: ctx.project.nuxt,
         asyncSetup: templateScope ? asyncSetup : undefined,
         hasReaderOutside: (effect) =>
-          independentReader || reactiveReaders.size > Number(reactiveReaders.has(effect)),
+          independentReader ||
+          reactiveReaders.size > Number(effect !== undefined && reactiveReaders.has(effect)),
       };
       const writes = templateScope ? templateWrites(ctx, name) : [];
       if (writes.some((write) => !write.path.length)) continue;
@@ -198,18 +212,18 @@ function deepMutations(ctx: RuleContext): DeepMutation[] {
 
 interface Mutation {
   kind: "mutation";
-  node: AnyNode;
+  node: ScopeAstNode;
   path: PropertyPath;
   key?: string;
   method?: string;
-  target: AnyNode;
+  target: ScopeAstNode;
 }
 
 function changesReceiver(
   script: IndexedScript | undefined,
   mutation: Mutation,
   path: PropertyPath,
-  operation: AnyNode,
+  operation: Node | undefined,
 ): boolean {
   const target = mutation.method ? [...mutation.path, mutation.method] : mutation.path;
   if (!matchesPrefix(path, target)) return false;
@@ -225,7 +239,7 @@ function changesReceiver(
 }
 
 type Use =
-  | { kind: "value-assignment"; value: AnyNode }
+  | { kind: "value-assignment"; value: Node | undefined }
   | Mutation
   | { kind: "trigger" | "watch-source" | "read" | "escape" | "other" };
 
@@ -233,7 +247,7 @@ type Use =
  * How one reference to the ref is used. Anything this rule cannot follow, such as passing the ref
  * to another function, is `other`, which keeps the rule quiet for that ref.
  */
-function classifyUse(script: IndexedScript, id: AnyNode): Use {
+function classifyUse(script: IndexedScript, id: ScopeTreeNode): Use {
   const [parent, child] = valueParent(script, id);
   if (
     parent?.type === "CallExpression" &&
@@ -273,7 +287,11 @@ function classifyUse(script: IndexedScript, id: AnyNode): Use {
 }
 
 /** Returning or exporting the ref lets other code read it, but not replace what it holds. */
-function isEscape(script: IndexedScript, parent: AnyNode, child: AnyNode): boolean {
+function isEscape(
+  script: IndexedScript,
+  parent: ScopeAstNode | undefined,
+  child: ScopeAstNode,
+): boolean {
   if (parent?.type === "ReturnStatement" || parent?.type === "ExportSpecifier") return true;
   if (parent?.type !== "Property" || parent.value !== child) return false;
   const object = script.parent(parent);
@@ -282,10 +300,7 @@ function isEscape(script: IndexedScript, parent: AnyNode, child: AnyNode): boole
 }
 
 /** A write inside `<ref>.value`: an assignment, `++`, `delete`, or a known collection mutator. */
-function memberMutation(
-  script: IndexedScript,
-  value: AnyNode,
-): Extract<Use, { kind: "mutation" }> | undefined {
+function memberMutation(script: IndexedScript, value: ScopeAstNode): Mutation | undefined {
   const path: (string | undefined)[] = [];
   let node = value;
   for (;;) {
@@ -317,18 +332,18 @@ function memberMutation(
  */
 function mutatesPlainValue(
   script: IndexedScript | undefined,
-  value: AnyNode,
+  value: Node | undefined,
   mutation: Mutation,
 ): boolean {
   let node = unwrapTs(value);
   for (const key of mutation.path) {
     if (node?.type !== "ObjectExpression" || key === undefined) return false;
-    let found: AnyNode;
+    let found: Node | undefined;
     for (const property of node.properties) {
       if (property.type !== "Property" || property.kind !== "init") return false;
-      const name = property.computed ? undefined : (property.key.name ?? property.key.value);
+      const name = property.computed ? undefined : keyName(property.key);
       if (name === undefined || name === "__proto__") return false;
-      if (String(name) === key) found = property.value;
+      if (name === key) found = property.value;
     }
     node = unwrapTs(found);
   }
@@ -341,25 +356,38 @@ function mutatesPlainValue(
   );
 }
 
-function plainKind(script: IndexedScript | undefined, node: AnyNode): string | undefined {
+/**
+ * The name a non-computed object key spells, numbers included: `{ 0: x }` names `"0"`. Kept apart
+ * from vue-api `propertyName`, which names only string keys.
+ */
+function keyName(key: NodeOf<"Property">["key"]): string | undefined {
+  if (key.type === "Identifier") return key.name;
+  return key.type === "Literal" ? String(key.value) : undefined;
+}
+
+function plainKind(script: IndexedScript | undefined, node: Node | undefined): string | undefined {
   if (node?.type === "ObjectExpression") {
     return node.properties.every(
-      (property: AnyNode) =>
+      (property) =>
         property.type === "Property" &&
         property.kind === "init" &&
         !property.computed &&
-        (property.key.name ?? property.key.value) !== "__proto__",
+        keyName(property.key) !== "__proto__",
     )
       ? "object"
       : undefined;
   }
   if (node?.type === "ArrayExpression") return "array";
-  if (node?.type !== "NewExpression" || node.callee?.type !== "Identifier") return undefined;
+  if (node?.type !== "NewExpression" || node.callee.type !== "Identifier") return undefined;
   if (!script || script.references.get(node.callee)?.resolved) return undefined;
-  return { Map: "map", Set: "set", Array: "array" }[node.callee.name as string];
+  return PLAIN_CONSTRUCTORS.get(node.callee.name);
 }
 
-function readerRegistration(script: IndexedScript, call: AnyNode, argument: AnyNode): boolean {
+function readerRegistration(
+  script: IndexedScript,
+  call: ScopeAstNode | undefined,
+  argument: ScopeAstNode,
+): call is CallNode {
   return (
     call?.type === "CallExpression" &&
     call.arguments[0] === argument &&
@@ -367,22 +395,22 @@ function readerRegistration(script: IndexedScript, call: AnyNode, argument: AnyN
   );
 }
 
-function runsInline(call: AnyNode, callback: AnyNode): boolean {
+function runsInline(call: ScopeAstNode | undefined, callback: ScopeAstNode): call is CallNode {
   if (call?.type !== "CallExpression") return false;
   if (call.callee === callback) return true;
-  if (call.arguments[0] !== callback || call.callee?.type !== "MemberExpression") return false;
+  if (call.arguments[0] !== callback || call.callee.type !== "MemberExpression") return false;
   const method = memberName(call.callee);
   const receiver = unwrapTs(call.callee.object);
   return (
     method !== undefined &&
     ARRAY_ITERATORS.has(method) &&
-    receiver?.type === "ArrayExpression" &&
-    receiver.elements.some((element: AnyNode) => element && element.type !== "SpreadElement")
+    receiver.type === "ArrayExpression" &&
+    receiver.elements.some((element) => element !== null && element.type !== "SpreadElement")
   );
 }
 
 /** A read is evidence only while the getter or effect is executing synchronously. */
-function trackedReader(script: IndexedScript, at: AnyNode): AnyNode {
+function trackedReader(script: IndexedScript, at: Node | ScopeTreeNode): CallNode | undefined {
   for (let fn = script.owner(at); fn; fn = script.owner(at)) {
     if (fn.generator || (fn.async && awaitsBefore(script, fn, at))) return undefined;
     const [call, child] = valueParent(script, fn);
@@ -394,7 +422,7 @@ function trackedReader(script: IndexedScript, at: AnyNode): AnyNode {
 }
 
 /** Even after suspension, an effect is not an independent consumer of its own mutation. */
-function enclosingReader(script: IndexedScript, at: AnyNode): AnyNode {
+function enclosingReader(script: IndexedScript, at: Node): CallNode | undefined {
   for (let fn = script.owner(at); fn; fn = script.owner(fn)) {
     const [call, child] = valueParent(script, fn);
     if (readerRegistration(script, call, child)) return call;
@@ -403,17 +431,17 @@ function enclosingReader(script: IndexedScript, at: AnyNode): AnyNode {
 }
 
 interface SetupTiming {
-  declarationOwner: AnyNode;
+  declarationOwner: Owner;
   nuxt?: NuxtProjectInfo;
   asyncSetup: NonNullable<SFCDescriptor["scriptSetup"]> | undefined;
-  hasReaderOutside: (effect?: AnyNode) => boolean;
+  hasReaderOutside: (effect?: Node) => boolean;
 }
 
 type DeferredPath = "with-reader" | "without-reader" | undefined;
 
 function inTopLevelSetup(
   script: IndexedScript,
-  node: AnyNode,
+  node: ScopeAstNode,
   setup: NonNullable<SFCDescriptor["scriptSetup"]>,
 ): boolean {
   return (
@@ -426,9 +454,9 @@ function inTopLevelSetup(
 /** Whether the mutation runs after setup and has a consumer outside its own execution. */
 function laterPath(
   script: IndexedScript,
-  node: AnyNode,
+  node: Node,
   timing: SetupTiming,
-  seen: Set<AnyNode>,
+  seen: Set<Node>,
 ): DeferredPath {
   for (let fn = script.owner(node); fn && fn !== timing.declarationOwner; fn = script.owner(fn)) {
     const deferred = runsLater(script, fn, node, timing, seen);
@@ -439,10 +467,10 @@ function laterPath(
 
 function runsLater(
   script: IndexedScript,
-  fn: AnyNode,
-  at: AnyNode,
+  fn: ScopeAstNode<FunctionNode>,
+  at: Node,
   timing: SetupTiming,
-  seen: Set<AnyNode>,
+  seen: Set<Node>,
 ): DeferredPath {
   const outsideEffect = readerEvidence(timing);
   if (!timing.asyncSetup && fn.async && awaitsBefore(script, fn, at))
@@ -476,23 +504,23 @@ function runsLater(
   }
 }
 
-function readerEvidence(timing: SetupTiming, effect?: AnyNode): DeferredPath {
+function readerEvidence(timing: SetupTiming, effect?: Node): DeferredPath {
   return timing.hasReaderOutside(effect) ? "with-reader" : "without-reader";
 }
 
 function deferredCallback(
   script: IndexedScript,
-  call: AnyNode,
-  argument: AnyNode,
+  call: CallNode,
+  argument: ScopeAstNode,
   timing: SetupTiming,
 ): DeferredPath {
   if (!callsLater(script, call, argument, timing)) return undefined;
   return readerEvidence(timing, call.arguments[0] === argument ? call : undefined);
 }
 
-function awaitsBefore(script: IndexedScript, fn: AnyNode, at: AnyNode): boolean {
+function awaitsBefore(script: IndexedScript, fn: FunctionNode, at: Node | ScopeTreeNode): boolean {
   for (
-    let child = at, parent = script.parent(child);
+    let child: Node | ScopeTreeNode = at, parent = script.parent(child);
     parent && parent !== fn;
     child = parent, parent = script.parent(child)
   ) {
@@ -502,13 +530,13 @@ function awaitsBefore(script: IndexedScript, fn: AnyNode, at: AnyNode): boolean 
       if (statement === child) break;
       if (
         statement.type === "ExpressionStatement" &&
-        unwrapTs(statement.expression)?.type === "AwaitExpression"
+        unwrapTs(statement.expression).type === "AwaitExpression"
       )
         return true;
       if (
         statement.type === "VariableDeclaration" &&
         statement.declarations.some(
-          (declaration: AnyNode) => unwrapTs(declaration.init)?.type === "AwaitExpression",
+          (declaration) => unwrapTs(declaration.init)?.type === "AwaitExpression",
         )
       )
         return true;
@@ -520,8 +548,8 @@ function awaitsBefore(script: IndexedScript, fn: AnyNode, at: AnyNode): boolean 
 /** Whether `call` runs its function argument `argument` later, as a hook or scheduled callback. */
 function callsLater(
   script: IndexedScript,
-  call: AnyNode,
-  argument: AnyNode,
+  call: CallNode,
+  argument: ScopeAstNode,
   { asyncSetup, nuxt }: SetupTiming,
 ): boolean {
   if (vueApiCall(script, call.callee, POST_RENDER_HOOKS) || isNuxtReady(script, call.callee, nuxt))
@@ -530,10 +558,10 @@ function callsLater(
   if (watcher === "watch") {
     if (call.arguments[1] !== argument) return false;
     if (call.arguments.length < 3) return !asyncSetup;
-    const options = watchOptions(call.arguments[2]);
-    if (!options || (options.has("immediate") && options.get("immediate")?.value !== false))
+    const options = watchOptions(call.arguments.at(2));
+    if (!options || (options.has("immediate") && literalValue(options.get("immediate")) !== false))
       return false;
-    const flush = options.get("flush")?.value;
+    const flush = literalValue(options.get("flush"));
     if (asyncSetup) return flush === "post" && inTopLevelSetup(script, call, asyncSetup);
     return !options.has("flush") || flush === "pre" || flush === "post";
   }
@@ -541,7 +569,7 @@ function callsLater(
     if (call.arguments[0] !== argument) return false;
     if (
       watcher === "watchEffect" &&
-      watchOptions(call.arguments[1])?.get("flush")?.value !== "post"
+      literalValue(watchOptions(call.arguments.at(1))?.get("flush")) !== "post"
     )
       return false;
     return !asyncSetup || inTopLevelSetup(script, call, asyncSetup);
@@ -549,12 +577,13 @@ function callsLater(
   if (asyncSetup) return false;
   if (watcher) return call.arguments[0] === argument;
   const callee = unwrapTs(call.callee);
-  if (callee?.type === "Identifier")
+  if (callee.type === "Identifier")
     return (
       call.arguments[0] === argument &&
       LATER_GLOBALS.has(callee.name) &&
       !script.references.get(callee)?.resolved
     );
+  if (callee.type !== "MemberExpression") return false;
   const method = memberName(callee);
   return (
     !!method &&
@@ -569,13 +598,13 @@ const NUXT_READY_SOURCE =
 
 function isNuxtReady(
   script: IndexedScript,
-  callee: AnyNode,
+  wrapped: NodeOf<"CallExpression">["callee"],
   nuxt: NuxtProjectInfo | undefined,
 ): boolean {
-  callee = unwrapTs(callee);
-  const namespace = callee?.type === "MemberExpression" ? unwrapTs(callee.object) : undefined;
+  const callee = unwrapTs(wrapped);
+  const namespace = callee.type === "MemberExpression" ? unwrapTs(callee.object) : undefined;
   const identifier = namespace ?? callee;
-  if (identifier?.type !== "Identifier") return false;
+  if (identifier.type !== "Identifier") return false;
 
   const registered = (name: string) => {
     if (!nuxt || nuxt.autoImportHasConfiguredResolver) return false;
@@ -597,14 +626,19 @@ function isNuxtReady(
   const binding = script.references.get(identifier)?.resolved;
   if (!binding)
     return !namespace && nuxt?.autoImportEnabled === true && registered(identifier.name);
-  const imported = binding.defs[0];
+  const imported = binding.defs.at(0);
   if (imported?.type !== "ImportBinding") return false;
-  const declaration: AnyNode = imported.parent;
-  const specifier: AnyNode = imported.node;
-  if (declaration.importKind === "type" || specifier.importKind === "type") return false;
+  const declaration = scopeNode(imported.parent);
+  const specifier = scopeNode(imported.node);
+  if (declaration.type !== "ImportDeclaration" || declaration.importKind === "type") return false;
+  if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") return false;
   const name = namespace
-    ? specifier.type === "ImportNamespaceSpecifier" && memberName(callee)
-    : specifier.type === "ImportSpecifier" && (specifier.imported.name ?? specifier.imported.value);
+    ? specifier.type === "ImportNamespaceSpecifier"
+      ? memberName(callee)
+      : undefined
+    : specifier.type === "ImportSpecifier"
+      ? propertyName(specifier.imported)
+      : undefined;
   if (!name) return false;
   const source = declaration.source.value;
   return source === "#imports"
@@ -612,32 +646,35 @@ function isNuxtReady(
     : name === "onNuxtReady" && NUXT_READY_SOURCE.test(source);
 }
 
-function watchOptions(node: AnyNode): Map<string, AnyNode> | undefined {
-  node = unwrapTs(node);
+function watchOptions(wrapped: Node | undefined): Map<string, Node> | undefined {
+  const node = unwrapTs(wrapped);
   if (node?.type !== "ObjectExpression") return undefined;
-  const options = new Map<string, AnyNode>();
+  const options = new Map<string, Node>();
   for (const property of node.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init")
       return undefined;
-    const key = property.key.name ?? property.key.value;
-    if (typeof key !== "string" || key === "__proto__") return undefined;
+    const key = propertyName(property.key);
+    if (key === undefined || key === "__proto__") return undefined;
     options.set(key, unwrapTs(property.value));
   }
   return options;
 }
 
-function isGlobal(script: IndexedScript, node: AnyNode, name: string): boolean {
-  node = unwrapTs(node);
-  return (
-    node?.type === "Identifier" && node.name === name && !script.references.get(node)?.resolved
-  );
+function literalValue(node: Node | undefined) {
+  return node?.type === "Literal" ? node.value : undefined;
 }
 
-function isNativePromise(script: IndexedScript, node: AnyNode): boolean {
-  node = unwrapTs(node);
-  if (node?.type === "NewExpression") return isGlobal(script, node.callee, "Promise");
-  if (node?.type !== "CallExpression") return false;
+function isGlobal(script: IndexedScript, wrapped: Node, name: string): boolean {
+  const node = unwrapTs(wrapped);
+  return node.type === "Identifier" && node.name === name && !script.references.get(node)?.resolved;
+}
+
+function isNativePromise(script: IndexedScript, wrapped: Node): boolean {
+  const node = unwrapTs(wrapped);
+  if (node.type === "NewExpression") return isGlobal(script, node.callee, "Promise");
+  if (node.type !== "CallExpression") return false;
   const callee = unwrapTs(node.callee);
+  if (callee.type !== "MemberExpression") return false;
   const method = memberName(callee);
   if (!method) return false;
   if (PROMISE_FACTORIES.has(method) && isGlobal(script, callee.object, "Promise")) return true;
@@ -646,18 +683,22 @@ function isNativePromise(script: IndexedScript, node: AnyNode): boolean {
 
 function functionBinding(
   script: IndexedScript,
-  fn: AnyNode,
-  parent: AnyNode,
+  fn: FunctionNode,
+  parent: ScopeAstNode | undefined,
 ): ScopeVariable | undefined {
-  if (fn.type === "FunctionDeclaration" && fn.id)
-    return script.scopeManager.getDeclaredVariables(fn).find((item) => item.name === fn.id.name);
-  if (parent?.type === "VariableDeclarator" && FUNCTION_TYPES.has(fn.type))
-    return constBinding(script, parent);
+  const { id } = fn;
+  if (fn.type === "FunctionDeclaration" && id)
+    return declaredVariables(script, fn).find((item) => item.name === id.name);
+  if (parent?.type === "VariableDeclarator") return constBinding(script, parent);
   return undefined;
 }
 
 /** A named function handed out as a handler or returned from a composable runs when called. */
-function isHandlerUse(script: IndexedScript, use: AnyNode, used: AnyNode): boolean {
+function isHandlerUse(
+  script: IndexedScript,
+  use: ScopeAstNode | undefined,
+  used: ScopeAstNode,
+): boolean {
   if (use?.type === "ReturnStatement" || use?.type === "ExportSpecifier") return true;
   if (use?.type !== "Property" || use.value !== used) return false;
   const [owner] = valueParent(script, script.parent(use));
