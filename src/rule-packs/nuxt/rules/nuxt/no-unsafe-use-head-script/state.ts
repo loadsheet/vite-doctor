@@ -4,7 +4,7 @@ import {
   staticMemberName,
 } from "../../../../../core/internal/request-values.js";
 import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../../core/rule-authoring.js";
-import { importedName } from "../module-scope-state.js";
+import { calleeImportName } from "../module-scope-state.js";
 import {
   unwrapExpression,
   propertyKeyOrIndex,
@@ -76,7 +76,7 @@ export interface HeadScriptState {
 }
 
 function wrapperName(state: HeadScriptState, node: NodeOf<"CallExpression">) {
-  return importedName(state.ctx, node.callee, (source) => source === "vue");
+  return calleeImportName(state.ctx, node.callee, (source) => source === "vue");
 }
 
 function changes(

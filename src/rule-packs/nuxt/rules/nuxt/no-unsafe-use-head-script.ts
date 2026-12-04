@@ -4,7 +4,7 @@ import {
   staticMemberName,
 } from "../../../../core/internal/request-values.js";
 import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../core/rule-authoring.js";
-import { importedName } from "./module-scope-state.js";
+import { calleeImportName } from "./module-scope-state.js";
 import { createRule, report } from "./shared.js";
 import {
   parentOf,
@@ -202,7 +202,7 @@ function isNuxtReadyCallback(ctx: RuleContext, call: NodeOf<"CallExpression">): 
       (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
       parent?.type === "CallExpression" &&
       parent.arguments[0] === node &&
-      importedName(ctx, unwrapExpression(parent.callee, TYPE_AND_PARENS), (source) =>
+      calleeImportName(ctx, unwrapExpression(parent.callee, TYPE_AND_PARENS), (source) =>
         NUXT_READY_SOURCES.test(source),
       ) === "onNuxtReady"
     )

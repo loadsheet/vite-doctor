@@ -9,6 +9,7 @@ import { findStatementBinding } from "../../../../core/internal/script-index.js"
 import { nearestFunctionOrProgram } from "./shared.js";
 import {
   isNodeOf,
+  moduleExportName,
   parentOf,
   unwrapExpression,
   TYPE_AND_PARENS,
@@ -125,7 +126,7 @@ function isServerTest(ctx: RuleContext, test: Node): boolean {
  * The name `callee` imports when it resolves to an import whose source `fromSource` accepts, or to
  * a Nuxt auto-import from such a source. Null for locals, other modules, and unproven globals.
  */
-export function importedName(
+export function calleeImportName(
   ctx: RuleContext,
   callee: Node,
   fromSource: (source: string) => boolean,
@@ -166,8 +167,7 @@ export function importedName(
       name = staticMemberName(callee);
     } else {
       if (binding.type !== "ImportSpecifier" || binding.importKind === "type") return null;
-      name =
-        binding.imported.type === "Identifier" ? binding.imported.name : binding.imported.value;
+      name = moduleExportName(binding.imported);
     }
     if (!name) return null;
     const source = declaration.source.value;

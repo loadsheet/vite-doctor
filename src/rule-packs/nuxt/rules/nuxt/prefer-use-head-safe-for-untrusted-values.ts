@@ -8,7 +8,7 @@ import {
 import { rootOf } from "../../../../core/internal/request-values-bindings.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
-import { importedName } from "./module-scope-state.js";
+import { calleeImportName } from "./module-scope-state.js";
 import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
 import {
   isFunctionNode,
@@ -577,9 +577,9 @@ function returnedValues(node: Node): (Node | null | undefined)[] | undefined {
 
 function frameworkName(ctx: RuleContext, call: NodeOf<"CallExpression">): string | null {
   const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
-  if (importedName(ctx, callee, (source) => source === "#build/fetch") === "$fetch")
+  if (calleeImportName(ctx, callee, (source) => source === "#build/fetch") === "$fetch")
     return "$fetch";
-  return importedName(
+  return calleeImportName(
     ctx,
     callee,
     (source) =>
