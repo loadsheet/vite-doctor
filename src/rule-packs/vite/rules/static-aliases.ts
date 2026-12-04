@@ -7,17 +7,23 @@ import {
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
 import { VITE_CONFIG_FILES } from "../../../core/internal/vite-config-file.js";
-import { memberPath, staticString } from "./shared.js";
+import { memberPath } from "./shared.js";
 import { importBinding, objectProperties, resolveConst, staticConfig } from "./static-config.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
+import {
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  staticString,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 const PATH_MODULES = new Set(["path", "node:path"]);
 const URL_MODULES = new Set(["url", "node:url"]);
 
-export type StaticViteAlias = [find: string | null, replacement: string | undefined];
+export type StaticViteAlias = [find: string | undefined, replacement: string | undefined];
 
 export function readStaticViteAliases(fs: RuleFileSystem, root: string): StaticViteAlias[] {
-  const unresolved: StaticViteAlias = [null, undefined];
+  const unresolved: StaticViteAlias = [undefined, undefined];
   for (const name of VITE_CONFIG_FILES) {
     const file = resolve(root, name);
     const text = fs.readText(file);
@@ -35,10 +41,10 @@ export function readStaticViteAliases(fs: RuleFileSystem, root: string): StaticV
       return node.elements.map((entry): StaticViteAlias => {
         const fields = objectProperties(scope, entry);
         if (!fields) return unresolved;
-        const matcher = staticString(resolveConst(scope, fields.get("find")));
+        const matcher = staticString(resolveConst(scope, fields.get("find")), TYPE_AND_PARENS);
         return [
           matcher,
-          matcher !== null && !fields.has("customResolver")
+          matcher !== undefined && !fields.has("customResolver")
             ? aliasReplacement(scope, fields.get("replacement"), file)
             : undefined,
         ];
@@ -59,7 +65,7 @@ export function matchViteAlias(
   source: string,
 ): { path?: string } | undefined {
   for (const [find, replacement] of aliases) {
-    if (find === null) return {};
+    if (find === undefined) return {};
     if (source === find || source.startsWith(`${find}/`))
       return { path: replacement && replacement + source.slice(find.length) };
   }
@@ -71,7 +77,7 @@ function aliasReplacement(
   file: string,
 ): string | undefined {
   const expression = resolveConst(scope, node, true);
-  const literal = staticString(expression);
+  const literal = staticString(expression, TYPE_AND_PARENS);
   if (literal && isAbsolute(literal)) return literal;
   if (expression?.type !== "CallExpression") return;
   const callee = unwrapExpression(expression.callee, TYPE_PARENS_CHAIN);
@@ -88,9 +94,9 @@ function aliasReplacement(
   ) {
     const constructor = unwrapExpression(first.callee, TYPE_PARENS_CHAIN);
     const imported = importBinding(scope, constructor);
-    const url = staticString(resolveConst(scope, first.arguments[0], true));
+    const url = staticString(resolveConst(scope, first.arguments[0], true), TYPE_AND_PARENS);
     if (
-      url !== null &&
+      url !== undefined &&
       ((imported?.imported === "URL" && URL_MODULES.has(imported.source)) ||
         (constructor.type === "Identifier" &&
           constructor.name === "URL" &&
@@ -115,7 +121,7 @@ function aliasReplacement(
     const init = resolveConst(scope, object, true);
     const call = init?.type === "CallExpression" ? init : undefined;
     const requireCall = unwrapExpression(call?.callee, TYPE_PARENS_CHAIN);
-    const source = staticString(call?.arguments.at(0));
+    const source = staticString(call?.arguments.at(0), TYPE_AND_PARENS);
     if (
       !(binding && PATH_MODULES.has(binding.source)) &&
       !(
@@ -130,7 +136,9 @@ function aliasReplacement(
   } else {
     if (binding?.imported !== "resolve" || !PATH_MODULES.has(binding.source)) return;
   }
-  const segments = args.slice(1).map((part) => staticString(resolveConst(scope, part, true)));
+  const segments = args
+    .slice(1)
+    .map((part) => staticString(resolveConst(scope, part, true), TYPE_AND_PARENS));
   return segments.every((part) => typeof part === "string")
     ? resolve(dirname(file), ...segments)
     : undefined;

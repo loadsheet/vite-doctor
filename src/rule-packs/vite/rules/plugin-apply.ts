@@ -2,11 +2,16 @@ import { createRule, type RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScriptScope } from "../../../core/internal/script-scope.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isFunction, isViteConfigFile, staticString } from "./shared.js";
-import type { Node, NodeOf } from "../../../core/ast.js";
+import { isFunction, isViteConfigFile } from "./shared.js";
+import {
+  propertyName,
+  staticString,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import {
   importBinding,
-  propertyKey,
   resolveConst,
   simpleReturn,
   staticConfig,
@@ -72,12 +77,12 @@ function reportHooks(ctx: RuleContext, node: Node) {
   if (node.type !== "ObjectExpression") return;
   const properties = new Map<string, NodeOf<"Property">>();
   for (const property of node.properties) {
-    const key = propertyKey(property);
-    if (key === null || key === "__proto__" || property.type !== "Property") return;
+    const key = propertyName(property, TYPE_AND_PARENS);
+    if (key === undefined || key === "__proto__" || property.type !== "Property") return;
     properties.set(key, property);
   }
   const apply = properties.get("apply");
-  if (apply?.kind !== "init" || staticString(apply.value) !== "build") return;
+  if (apply?.kind !== "init" || staticString(apply.value, TYPE_AND_PARENS) !== "build") return;
   for (const [hook, property] of properties) {
     if (!Object.hasOwn(serveOnlyHooks, hook) || property.kind !== "init" || !isHook(property.value))
       continue;
@@ -104,7 +109,7 @@ function isHook(value: Node): boolean {
     value.properties.some(
       (property) =>
         property.type === "Property" &&
-        propertyKey(property) === "handler" &&
+        propertyName(property, TYPE_AND_PARENS) === "handler" &&
         (property.value.type === "FunctionExpression" ||
           property.value.type === "ArrowFunctionExpression"),
     )

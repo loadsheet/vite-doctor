@@ -1,7 +1,7 @@
 import { createRule } from "../../../core/index.js";
-import { globalReferenceStarts, isLikelySsrFile, staticString } from "./shared.js";
+import { globalReferenceStarts, isLikelySsrFile } from "./shared.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { parentOf, type Node } from "../../../core/ast.js";
+import { parentOf, memberName, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 
 export const noBrowserGlobalInSsrEntry = createRule({
   meta: {
@@ -19,7 +19,8 @@ export const noBrowserGlobalInSsrEntry = createRule({
     return {
       Identifier(node) {
         if (!globalNames.has(node.name)) return;
-        const name = node.name === "globalThis" ? staticMemberName(parentOf(node)) : node.name;
+        const name =
+          node.name === "globalThis" ? memberName(parentOf(node), TYPE_AND_PARENS) : node.name;
         if (!name || !browserGlobals.has(name)) return;
         if (globalReferences === undefined)
           globalReferences = globalReferenceStarts(ctx, globalNames);
@@ -59,12 +60,6 @@ const browserGlobals = new Set([
 
 const globalNames = new Set([...browserGlobals, "globalThis"]);
 
-function staticMemberName(node: Node | undefined): string | null {
-  if (node?.type !== "MemberExpression") return null;
-  if (node.computed) return staticString(node.property);
-  return node.property.type === "Identifier" ? node.property.name : null;
-}
-
 function isExcludedFromSsr(node: Node): boolean {
   let child = node;
   for (let parent = parentOf(child); parent; parent = parentOf(child)) {
@@ -91,11 +86,11 @@ function ssrBoolean(node: Node): boolean | undefined {
     node.type === "TSSatisfiesExpression"
   )
     return ssrBoolean(node.expression);
-  if (node.type === "MemberExpression" && staticMemberName(node) === "SSR") {
+  if (node.type === "MemberExpression" && memberName(node, TYPE_AND_PARENS) === "SSR") {
     const env = node.object;
     const meta = env.type === "MemberExpression" ? env.object : undefined;
     if (
-      staticMemberName(env) === "env" &&
+      memberName(env, TYPE_AND_PARENS) === "env" &&
       meta?.type === "MetaProperty" &&
       meta.meta.name === "import" &&
       meta.property.name === "meta"

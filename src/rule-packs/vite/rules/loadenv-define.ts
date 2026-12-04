@@ -1,17 +1,26 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { fileTextScope, perFile, type ScriptScope } from "../../../core/internal/script-scope.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isViteConfigFile, memberName, staticString } from "./shared.js";
+import { isViteConfigFile } from "./shared.js";
 import {
   clientDefineObjects,
   importBinding,
   objectProperties,
-  propertyKey,
   resolveConst,
   staticConfig,
   VITE_MODULES,
 } from "./static-config.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  isNullish,
+  memberName,
+  propertyName,
+  staticString,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const PROCESS_MODULES = new Set(["process", "node:process"]);
 
@@ -48,7 +57,7 @@ export function wholeEnvDefineLeaks(ctx: RuleContext): Leak[] {
     if (!defines) return [];
     const leaks = new Map<string | symbol, Leak & { kind: "object" | "string" }>();
     for (const [index, define] of defines.entries()) {
-      if (index > 0 && isNullish(scope, define)) continue;
+      if (index > 0 && isResolvedNullish(scope, define)) continue;
       if (wholeEnv(scope, define)) {
         leaks.set(Symbol(), { node: define, entry: "The Vite define object", kind: "object" });
       } else {
@@ -124,8 +133,8 @@ function readDefine(scope: ScriptScope, input: Node): Map<string | symbol, Node>
       }
       continue;
     }
-    const key = propertyKey(entry);
-    if (key === null) addUnknown();
+    const key = propertyName(entry, TYPE_AND_PARENS);
+    if (key === undefined) addUnknown();
     else entries.set(key, entry.kind === "init" ? entry.value : entry);
   }
   return entries;
@@ -133,7 +142,7 @@ function readDefine(scope: ScriptScope, input: Node): Map<string | symbol, Node>
 
 function retainsDefineValue(scope: ScriptScope, override: Node, previous: "object" | "string") {
   const node = resolveConst(scope, override);
-  if (isNullish(scope, node) || node?.type === "ArrayExpression") return true;
+  if (isResolvedNullish(scope, node) || node?.type === "ArrayExpression") return true;
   if (previous !== "object" || node?.type !== "ObjectExpression") return false;
   const properties = objectProperties(scope, node);
   return properties !== null && !properties.has("toJSON");
@@ -169,17 +178,12 @@ function nonFilteringReplacer(scope: ScriptScope, input: Node | undefined): bool
   const node = resolveConst(scope, input);
   return (
     (node?.type === "Literal" && (node.value === null || typeof node.value !== "object")) ||
-    isNullish(scope, node)
+    isResolvedNullish(scope, node)
   );
 }
 
-function isNullish(scope: ScriptScope, input: Node | null | undefined): boolean {
-  const node = resolveConst(scope, input);
-  return (
-    (node?.type === "Literal" && node.value === null) ||
-    (node?.type === "UnaryExpression" && node.operator === "void") ||
-    (node?.type === "Identifier" && node.name === "undefined" && isGlobal(scope, node))
-  );
+function isResolvedNullish(scope: ScriptScope, input: Node | null | undefined): boolean {
+  return isNullish(resolveConst(scope, input), (identifier) => isGlobal(scope, identifier));
 }
 
 /** Whether the value is every variable loadEnv read with an empty prefix, or process.env. */
@@ -195,10 +199,10 @@ function wholeEnv(scope: ScriptScope, input: Node | null | undefined): boolean {
 function loadsAll(call: NodeOf<"CallExpression">): boolean {
   const prefixes = unwrapExpression(call.arguments.at(2), TYPE_PARENS_CHAIN);
   if (!prefixes) return false;
-  if (staticString(prefixes) === "") return true;
+  if (staticString(prefixes, TYPE_AND_PARENS) === "") return true;
   return (
     prefixes.type === "ArrayExpression" &&
-    prefixes.elements.some((element) => staticString(element) === "")
+    prefixes.elements.some((element) => staticString(element, TYPE_AND_PARENS) === "")
   );
 }
 
@@ -248,7 +252,7 @@ function isMember(
   object: string | undefined,
   property: string,
 ): boolean {
-  if (memberName(node) !== property) return false;
+  if (memberName(node, TYPE_AND_PARENS) !== property) return false;
   if (object === undefined) return true;
   const owner = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
   return owner.type === "Identifier" && owner.name === object;

@@ -29,11 +29,15 @@ import {
   isViteConfigFile,
   looksLikeSecretName,
   memberPath,
-  propertyName,
   readViteConfigFacts,
-  staticString,
 } from "./shared.js";
-import { parentOf, type Node } from "../../../core/ast.js";
+import {
+  memberName,
+  parentOf,
+  staticString,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 export const noUntypedEnv = createRule({
   meta: {
@@ -259,10 +263,9 @@ const vitestEnvKeys = new Set([
   "VITEST_WORKER_ID",
 ]);
 
-function importMetaEnvKey(node: Node): string | null {
-  if (node.type !== "MemberExpression") return null;
-  if (memberPath(node.object) !== "import.meta.env") return null;
-  return node.computed ? staticString(node.property) : propertyName(node.property);
+function importMetaEnvKey(node: Node): string | undefined {
+  if (node.type !== "MemberExpression" || memberPath(node.object) !== "import.meta.env") return;
+  return memberName(node, TYPE_AND_PARENS);
 }
 
 function isBroadPrefix(value: string): boolean {
@@ -570,11 +573,11 @@ function vitestRootOption({
 }: NonNullable<ReturnType<typeof readVitestConfig>>) {
   const testRoot = test?.get("root");
   if (testRoot) {
-    const path = staticString(resolveConst(scope, testRoot));
+    const path = staticString(resolveConst(scope, testRoot), TYPE_AND_PARENS);
     if (path !== "") return path;
   }
   const root = config.get("root");
-  return root ? staticString(resolveConst(scope, root)) : ".";
+  return root ? staticString(resolveConst(scope, root), TYPE_AND_PARENS) : ".";
 }
 
 function vitestConfigRoot(ctx: RuleContext, file: string): string | undefined {
@@ -599,15 +602,15 @@ function selectsVitestProject(ctx: RuleContext, dir: string, ownerRoot: string):
   if (!testConfig?.test) return false;
   const { scope, test } = testConfig;
   const rootPath = vitestRootOption(testConfig);
-  if (rootPath === null) return false;
+  if (rootPath === undefined) return false;
   const root = resolve(dir, rootPath);
   const projects = resolveConst(scope, test.get("projects"));
   if (projects?.type !== "ArrayExpression") return false;
 
   const entries = projects.elements.map((element) => resolveConst(scope, element));
   const paths = entries.flatMap((entry) => {
-    const path = staticString(entry);
-    return path === null ? [] : [path.replace("<rootDir>", () => root)];
+    const path = staticString(entry, TYPE_AND_PARENS);
+    return path === undefined ? [] : [path.replace("<rootDir>", () => root)];
   });
   const exclude = [
     "**/node_modules/**",
@@ -623,8 +626,11 @@ function selectsVitestProject(ctx: RuleContext, dir: string, ownerRoot: string):
     entries.some((entry) => {
       const project = objectProperties(scope, entry);
       const options = project && objectProperties(scope, project.get("test"));
-      const path = staticString(resolveConst(scope, options?.get("root") ?? project?.get("root")));
-      return path !== null && resolve(root, path) === ownerRoot;
+      const path = staticString(
+        resolveConst(scope, options?.get("root") ?? project?.get("root")),
+        TYPE_AND_PARENS,
+      );
+      return path !== undefined && resolve(root, path) === ownerRoot;
     })
   );
 }
@@ -687,7 +693,7 @@ function readStaticEnvFacts(
     )
       return null;
     if (exported.has("builder")) {
-      const builder = staticString(resolveConst(scope, exported.get("builder")));
+      const builder = staticString(resolveConst(scope, exported.get("builder")), TYPE_AND_PARENS);
       if (builder !== "vite" && builder !== "@nuxt/vite-builder") return null;
     }
   }
@@ -738,7 +744,7 @@ function hasUnresolvedNuxtComposition(
   const dirs = config.has("dir") ? objectProperties(scope, config.get("dir")) : undefined;
   if (dirs === null) return true;
   const modulesDir = dirs?.has("modules")
-    ? staticString(resolveConst(scope, dirs.get("modules")))
+    ? staticString(resolveConst(scope, dirs.get("modules")), TYPE_AND_PARENS)
     : "modules";
   if (!modulesDir) return true;
   return [root, appDir].some((base) => {
@@ -762,11 +768,11 @@ function readRelativeModule(ctx: RuleContext, from: string, specifier: string) {
 }
 
 function staticStrings(node: Node | null | undefined): string[] | null {
-  const value = staticString(node);
-  if (value !== null) return [value];
+  const value = staticString(node, TYPE_AND_PARENS);
+  if (value !== undefined) return [value];
   if (node?.type !== "ArrayExpression") return null;
-  const values = node.elements.map((element) => staticString(element));
-  return values.every((item: string | null) => item !== null) ? values : null;
+  const values = node.elements.map((element) => staticString(element, TYPE_AND_PARENS));
+  return values.every((item) => item !== undefined) ? values : null;
 }
 
 function isAssignmentTarget(node: Node): boolean {

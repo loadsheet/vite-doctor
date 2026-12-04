@@ -7,9 +7,14 @@ import { parseScript } from "../../../core/internal/script.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { htmlModuleScripts, importSites } from "./html-module-scripts.js";
-import { exportName } from "./shared.js";
 import { isRecord } from "../../../core/internal/utils.js";
-import { isNodeOf, patternNames, type Node } from "../../../core/ast.js";
+import {
+  importedName,
+  isNodeOf,
+  moduleExportName,
+  patternNames,
+  type Node,
+} from "../../../core/ast.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -74,8 +79,7 @@ export const noBarrelFiles = createRule({
         for (const item of node.specifiers) {
           if (item.type === "ImportNamespaceSpecifier") return;
           if (item.type === "ImportSpecifier" && item.importKind === "type") continue;
-          const imported =
-            item.type === "ImportDefaultSpecifier" ? "default" : exportName(item.imported);
+          const imported = importedName(item);
           if (!imported) return;
           const origin = traceExport(ctx, barrel, imported, 0, new Set());
           if (!origin) return;
@@ -250,12 +254,7 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
         const from = target(statement.source);
         if (statement.importKind !== "type" && !statement.specifiers.length) reexportOnly = false;
         for (const item of statement.specifiers) {
-          const name =
-            item.type === "ImportDefaultSpecifier"
-              ? "default"
-              : item.type === "ImportNamespaceSpecifier"
-                ? "*"
-                : exportName(item.imported);
+          const name = item.type === "ImportNamespaceSpecifier" ? "*" : importedName(item);
           if (name)
             imported.set(item.local.name, {
               from,
@@ -271,7 +270,7 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
         const from = target(statement.source);
         const type = statement.exportKind === "type";
         if (statement.exported) {
-          const name = exportName(statement.exported);
+          const name = moduleExportName(statement.exported);
           if (name) exports.set(name, reexport(from, "*", type));
         } else {
           stars.push(from);
@@ -289,8 +288,8 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
         }
         const from = statement.source ? target(statement.source) : undefined;
         for (const item of statement.specifiers) {
-          const exported = exportName(item.exported);
-          const local = exportName(item.local);
+          const exported = moduleExportName(item.exported);
+          const local = moduleExportName(item.local);
           if (!exported || !local) continue;
           const type = statement.exportKind === "type" || item.exportKind === "type";
           if (from !== undefined) {

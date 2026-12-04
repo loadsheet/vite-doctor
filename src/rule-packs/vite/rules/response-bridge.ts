@@ -1,12 +1,14 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import type { TSType } from "oxc-parser";
-import { bindsName, isFunction, memberName } from "./shared.js";
+import { bindsName, isFunction } from "./shared.js";
 import {
   isNode,
   parentOf,
   unwrapExpression,
   TYPE_PARENS_CHAIN,
+  memberName,
+  TYPE_AND_PARENS,
   type Node,
 } from "../../../core/ast.js";
 
@@ -30,7 +32,8 @@ export const noLossySetCookieBridge = createRule({
       },
       CallExpression(node) {
         const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
-        if (callee.type !== "MemberExpression" || memberName(callee) !== "forEach") return;
+        if (callee.type !== "MemberExpression" || memberName(callee, TYPE_AND_PARENS) !== "forEach")
+          return;
         if (!isHeadersMember(callee.object)) return;
         const callback = unwrapExpression(node.arguments.at(0), TYPE_PARENS_CHAIN);
         if (!isFunction(callback)) return;
@@ -87,7 +90,7 @@ function isSetHeaderName(node: Node | undefined, key?: string): boolean {
   )
     return false;
   const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
-  return callee.type === "MemberExpression" && memberName(callee) === "setHeader";
+  return callee.type === "MemberExpression" && memberName(callee, TYPE_AND_PARENS) === "setHeader";
 }
 
 function isHeadersIterable(input: Node): boolean {
@@ -97,7 +100,7 @@ function isHeadersIterable(input: Node): boolean {
   const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
   return (
     callee.type === "MemberExpression" &&
-    memberName(callee) === "entries" &&
+    memberName(callee, TYPE_AND_PARENS) === "entries" &&
     isHeadersMember(callee.object)
   );
 }
@@ -105,11 +108,12 @@ function isHeadersIterable(input: Node): boolean {
 // Request headers carry Cookie, never Set-Cookie, so copying them loses nothing.
 function isHeadersMember(input: Node): boolean {
   const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
-  if (node.type !== "MemberExpression" || memberName(node) !== "headers") return false;
+  if (node.type !== "MemberExpression" || memberName(node, TYPE_AND_PARENS) !== "headers")
+    return false;
   const owner = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
   const name =
     owner.type === "MemberExpression"
-      ? memberName(owner)
+      ? memberName(owner, TYPE_AND_PARENS)
       : owner.type === "Identifier"
         ? owner.name
         : undefined;

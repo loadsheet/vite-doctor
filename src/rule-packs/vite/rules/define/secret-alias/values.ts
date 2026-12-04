@@ -6,8 +6,12 @@ import type {
   ObjectProperty,
   SpreadElement,
 } from "oxc-parser";
-import { TYPE_WRAPPERS, unwrapExpression, type WrapperSet } from "../../../../../core/ast.js";
-import { propertyName } from "../../shared.js";
+import {
+  TYPE_WRAPPERS,
+  unwrapExpression,
+  propertyKey,
+  type WrapperSet,
+} from "../../../../../core/ast.js";
 import {
   secretParseExpression,
   secretSpan,
@@ -159,7 +163,7 @@ export function secretSerializedProperties(
         ? secretComputedKey(
             secretReadValue(alias, secretSpan(property.key, offset), bindings)?.node,
           )
-        : propertyName(property.key);
+        : (propertyKey(property.key, false) ?? null);
       properties.set(key ?? property, { node: property, offset, key });
     }
   }

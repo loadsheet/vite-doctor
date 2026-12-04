@@ -12,7 +12,7 @@ import {
   type Value,
 } from "./state.js";
 import { eventObject, staticMember } from "./synthetic.js";
-import { effectiveProperties, identity, propertyKey, receiverIdentity } from "./values.js";
+import { effectiveProperties, identity, memberKeyAt, receiverIdentity } from "./values.js";
 
 function isFunctionValue(value: Value): boolean {
   return (
@@ -243,7 +243,7 @@ function visitAddEventListener(
     ? signalCompletion.value
     : identity(state, staticMember(listenerOptions, "signal"), frame.environment);
   const controller =
-    isNodeOf(signal, "MemberExpression") && propertyKey(state, signal) === "signal"
+    isNodeOf(signal, "MemberExpression") && memberKeyAt(state, signal) === "signal"
       ? identity(state, signal.object, frame.environment)
       : undefined;
   if (

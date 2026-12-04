@@ -8,8 +8,7 @@ import type {
   ObjectProperty,
   ParamPattern,
 } from "oxc-parser";
-import type { NodeOf } from "../../../../../core/ast.js";
-import { propertyName } from "../../shared.js";
+import { propertyKey, type NodeOf } from "../../../../../core/ast.js";
 import { visitReturnValues } from "../control-flow.js";
 import {
   secretChildren,
@@ -82,7 +81,7 @@ function secretPatternKey(
   property: NodeOf<"Property">,
   offset: number,
 ): string | null {
-  if (!property.computed) return propertyName(property.key);
+  if (!property.computed) return propertyKey(property.key, false) ?? null;
   return secretComputedKey(secretPatternValue(alias, walk, secretSpan(property.key, offset)).value);
 }
 

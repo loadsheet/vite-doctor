@@ -1,18 +1,14 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import {
-  bindsName,
-  exportName,
-  isFunction,
-  isViteConfigFile,
-  memberName,
-  memberPath,
-} from "./shared.js";
+import { bindsName, isFunction, isViteConfigFile, memberPath } from "./shared.js";
 import {
   isNode,
   parentOf,
   unwrapExpression,
   TYPE_PARENS_CHAIN,
+  memberName,
+  moduleExportName,
+  TYPE_AND_PARENS,
   type FunctionNode,
   type Node,
 } from "../../../core/ast.js";
@@ -43,7 +39,7 @@ export const noUrlPathnameAsFsPath = createRule({
       },
       "MemberExpression:exit"(node) {
         if (!inScope) return;
-        if (memberName(node) !== "pathname") return;
+        if (memberName(node, TYPE_AND_PARENS) !== "pathname") return;
         const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
         if (!isModuleFileUrl(object) && !isModuleFileUrlConst(object)) return;
         ctx.report(
@@ -77,7 +73,7 @@ function isWhatwgUrl(node: Node, name: string): boolean {
       (specifier) =>
         specifier.local.name === name &&
         specifier.type === "ImportSpecifier" &&
-        exportName(specifier.imported) === "URL",
+        moduleExportName(specifier.imported) === "URL",
     )
   );
 }

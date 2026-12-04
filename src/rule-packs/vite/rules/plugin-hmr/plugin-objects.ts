@@ -3,6 +3,7 @@ import {
   type Node,
   type NodeOf,
   TYPE_AND_PARENS,
+  importedName,
   isNodeOf,
   parentOf,
   unwrapExpression,
@@ -26,18 +27,15 @@ export function pluginSource(path: string, program: Program): PluginSource | nul
   return importsVite ? "import" : "typed";
 }
 
-/**
- * The name a property key spells. Unlike core `propertyKey`, a computed identifier key
- * (`{ [name]: 1 }`) counts as that name, and a template literal key counts as none.
- */
-function keyName(key: Node): string | undefined {
+/** Kept: unlike core `propertyKey`, a computed identifier key counts as that name and a template key as none. */
+function writtenKeyName(key: Node): string | undefined {
   if (key.type === "Identifier") return key.name;
   return key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
 }
 
 /** Whether an object member is a property whose key is named `name`. */
 export function isPropertyNamed(member: Node, name: string): boolean {
-  return member.type === "Property" && keyName(member.key) === name;
+  return member.type === "Property" && writtenKeyName(member.key) === name;
 }
 
 // Modules that import Vite also hold plain objects with hook-shaped methods, so an object only
@@ -74,7 +72,7 @@ const PLUGIN_HOOKS = new Set([
 ]);
 
 function isPluginHookProperty(property: Node): boolean {
-  return property.type === "Property" && PLUGIN_HOOKS.has(keyName(property.key) ?? "");
+  return property.type === "Property" && PLUGIN_HOOKS.has(writtenKeyName(property.key) ?? "");
 }
 
 /** Whether a value flows on to the next node up: through `(x)`, `x!`, `a && x` and `c ? x : y`. */
@@ -103,7 +101,7 @@ function isPluginPosition(node: Node, program: Program): boolean {
       return parent.body === current && isVitePluginType(parent.returnType, program);
     if (parent.type === "Property") {
       if (current.type !== "ArrayExpression" || parent.value !== current) return false;
-      if (keyName(parent.key) !== "plugins") return false;
+      if (writtenKeyName(parent.key) !== "plugins") return false;
       const configObject = parentOf(parent);
       return (
         configObject?.type === "ObjectExpression" && isViteConfigPosition(configObject, program)
@@ -213,23 +211,15 @@ function isImportedFromVite(
     declaration = parentOf(declaration);
   if (declaration?.source.value !== "vite") return false;
   const specifier = parentOf(binding);
-  return specifier !== undefined && importedName(specifier) === imported;
+  return specifier !== undefined && importedNameOrStar(specifier) === imported;
 }
 
-/** The name an import specifier takes from its module: `*` for a namespace, `default` for a default. */
-function importedName(specifier: Node): string | undefined {
-  switch (specifier.type) {
-    case "ImportNamespaceSpecifier":
-      return "*";
-    case "ImportDefaultSpecifier":
-      return "default";
-    case "ImportSpecifier":
-      return specifier.imported.type === "Identifier"
-        ? specifier.imported.name
-        : specifier.imported.value;
-    default:
-      return undefined;
-  }
+/** The name an import specifier takes from its module: `*` for a namespace, else core `importedName`. */
+function importedNameOrStar(specifier: Node): string | undefined {
+  if (specifier.type === "ImportNamespaceSpecifier") return "*";
+  return specifier.type === "ImportDefaultSpecifier" || specifier.type === "ImportSpecifier"
+    ? importedName(specifier)
+    : undefined;
 }
 
 /** The declared return type of the function a `return` statement belongs to. */
@@ -306,7 +296,7 @@ function typeBindings(program: Program): Map<string, TypeBinding> {
         bindings.set(specifier.local.name, {
           type: "ImportBinding",
           source: statement.source.value,
-          imported: importedName(specifier) ?? "",
+          imported: importedNameOrStar(specifier) ?? "",
         });
       continue;
     }
@@ -381,7 +371,7 @@ function localFunction(
 }
 
 export function isTransformProperty(node: NodeOf<"Property">): boolean {
-  return keyName(node.key) === "transform";
+  return writtenKeyName(node.key) === "transform";
 }
 
 export function stripCommentsAndStrings(source: string): string {

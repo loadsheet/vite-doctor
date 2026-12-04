@@ -3,16 +3,21 @@ import { parseScriptScope, scopeDialect } from "../../../core/internal/script-sc
 import { createRule, type RuleContext, type RuleFileSystem } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import type { Program } from "oxc-parser";
-import { exportName, isFunction } from "./shared.js";
+import { isFunction } from "./shared.js";
+import { capitalize } from "../../../core/internal/component-facts-template.js";
 import {
+  importedName,
   isNode,
   isNodeOf,
+  memberName,
+  moduleExportName,
+  propertyName,
   scopeNode,
   unwrapExpression,
+  TYPE_AND_PARENS,
   type FunctionNode,
   type Node,
   type NodeOf,
-  type WrapperSet,
 } from "../../../core/ast.js";
 import { isRecord } from "../../../core/internal/utils.js";
 
@@ -279,20 +284,15 @@ function exportsPluginFactory(
       functions.set(declaration.id.name, declaration);
     if (declaration?.type === "VariableDeclaration") {
       for (const declarator of declaration.declarations) {
-        const init = unwrap(declarator.init);
+        const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
         if (declarator.id.type === "Identifier" && isFunction(init))
           functions.set(declarator.id.name, init);
       }
     }
     if (statement.type !== "ImportDeclaration") continue;
     for (const item of statement.specifiers) {
-      const imported =
-        item.type === "ImportDefaultSpecifier"
-          ? "default"
-          : item.type === "ImportSpecifier"
-            ? exportName(item.imported)
-            : null;
-      if (!imported) continue;
+      if (item.type === "ImportNamespaceSpecifier") continue;
+      const imported = importedName(item);
       const from = localModule(fs, file, statement.source.value);
       if (from) imports.set(item.local.name, { from, name: imported });
     }
@@ -311,13 +311,13 @@ function exportsPluginFactory(
     if (assignment?.type === "AssignmentExpression" && assignment.operator === "=") {
       const exported = commonJsExportName(assignment.left);
       if (exported && wants(exported)) {
-        const value = unwrap(assignment.right);
+        const value = unwrapExpression(assignment.right, TYPE_AND_PARENS);
         if (isFunction(value) && isPluginFactory(value, pluginTypeReferences)) return true;
         if (value.type === "Identifier" && isFactoryBinding(value.name)) return true;
       }
     }
     if (statement.type === "ExportDefaultDeclaration" && wants("default")) {
-      const declaration = unwrap(statement.declaration);
+      const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
       if (isFunction(declaration) && isPluginFactory(declaration, pluginTypeReferences))
         return true;
       if (declaration.type === "Identifier" && isFactoryBinding(declaration.name)) return true;
@@ -328,7 +328,7 @@ function exportsPluginFactory(
         if (isPluginFactory(declaration, pluginTypeReferences)) return true;
       if (declaration?.type === "VariableDeclaration") {
         for (const declarator of declaration.declarations) {
-          const init = unwrap(declarator.init);
+          const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
           const name = declarator.id.type === "Identifier" ? declarator.id.name : null;
           if (wants(name) && isFunction(init))
             if (isPluginFactory(init, pluginTypeReferences)) return true;
@@ -337,8 +337,8 @@ function exportsPluginFactory(
       const from = statement.source ? localModule(fs, file, statement.source.value) : undefined;
       for (const item of statement.specifiers) {
         if (statement.exportKind === "type" || item.exportKind === "type") continue;
-        const exported = exportName(item.exported);
-        const local = exportName(item.local);
+        const exported = moduleExportName(item.exported);
+        const local = moduleExportName(item.local);
         if (!exported || !local || !wants(exported)) continue;
         if (
           from === undefined
@@ -382,7 +382,7 @@ function parsePluginModule(
             definition.parent.type === "ImportDeclaration" &&
             definition.parent.source.value === "vite" &&
             ((specifier.type === "ImportSpecifier" &&
-              ["Plugin", "PluginOption"].includes(exportName(specifier.imported) ?? "")) ||
+              ["Plugin", "PluginOption"].includes(importedName(specifier))) ||
               specifier.type === "ImportNamespaceSpecifier")
           );
         });
@@ -400,10 +400,9 @@ function parsePluginModule(
   }
 }
 
-function commonJsExportName(node: Node): string | null {
-  if (node.type !== "MemberExpression") return null;
-  const property =
-    node.computed && node.property.type === "Identifier" ? null : exportName(node.property);
+function commonJsExportName(node: Node): string | undefined {
+  if (node.type !== "MemberExpression") return;
+  const property = memberName(node, TYPE_AND_PARENS);
   if (node.object.type === "Identifier" && node.object.name === "module" && property === "exports")
     return "default";
   if (node.object.type === "Identifier" && node.object.name === "exports") return property;
@@ -412,11 +411,9 @@ function commonJsExportName(node: Node): string | null {
     object.type === "MemberExpression" &&
     object.object.type === "Identifier" &&
     object.object.name === "module" &&
-    (!object.computed || object.property.type === "Literal") &&
-    exportName(object.property) === "exports"
+    memberName(object, TYPE_AND_PARENS) === "exports"
   )
     return property;
-  return null;
 }
 
 function isPluginFactory(
@@ -517,19 +514,19 @@ function isPluginObject(node: Node): boolean {
   if (node.type !== "ObjectExpression") return false;
   const properties = node.properties.filter((property) => property.type === "Property");
   return (
-    properties.some((property) => exportName(property.key) === "name") &&
+    properties.some((property) => propertyName(property, TYPE_AND_PARENS) === "name") &&
     properties.some((property) => {
-      const key = exportName(property.key);
+      const key = propertyName(property, TYPE_AND_PARENS);
       if (!key || !PLUGIN_HOOKS.has(key)) return false;
-      const value = unwrap(property.value);
+      const value = unwrapExpression(property.value, TYPE_AND_PARENS);
       return (
         isFunction(value) ||
         (value.type === "ObjectExpression" &&
           value.properties.some(
             (entry) =>
               entry.type === "Property" &&
-              exportName(entry.key) === "handler" &&
-              isFunction(unwrap(entry.value)),
+              propertyName(entry, TYPE_AND_PARENS) === "handler" &&
+              isFunction(unwrapExpression(entry.value, TYPE_AND_PARENS)),
           ))
       );
     })
@@ -581,22 +578,6 @@ function localModule(fs: RuleFileSystem, from: string, specifier: string): strin
   );
 }
 
-// Kept local: this set leaves `<T>x` assertions in place, so `<Plugin>{...}` is not read as typed.
-const PLUGIN_WRAPPERS: WrapperSet = new Set([
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "ParenthesizedExpression",
-]);
-
-function unwrap<T extends Node | null>(node: T) {
-  return unwrapExpression(node, PLUGIN_WRAPPERS);
-}
-
 function isFile(fs: RuleFileSystem, path: string): boolean {
   return fs.stat(path)?.isFile() ?? false;
-}
-
-function capitalize(value: string): string {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }

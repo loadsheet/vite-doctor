@@ -1,7 +1,16 @@
 import type { Program } from "oxc-parser";
 import type { ScriptScope } from "../../../core/internal/script-scope.js";
-import { memberPath, propertyName, staticString } from "./shared.js";
-import { scopeNode, unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
+import { memberPath } from "./shared.js";
+import {
+  scopeNode,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  memberName,
+  moduleExportName,
+  propertyKeyOrIndex,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 export const VITE_MODULES = new Set(["vite", "vite-plus", "vitest/config"]);
 
@@ -15,7 +24,7 @@ export function importBinding(scope: ScriptScope, node: Node) {
   return {
     type: specifier.type,
     source: String(declaration.source.value),
-    imported: named ? propertyName(named.imported) : null,
+    imported: named ? moduleExportName(named.imported) : undefined,
     typeOnly: declaration.importKind === "type" || named?.importKind === "type",
   };
 }
@@ -51,18 +60,6 @@ export function resolveConst(
   return node;
 }
 
-/**
- * The static key of an object property. Kept local: unlike core `propertyName` it names numeric
- * keys (`{ 1: x }`) and returns `null` for spreads.
- */
-export function propertyKey(property: Node | null | undefined): string | null {
-  return property?.type === "Property"
-    ? property.computed
-      ? staticString(property.key)
-      : propertyName(property.key)
-    : null;
-}
-
 export function objectProperties(
   scope: ScriptScope,
   input: Node | null | undefined,
@@ -71,14 +68,9 @@ export function objectProperties(
   if (node?.type !== "ObjectExpression") return null;
   const properties = new Map<string, Node>();
   for (const property of node.properties) {
-    const key = propertyKey(property);
-    if (
-      key === null ||
-      key === "__proto__" ||
-      property.type !== "Property" ||
-      property.kind !== "init"
-    )
-      return null;
+    if (property.type !== "Property" || property.kind !== "init") return null;
+    const key = propertyKeyOrIndex(property.key, property.computed, TYPE_AND_PARENS);
+    if (key === undefined || key === "__proto__") return null;
     properties.set(key, property.value);
   }
   return properties;
@@ -114,7 +106,7 @@ export function staticConfig(
       exported = statement.expression.right;
     } else if (statement.type === "ExportNamedDeclaration" && !statement.source) {
       const specifier = statement.specifiers.find(
-        (item) => propertyName(item.exported) === "default",
+        (item) => moduleExportName(item.exported) === "default",
       );
       if (specifier) exported = specifier.local;
     } else if (
@@ -152,10 +144,8 @@ export function staticConfig(
     const wrapper =
       callee.type === "MemberExpression"
         ? binding.type === "ImportNamespaceSpecifier"
-          ? callee.computed
-            ? staticString(callee.property)
-            : propertyName(callee.property)
-          : null
+          ? memberName(callee, TYPE_AND_PARENS)
+          : undefined
         : binding.imported;
     if (
       wrapper !== "defineConfig" &&

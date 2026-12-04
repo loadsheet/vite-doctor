@@ -1,8 +1,17 @@
 import { createRule, type RuleContext, type SourceRange } from "../../../core/index.js";
 import type { Program } from "oxc-parser";
 import { parseScriptScope, type ScopeVariable } from "../../../core/internal/script-scope.js";
-import { exportName, isViteConfigFile, propertyName, staticString } from "./shared.js";
-import { scopeNode, type Node, type NodeOf } from "../../../core/ast.js";
+import { isViteConfigFile } from "./shared.js";
+import {
+  memberName,
+  moduleExportName,
+  propertyKeyOrIndex,
+  scopeNode,
+  staticString,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import { diagnostics } from "../../../diagnostics.js";
 
 export const noDisabledFsStrict = createRule({
@@ -166,7 +175,7 @@ function configRoots(scan: FsScan, program: Program): Set<ConfigValue> {
     if (statement.type === "TSExportAssignment") collectRoots(scan, roots, statement.expression);
     if (statement.type === "ExportNamedDeclaration" && !statement.source) {
       for (const specifier of statement.specifiers) {
-        if (exportName(specifier.exported) === "default")
+        if (moduleExportName(specifier.exported) === "default")
           collectRoots(scan, roots, specifier.local);
       }
     }
@@ -178,7 +187,7 @@ function configRoots(scan: FsScan, program: Program): Set<ConfigValue> {
       left.object.type === "Identifier" &&
       left.object.name === "module" &&
       !scan.references.get(left.object) &&
-      (left.computed ? staticString(left.property) : left.property.name) === "exports"
+      memberName(left, TYPE_AND_PARENS) === "exports"
     )
       collectRoots(scan, roots, expression.right);
   }
@@ -248,12 +257,6 @@ function resolveNode(
     : undefined;
 }
 
-function staticKey(property: NodeOf<"Property">): string | null {
-  return property.computed && property.key.type !== "Literal"
-    ? staticString(property.key)
-    : propertyName(property.key);
-}
-
 function isNullLiteral(value: ConfigValue | typeof absent | undefined): boolean {
   return isConfigValue(value) && value.type === "Literal" && value.value == null;
 }
@@ -293,8 +296,8 @@ function propertyValue(
       if (value !== absent) return value;
       continue;
     }
-    const name = staticKey(property);
-    if (name === null) return undefined;
+    const name = propertyKeyOrIndex(property.key, property.computed, TYPE_AND_PARENS);
+    if (name === undefined) return undefined;
     if (name === key)
       return property.kind === "init" ? resolveNode(scan, property.value) : undefined;
   }
@@ -303,8 +306,7 @@ function propertyValue(
 
 function isViteHelper(scan: FsScan, node: Node, helper: string): boolean {
   const namespace =
-    node.type === "MemberExpression" &&
-    (node.computed ? staticString(node.property) : node.property.name) === helper;
+    node.type === "MemberExpression" && memberName(node, TYPE_AND_PARENS) === helper;
   const target = namespace ? node.object : node;
   if (target.type !== "Identifier") return false;
   return Boolean(
@@ -394,8 +396,8 @@ function allowEntries(
   return elements.flatMap((element) => {
     if (element?.type === "SpreadElement")
       return allowEntries(scan, element.argument, new Set(seen));
-    const value = staticString(asNode(resolveNode(scan, element)));
+    const value = staticString(asNode(resolveNode(scan, element)), TYPE_AND_PARENS);
     const node = asNode(element ?? undefined);
-    return value === null || !node ? [] : [{ value, range: range(scan.ctx, node) }];
+    return value === undefined || !node ? [] : [{ value, range: range(scan.ctx, node) }];
   });
 }

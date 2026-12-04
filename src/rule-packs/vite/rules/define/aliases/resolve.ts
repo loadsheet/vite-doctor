@@ -1,7 +1,6 @@
 import type { ObjectProperty } from "oxc-parser";
-import { scopeNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import { scopeNode, propertyKey, type Node, type NodeOf } from "../../../../../core/ast.js";
 import { parseScriptScope } from "../../../../../core/internal/script-scope.js";
-import { propertyName } from "../../shared.js";
 import { visitReturnValues } from "../control-flow.js";
 import {
   aliasChildren,
@@ -70,12 +69,12 @@ export function aliasStaticKey(
   state: AliasState,
   property: NodeOf<"Property">,
   seen = new Set<Node>(),
-): string | null {
-  if (!property.computed) return propertyName(property.key);
+): string | undefined {
+  if (!property.computed) return propertyKey(property.key, false);
   const key = aliasResolve(state, property.key, new Set(seen));
   if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
-    return key.quasis[0].value.cooked ?? null;
-  return key?.type === "Literal" ? String(key.value) : null;
+    return key.quasis[0].value.cooked ?? undefined;
+  return key?.type === "Literal" ? String(key.value) : undefined;
 }
 
 function aliasArrayElements(
@@ -149,7 +148,7 @@ function aliasProjectObjectPattern(
   return pattern.properties.flatMap((property) => {
     if (property.type !== "Property") return [];
     const key = aliasStaticKey(state, property, seen);
-    if (key === null) return [];
+    if (key === undefined) return [];
     const match = aliasReadProperties(state, value, new Set(seen)).findLast(
       (item) => aliasStaticKey(state, item, seen) === key,
     );

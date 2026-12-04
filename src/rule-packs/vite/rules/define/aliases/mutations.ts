@@ -1,11 +1,13 @@
 import {
   isFunctionNode,
   scopeNode,
+  propertyKey,
+  propertyName,
   type FunctionNode,
   type Node,
   type NodeOf,
 } from "../../../../../core/ast.js";
-import { propertyName, memberPath } from "../../shared.js";
+import { memberPath } from "../../shared.js";
 import { staticBoolean, isDefinitelyNonNullish, visitReturnValues } from "../control-flow.js";
 import {
   aliasChildren,
@@ -55,9 +57,9 @@ export function aliasResolveImmutable<T extends Node | null | undefined>(
     if (pattern.type === "ObjectPattern" && resolved?.type === "ObjectExpression") {
       for (const property of pattern.properties) {
         if (property.type !== "Property") continue;
-        const key = propertyName(property.key);
+        const key = propertyName(property);
         const match = resolved.properties.findLast(
-          (item) => item.type === "Property" && propertyName(item.key) === key,
+          (item) => item.type === "Property" && propertyName(item) === key,
         );
         const value = project(property.value, match?.type === "Property" ? match.value : undefined);
         if (value) return value;
@@ -329,7 +331,7 @@ function aliasIsConfigHelper(state: AliasState, callee: Node): boolean {
       return definition.node.id.properties.some(
         (property) =>
           property.type === "Property" &&
-          propertyName(scopeNode(property.key)) === "defineConfig" &&
+          propertyName(scopeNode(property)) === "defineConfig" &&
           property.value.type === "Identifier" &&
           property.value.name === identifier.name,
       );
@@ -349,7 +351,7 @@ function aliasIsConfigHelper(state: AliasState, callee: Node): boolean {
     );
   return (
     definition.node.type === "ImportSpecifier" &&
-    propertyName(scopeNode(definition.node.imported)) === "defineConfig"
+    propertyKey(scopeNode(definition.node.imported), false) === "defineConfig"
   );
 }
 

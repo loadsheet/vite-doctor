@@ -1,8 +1,8 @@
 import type { Program } from "oxc-parser";
-import type { Node } from "../../../../../core/ast.js";
+import { moduleExportName, type Node } from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { walkScriptLocal } from "../../../../../core/rule-authoring.js";
-import { propertyName, memberPath } from "../../shared.js";
+import { memberPath } from "../../shared.js";
 import { readAliasInitializers } from "../aliases/index.js";
 import type { EntriesState } from "./state.js";
 import { entriesReadConfig } from "./config.js";
@@ -36,7 +36,7 @@ export function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: Prog
       );
     else if (statement.type === "ExportNamedDeclaration" && !statement.source) {
       for (const specifier of statement.specifiers) {
-        if (propertyName(specifier.exported) === "default")
+        if (moduleExportName(specifier.exported) === "default")
           state.entries.push(
             ...entriesReadConfig(state, specifier.local).flatMap(
               (alternative) => alternative.entries,

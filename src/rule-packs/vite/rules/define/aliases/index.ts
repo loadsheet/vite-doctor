@@ -1,7 +1,13 @@
 import type { Program } from "oxc-parser";
-import { isFunctionNode, scopeNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  scopeNode,
+  propertyKey,
+  propertyName,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { parseScriptScope, type ScriptScope } from "../../../../../core/internal/script-scope.js";
-import { propertyName } from "../../shared.js";
 import { aliasResolveImmutable, aliasArrayElementsAt, aliasCollectMutations } from "./mutations.js";
 import {
   aliasAddFragment,
@@ -106,7 +112,7 @@ function aliasReadBindingKeys(state: AliasState) {
         ["node:process", "process"].includes(definition.parent.source.value) &&
         (["ImportDefaultSpecifier", "ImportNamespaceSpecifier"].includes(definition.node.type) ||
           (definition.node.type === "ImportSpecifier" &&
-            propertyName(scopeNode(definition.node.imported)) === "default"))
+            propertyKey(scopeNode(definition.node.imported), false) === "default"))
       )
         state.bindingKeys.set(reference.identifier.range[0], "global:process");
     }
@@ -132,7 +138,7 @@ function aliasReadReferences(state: AliasState) {
         isViteConfigModule(definition.parent.source.value) &&
         definition.node.type === "ImportSpecifier"
       ) {
-        const imported = propertyName(scopeNode(definition.node.imported));
+        const imported = propertyKey(scopeNode(definition.node.imported), false);
         if (imported === "mergeConfig") state.mergeHelpers.add(at);
         else if (imported === "defineConfig") state.configHelpers.add(at);
       }
@@ -202,7 +208,7 @@ function aliasReadRequireHelpers(
     (item) =>
       item.type === "Property" && item.value.type === "Identifier" && item.value.name === name,
   );
-  const key = property?.type === "Property" ? propertyName(property.key) : null;
+  const key = propertyName(property);
   if (key === "defineConfig") state.configHelpers.add(at);
   if (key === "mergeConfig") state.mergeHelpers.add(at);
 }

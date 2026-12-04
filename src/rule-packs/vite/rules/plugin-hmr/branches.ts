@@ -1,5 +1,5 @@
 import { isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
-import { walk } from "./control-flow.js";
+import { interpretNode } from "./control-flow.js";
 import { unwrapResourceExpression } from "./scope.js";
 import type { EvaluationFrame, InterpreterState, Snapshot, Value } from "./state.js";
 import {
@@ -192,7 +192,7 @@ export function branch(
   const choice = state.conditions.get(conditionValue) ?? {};
   if (parentPath.has(choice)) {
     const selected = parentPath.get(choice) === !inverted ? left : right;
-    const continues = walk(state, frame, selected);
+    const continues = interpretNode(state, frame, selected);
     if (expression) state.returned.set(expression, identity(state, selected, frame.environment));
     return continues;
   }
@@ -208,7 +208,7 @@ export function branch(
   selectPath(!inverted);
   const firstExit = frame.exits.length;
   const beforeAbrupt = frame.abrupt;
-  const leftContinues = walk(state, frame, left);
+  const leftContinues = interpretNode(state, frame, left);
   const leftExits = frame.exits.slice(firstExit);
   const leftAbrupt = frame.abrupt;
   frame.abrupt = beforeAbrupt;
@@ -229,7 +229,7 @@ export function branch(
       merge(state, frame, snapshot(state, frame), stateAtThrow(frame, exit));
   }
   selectPath(inverted);
-  const rightContinues = walk(state, frame, right);
+  const rightContinues = interpretNode(state, frame, right);
   frame.abrupt ||=
     leftAbrupt && (!catches || leftExits.some((exit) => !frame.thrownExits.has(exit)));
   const rightValue = identity(state, right, frame.environment);
