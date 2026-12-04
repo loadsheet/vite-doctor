@@ -1,19 +1,28 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { camelize } from "../../../../core/internal/component-facts.js";
-import { unwrapTs } from "./vue-api.js";
 
 const RULE_ID = "vue/component/max-props";
 const DEFAULT_MAX_PROPS = 12;
 
 const COMPONENT_WRAPPERS = new Set(["defineComponent", "defineNuxtComponent"]);
 
-interface Options {
-  maxProps?: number;
-}
+// Babel's node types, derived from what compileScript hands back: @babel/types is not a direct dependency.
+type Statement = NonNullable<SFCScriptBlock["scriptSetupAst"]>[number];
+type VariableDeclaration = Extract<Statement, { type: "VariableDeclaration" }>;
+type Expression = NonNullable<VariableDeclaration["declarations"][number]["init"]>;
+type Call = Extract<Expression, { type: "CallExpression" }>;
+type Argument = Call["arguments"][number];
+type Identifier = Extract<Expression, { type: "Identifier" }>;
+type MacroCall = Call & { callee: Identifier };
+type ExportDefault = Extract<Statement, { type: "ExportDefaultDeclaration" }>;
+type ObjectProperty = Extract<
+  Extract<Expression, { type: "ObjectExpression" }>["properties"][number],
+  { type: "ObjectProperty" }
+>;
 
 interface PropSurface {
   count: number;
@@ -36,16 +45,17 @@ export const maxProps = createRule({
   },
   create(ctx) {
     if (!ctx.file.isVueSfc) return;
-    const descriptor = ctx.file.sfc?.descriptor as AnyNode;
+    // The Rule API leaves the descriptor `unknown`; for a Vue SFC it is the parsed SFCDescriptor.
+    const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
     const block = descriptor?.scriptSetup ?? descriptor?.script;
-    if (!block || block.src) return;
+    if (!descriptor || !block || block.src) return;
     // A /* @vue-ignore */ type is left out of the props compileScript resolves, so the count would be low.
     if (block.content.includes("@vue-ignore")) return;
 
     const limit = maxPropsOption(ctx.options);
     const surface = descriptor.scriptSetup
-      ? scriptSetupPropSurface(ctx, descriptor)
-      : optionsPropSurface(descriptor.script);
+      ? scriptSetupPropSurface(ctx, descriptor, descriptor.scriptSetup)
+      : optionsPropSurface(block);
     if (!surface || surface.count <= limit) return;
 
     ctx.report(
@@ -65,7 +75,10 @@ export const maxProps = createRule({
 });
 
 function maxPropsOption(options: unknown): number {
-  const value = (options as Options | undefined)?.maxProps;
+  const value =
+    typeof options === "object" && options !== null && "maxProps" in options
+      ? options.maxProps
+      : undefined;
   return typeof value === "number" && Number.isInteger(value) && value >= 1
     ? value
     : DEFAULT_MAX_PROPS;
@@ -75,7 +88,11 @@ function maxPropsOption(options: unknown): number {
  * compileScript resolves defineProps types the way Vue builds them, including extended
  * interfaces and imported types, and throws when a type cannot be resolved.
  */
-function scriptSetupPropSurface(ctx: RuleContext, descriptor: AnyNode): PropSurface | null {
+function scriptSetupPropSurface(
+  ctx: RuleContext,
+  descriptor: SFCDescriptor,
+  setup: SFCScriptBlock,
+): PropSurface | null {
   const sfc = loadVueCompilerSfc();
   if (!typeScriptRegistered) {
     sfc.registerTS(() => loadTypeScript());
@@ -93,6 +110,7 @@ function scriptSetupPropSurface(ctx: RuleContext, descriptor: AnyNode): PropSurf
       },
     });
   } catch {
+    // A type compileScript cannot resolve makes the prop count unknown, so the rule stays silent.
     return null;
   } finally {
     // compileScript caches type scopes by file name across runs; drop them so edits are seen.
@@ -101,7 +119,7 @@ function scriptSetupPropSurface(ctx: RuleContext, descriptor: AnyNode): PropSurf
   for (const dep of compiled.deps ?? []) sfc.invalidateTypeCache(dep);
 
   const models = topLevelMacroCalls(compiled.scriptSetupAst, "defineModel");
-  const macro = topLevelMacroCalls(compiled.scriptSetupAst, "defineProps")[0] ?? models[0];
+  const macro = topLevelMacroCalls(compiled.scriptSetupAst, "defineProps").at(0) ?? models.at(0);
   if (!macro || runtimeDeclarationIsPartial(macro)) return null;
 
   const props = new Set(
@@ -115,118 +133,148 @@ function scriptSetupPropSurface(ctx: RuleContext, descriptor: AnyNode): PropSurf
     props.add(camelize(name));
     props.add(camelize(name === "modelValue" ? "modelModifiers" : `${name}Modifiers`));
   }
-  const offset = descriptor.scriptSetup.loc.start.offset;
-  return { count: props.size, start: offset + macro.start, end: offset + macro.end };
+  return surfaceOf(props.size, setup.loc.start.offset, macro);
 }
 
-function modelPropName(call: AnyNode): string {
-  const name = unwrapTs(call.arguments[0]);
+/** The reported range of `node`, offset to where its block starts in the file. */
+function surfaceOf(
+  count: number,
+  offset: number,
+  node: { start?: number | null; end?: number | null },
+): PropSurface | null {
+  const { start, end } = node;
+  return typeof start === "number" && typeof end === "number"
+    ? { count, start: offset + start, end: offset + end }
+    : null;
+}
+
+function modelPropName(call: MacroCall): string {
+  const name = unwrap(call.arguments.at(0));
   if (name?.type === "StringLiteral") return name.value;
   if (name?.type === "TemplateLiteral" && name.expressions.length === 0)
-    return name.quasis[0].value.cooked;
+    return name.quasis.at(0)?.value.cooked ?? "modelValue";
   return "modelValue";
 }
 
+/**
+ * Strips TypeScript wrappers around `node`. Local because Babel's nodes are not oxc's, and
+ * core's `unwrapExpression` also treats parentheses, which Babel does not produce.
+ */
+function unwrap<T extends Argument | null | undefined>(node: T): T | Expression {
+  let current: T | Expression = node;
+  while (current) {
+    switch (current.type) {
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSNonNullExpression":
+      case "TSTypeAssertion":
+      case "TSInstantiationExpression":
+        current = current.expression;
+        continue;
+      default:
+        return current;
+    }
+  }
+  return current;
+}
+
+function isCallTo(node: Argument | null | undefined, name: string): node is MacroCall {
+  return (
+    node?.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === name
+  );
+}
+
+/** The `name` macro call an expression is, looking through `withDefaults(defineProps(...))`. */
+function macroCall(expression: Argument | null | undefined, name: string): MacroCall | undefined {
+  const call = unwrap(expression);
+  if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return undefined;
+  const target =
+    name === "defineProps" && call.callee.name === "withDefaults" ? call.arguments.at(0) : call;
+  return isCallTo(target, name) ? target : undefined;
+}
+
 /** Return compiler-macro calls in the top-level declaration/expression forms Vue recognizes. */
-function topLevelMacroCalls(body: AnyNode[] | undefined, name: string): AnyNode[] {
-  const calls: AnyNode[] = [];
+function topLevelMacroCalls(body: readonly Statement[] | undefined, name: string): MacroCall[] {
+  const calls: MacroCall[] = [];
   for (const statement of body ?? []) {
-    if (statement.type === "VariableDeclaration" && !statement.declare) {
-      for (const declaration of statement.declarations ?? []) addCall(declaration.init);
-    } else if (statement.type === "ExpressionStatement") {
-      addCall(statement.expression);
+    const expressions =
+      statement.type === "VariableDeclaration" && !statement.declare
+        ? statement.declarations.map((declaration) => declaration.init)
+        : statement.type === "ExpressionStatement"
+          ? [statement.expression]
+          : [];
+    for (const expression of expressions) {
+      const call = macroCall(expression, name);
+      if (call) calls.push(call);
     }
   }
   return calls;
-
-  function addCall(expression: AnyNode) {
-    let call = unwrapTs(expression);
-    if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return;
-    if (name === "defineProps" && call.callee.name === "withDefaults") {
-      call = call.arguments?.[0];
-    }
-    if (
-      call?.type === "CallExpression" &&
-      call.callee?.type === "Identifier" &&
-      call.callee.name === name
-    ) {
-      calls.push(call);
-    }
-  }
-}
-
-// compileScript links resolved type nodes back to their scopes through `_` keys, which form cycles.
-function walkBabel(node: AnyNode, visit: (node: AnyNode) => void) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walkBabel(child, visit);
-    return;
-  }
-  if (typeof node.type !== "string") return;
-  visit(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (key.startsWith("_") || key === "loc" || key.endsWith("Comments")) continue;
-    if (value && typeof value === "object") walkBabel(value, visit);
-  }
 }
 
 // compileScript counts only literal keys, so a spread or a shared runtime object would undercount.
-function runtimeDeclarationIsPartial(call: AnyNode): boolean {
+function runtimeDeclarationIsPartial(call: MacroCall): boolean {
   if (call.callee.name !== "defineProps") return false;
-  const [declaration] = call.arguments ?? [];
-  if (!declaration) return false;
-  return !isCompleteDeclaration(declaration);
+  const declaration = call.arguments.at(0);
+  return !!declaration && completeDeclarationSize(declaration) === undefined;
 }
 
-function optionsPropSurface(script: AnyNode): PropSurface | null {
-  const program = parseOptionsScript(script);
-  const exported = program?.body?.find(
-    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+function optionsPropSurface(script: SFCScriptBlock): PropSurface | null {
+  const exported = parseOptionsScript(script)?.body.find(
+    (node): node is ExportDefault => node.type === "ExportDefaultDeclaration",
   )?.declaration;
   const options =
     exported?.type === "CallExpression" &&
-    exported.callee?.type === "Identifier" &&
+    exported.callee.type === "Identifier" &&
     COMPONENT_WRAPPERS.has(exported.callee.name)
-      ? exported.arguments?.[0]
+      ? exported.arguments.at(0)
       : exported;
   if (options?.type !== "ObjectExpression") return null;
   const props = options.properties.find(
-    (property: AnyNode) =>
-      property.type === "ObjectProperty" &&
-      !property.computed &&
-      (property.key?.name ?? property.key?.value) === "props",
+    (property): property is ObjectProperty =>
+      property.type === "ObjectProperty" && !property.computed && keyName(property.key) === "props",
   );
-  if (!props || !isCompleteDeclaration(props.value)) return null;
-  const count =
-    props.value.type === "ArrayExpression"
-      ? props.value.elements.length
-      : props.value.properties.length;
-  const offset = script.loc.start.offset;
-  return { count, start: offset + props.start, end: offset + props.end };
+  const count = props && completeDeclarationSize(props.value);
+  return props && count !== undefined ? surfaceOf(count, script.loc.start.offset, props) : null;
 }
 
-function isCompleteDeclaration(node: AnyNode): boolean {
-  if (node?.type === "ArrayExpression")
-    return node.elements.every((element: AnyNode) => element?.type === "StringLiteral");
-  if (node?.type === "ObjectExpression")
+function keyName(key: ObjectProperty["key"]): string | undefined {
+  if (key.type === "Identifier") return key.name;
+  return key.type === "StringLiteral" ? key.value : undefined;
+}
+
+/** How many props a literal `props` array or object declares, or undefined when it is not fully literal. */
+function completeDeclarationSize(node: ObjectProperty["value"] | Argument): number | undefined {
+  if (node.type === "ArrayExpression") {
+    return node.elements.every((element) => element?.type === "StringLiteral")
+      ? node.elements.length
+      : undefined;
+  }
+  if (node.type === "ObjectExpression") {
     return node.properties.every(
-      (property: AnyNode) => property.type !== "SpreadElement" && !property.computed,
-    );
-  return false;
+      (property) => property.type !== "SpreadElement" && !property.computed,
+    )
+      ? node.properties.length
+      : undefined;
+  }
+  return undefined;
 }
 
-function parseOptionsScript(script: AnyNode): AnyNode {
+function parseOptionsScript(script: SFCScriptBlock) {
   const { babelParse } = loadVueCompilerSfc();
   const lang = script.lang ?? "js";
   try {
     return babelParse(script.content, {
       sourceType: "module",
       plugins: [
+        // `as const` keeps the plugin names as the literals Babel's option type accepts.
         ...(lang === "ts" || lang === "tsx" ? (["typescript"] as const) : []),
         ...(lang === "jsx" || lang === "tsx" ? (["jsx"] as const) : []),
       ],
     }).program;
   } catch {
+    // A script Babel cannot parse has no options to count; compileScript reports it elsewhere.
     return null;
   }
 }

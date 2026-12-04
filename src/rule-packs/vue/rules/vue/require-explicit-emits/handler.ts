@@ -136,7 +136,7 @@ const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",
   gt: ">",
-  nbsp: " ",
+  nbsp: "\u00a0",
 };
 
 function decodeEntity(entity: string): string | undefined {

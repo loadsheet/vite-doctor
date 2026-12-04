@@ -57,7 +57,7 @@ export const noMultiRootFallthrough = createRule({
               }),
               {
                 file: edge.from,
-                range: dropped[0]!.range,
+                range: dropped[0].range,
                 confidence: "heuristic-high",
                 evidence: [
                   {

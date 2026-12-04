@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern } from "./shared.js";
@@ -8,11 +8,14 @@ import {
   constBinding,
   indexedScript,
   memberName,
+  propertyName,
   scopeAstNode,
   unwrapTs,
   valueParent,
   vueApiCall,
   type IndexedScript,
+  type ScopeAstNode,
+  type ScopeTreeNode,
 } from "./vue-api.js";
 
 const RULE_ID = "vue/watch/no-property-read-source";
@@ -20,7 +23,7 @@ const WATCH = new Set(["watch"]);
 const REACTIVE = new Set(["reactive"]);
 
 interface PropertySource {
-  node: AnyNode;
+  node: ScopeAstNode;
   text: string;
 }
 
@@ -80,54 +83,58 @@ function propertySources(ctx: RuleContext): PropertySource[] {
   try {
     for (const call of script.nodes("CallExpression")) {
       if (!vueApiCall(script, call.callee, WATCH)) continue;
-      const source = unwrapTs(call.arguments[0]);
+      const source = unwrapTs(call.arguments.at(0));
       const candidates = source?.type === "ArrayExpression" ? source.elements : [source];
       for (const candidate of candidates) {
-        const node = unwrapTs(candidate);
-        if (!candidate || !isPrimitiveProperty(ctx, script, node)) continue;
-        const { range } = scopeAstNode(candidate);
-        result.push({
-          node: candidate,
-          text: ctx.file.text.slice(range[0], range[1]),
-        });
+        if (!candidate || !isPrimitiveProperty(ctx, script, unwrapTs(candidate))) continue;
+        const node = scopeAstNode(candidate);
+        result.push({ node, text: ctx.file.text.slice(node.range[0], node.range[1]) });
       }
     }
   } catch {
+    // Scope analysis can throw on a script it cannot analyze; the file then has no sources.
     return [];
   }
   return result;
 }
 
-function isPrimitiveProperty(ctx: RuleContext, script: IndexedScript, node: AnyNode): boolean {
+function isPrimitiveProperty(
+  ctx: RuleContext,
+  script: IndexedScript,
+  node: Node | null | undefined,
+): boolean {
   const path: string[] = [];
-  if (node?.type === "ChainExpression") node = node.expression;
-  if (node?.type !== "MemberExpression") return false;
-  while (node.type === "MemberExpression") {
-    const name = memberName(node);
+  let current = node;
+  if (current?.type === "ChainExpression") current = current.expression;
+  if (current?.type !== "MemberExpression") return false;
+  while (current.type === "MemberExpression") {
+    const name = memberName(current);
     if (name === undefined || /^\d+$/.test(name)) return false;
     path.unshift(name);
-    node = unwrapTs(node.object);
+    current = unwrapTs(current.object);
   }
-  if (node.type !== "Identifier") return false;
-  const variable = script.references.get(node)?.resolved;
-  const definition = variable?.defs[0];
-  if (variable?.defs.length !== 1 || definition?.type !== "Variable") return false;
-  const declarator = definition.node as AnyNode;
+  if (current.type !== "Identifier") return false;
+  const variable = script.references.get(current)?.resolved;
+  const definition = variable?.defs.at(0);
+  if (!variable || variable.defs.length !== 1 || definition?.type !== "Variable") return false;
+  const declarator = scopeNode(definition.node);
+  if (declarator.type !== "VariableDeclarator") return false;
   if (constBinding(script, declarator) !== variable) return false;
   const init = unwrapTs(declarator.init);
-  if (isDefineProps(script, init)) return isPrimitiveProp(script, init, path);
+  if (init?.type === "CallExpression" && isDefineProps(script, init))
+    return isPrimitiveProp(script, init, path);
   if (init?.type !== "CallExpression" || !vueApiCall(script, init.callee, REACTIVE)) return false;
-  let value = init.arguments[0];
+  let value: Node | undefined = init.arguments.at(0);
   for (const key of path) value = dataProperties(value)?.get(key);
-  return isPrimitiveLiteral(value) && stableProperty(ctx, script, variable, node.name, path);
+  return isPrimitiveLiteral(value) && stableProperty(ctx, script, variable, current.name, path);
 }
 
 /** `defineProps()` or `withDefaults(defineProps(), ...)`, the compiler macros. */
-function isDefineProps(script: IndexedScript, node: AnyNode): boolean {
+function isDefineProps(script: IndexedScript, node: Node | null | undefined): boolean {
   if (node?.type !== "CallExpression") return false;
   const callee = unwrapTs(node.callee);
-  if (callee?.type !== "Identifier" || script.references.get(callee)?.resolved) return false;
-  if (callee.name === "withDefaults") return isDefineProps(script, unwrapTs(node.arguments[0]));
+  if (callee.type !== "Identifier" || script.references.get(callee)?.resolved) return false;
+  if (callee.name === "withDefaults") return isDefineProps(script, unwrapTs(node.arguments.at(0)));
   return callee.name === "defineProps";
 }
 
@@ -143,29 +150,37 @@ const PRIMITIVE_TYPES = new Set([
 ]);
 const PRIMITIVE_CONSTRUCTORS = new Set(["String", "Number", "Boolean", "BigInt", "Symbol"]);
 
-function isPrimitiveProp(script: IndexedScript, call: AnyNode, path: string[]): boolean {
-  if (unwrapTs(call.callee).name === "withDefaults") {
-    const defaults = dataProperties(call.arguments[1]);
-    if (!defaults || (defaults.has(path[0]!) && !isPrimitiveLiteral(defaults.get(path[0]!))))
+function isPrimitiveProp(
+  script: IndexedScript,
+  outer: NodeOf<"CallExpression">,
+  path: string[],
+): boolean {
+  let call = outer;
+  const callee = unwrapTs(call.callee);
+  if (callee.type === "Identifier" && callee.name === "withDefaults") {
+    const defaults = dataProperties(call.arguments.at(1));
+    const first = path.at(0);
+    if (
+      !defaults ||
+      (first !== undefined && defaults.has(first) && !isPrimitiveLiteral(defaults.get(first)))
+    )
       return false;
-    call = unwrapTs(call.arguments[0]);
+    const inner = unwrapTs(call.arguments.at(0));
+    if (inner?.type !== "CallExpression") return false;
+    call = inner;
   }
-  let type = call.typeArguments?.params[0];
-  if (type) {
+  const typeArgument = call.typeArguments?.params.at(0);
+  if (typeArgument) {
+    let type: Node | undefined = typeArgument;
     for (const key of path) {
       if (type?.type !== "TSTypeLiteral") return false;
-      const property = type.members.find(
-        (member: AnyNode) =>
-          member.type === "TSPropertySignature" &&
-          !member.computed &&
-          (member.key.name ?? member.key.value) === key,
-      );
-      type = property?.typeAnnotation?.typeAnnotation;
+      type = propertyType(type, key);
     }
     return isPrimitiveType(type);
   }
-  if (path.length !== 1) return false;
-  const declaration = dataProperties(call.arguments[0])?.get(path[0]!);
+  const key = path.at(0);
+  if (path.length !== 1 || key === undefined) return false;
+  const declaration = dataProperties(call.arguments.at(0))?.get(key);
   const options = dataProperties(declaration);
   if (options?.has("default") && !isPrimitiveLiteral(options.get("default"))) return false;
   const constructor = unwrapTs(options ? options.get("type") : declaration);
@@ -176,16 +191,29 @@ function isPrimitiveProp(script: IndexedScript, call: AnyNode, path: string[]): 
   );
 }
 
-function isPrimitiveType(node: AnyNode): boolean {
+/** The type of the non-computed member `key` of a type literal. */
+function propertyType(literal: NodeOf<"TSTypeLiteral">, key: string): Node | undefined {
+  for (const member of literal.members) {
+    if (
+      member.type === "TSPropertySignature" &&
+      !member.computed &&
+      propertyName(member.key) === key
+    )
+      return member.typeAnnotation?.typeAnnotation;
+  }
+  return undefined;
+}
+
+function isPrimitiveType(node: Node | null | undefined): boolean {
   return (
-    PRIMITIVE_TYPES.has(node?.type) ||
+    (node !== undefined && node !== null && PRIMITIVE_TYPES.has(node.type)) ||
     (node?.type === "TSLiteralType" && isPrimitiveLiteral(node.literal)) ||
     (node?.type === "TSUnionType" && node.types.every(isPrimitiveType))
   );
 }
 
-function isPrimitiveLiteral(node: AnyNode): boolean {
-  node = unwrapTs(node);
+function isPrimitiveLiteral(input: Node | null | undefined): boolean {
+  const node = unwrapTs(input);
   return (
     node?.type === "TemplateLiteral" ||
     (node?.type === "UnaryExpression" &&
@@ -198,21 +226,23 @@ function isPrimitiveLiteral(node: AnyNode): boolean {
   );
 }
 
-function dataProperties(node: AnyNode): Map<string, AnyNode> | undefined {
-  node = unwrapTs(node);
+function dataProperties(input: Node | null | undefined): Map<string, Node> | undefined {
+  const node = unwrapTs(input);
   if (node?.type !== "ObjectExpression") return undefined;
-  const properties = new Map<string, AnyNode>();
+  const properties = new Map<string, Node>();
   for (const property of node.properties) {
     if (property.type !== "Property" || property.kind !== "init" || property.computed)
       return undefined;
-    const key = property.key.name ?? property.key.value;
-    if (key === "__proto__") return undefined;
-    properties.set(String(key), property.value);
+    const { key } = property;
+    const name =
+      key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined;
+    if (name === "__proto__") return undefined;
+    properties.set(String(name), property.value);
   }
   return properties;
 }
 
-function writesPrimitive(node: AnyNode): boolean {
+function writesPrimitive(node: Node | undefined): boolean {
   return (
     node?.type === "UpdateExpression" ||
     (node?.type === "AssignmentExpression" &&
@@ -239,9 +269,9 @@ function stableProperty(
   for (const reference of variable.references) {
     if (reference.init) continue;
     const used: (string | undefined)[] = [];
-    let node: AnyNode = reference.identifier;
+    let node: Node | ScopeTreeNode = reference.identifier;
     for (;;) {
-      const [parent, child] = valueParent(script, node);
+      const [parent, child]: [ScopeAstNode | undefined, ScopeAstNode] = valueParent(script, node);
       if (parent?.type !== "MemberExpression" || parent.object !== child) {
         if (!matchesPrefix(used, path)) break;
         if (used.length < path.length) return false;

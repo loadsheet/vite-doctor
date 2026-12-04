@@ -726,6 +726,14 @@ describe("entity-encoded handlers", () => {
     expect(raw).toBe(`${entity}click${entity}`);
   });
 
+  test.each(["&nbsp;", "&#160;"])("maps the event argument after %s", async (entity) => {
+    const source = `<template>\n  <button @click="${entity}$emit('click')">x</button>\n</template>`;
+    const start = source.indexOf("'click'");
+    const diagnostics = await reported(source);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.range).toMatchObject({ start, end: start + "'click'".length });
+  });
+
   test("stays silent when it cannot map an entity", async () => {
     expect(
       await reported(

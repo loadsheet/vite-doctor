@@ -1,0 +1,165 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`script: Object.assign receiver 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: Object.assign with a spread 1`] = `[]`;
+
+exports[`script: Object.assign with no argument 1`] = `[]`;
+
+exports[`script: array push through a ref value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: as wrapped receiver 1`] = `[]`;
+
+exports[`script: assignment through a ref value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: call on a function result 1`] = `[]`;
+
+exports[`script: computed Object.assign 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: computed key 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: delete through a ref value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: non-null wrapped receiver 1`] = `[]`;
+
+exports[`script: not a mutation 1`] = `[]`;
+
+exports[`script: optional chain receiver 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`script: plain property mutation 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`script: private value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: prop named value 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`script: prop named value, replaced 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: prop named value, updated 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`script: satisfies wrapped receiver 1`] = `[]`;
+
+exports[`script: string-keyed value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: template-keyed value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`script: update through a ref value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`template: handler as 1`] = `[]`;
+
+exports[`template: handler assignment 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`template: handler call 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`template: handler non-null 1`] = `[]`;
+
+exports[`template: handler on a value prop 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`template: handler on value.value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`template: handler update 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`template: v-for scope value 1`] = `[]`;
+
+exports[`template: v-model on a bare value 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`template: v-model on a plain property 1`] = `
+[
+  "error",
+]
+`;
+
+exports[`template: v-model on a ref value 1`] = `
+[
+  "warn",
+]
+`;
+
+exports[`template: v-model on a value prop 1`] = `
+[
+  "error",
+]
+`;

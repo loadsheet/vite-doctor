@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import {
   createEslintVueRule,
   rangeFromLintMessage,
@@ -29,21 +28,52 @@ export const noMutatingProps = createEslintVueRule({
   },
 });
 
+// Only shared.ts may name the ESLint stack (tests/core/analyzer-imports.test.ts), so these types
+// come from the ESLint types it exports.
+/** An ESTree node as ESLint types it; vue-eslint-parser's script nodes have this shape. */
+type EstreeNode = Parameters<EslintSource["code"]["getScope"]>[0];
+type EslintScope = ReturnType<EslintSource["code"]["getScope"]>;
+/** A TypeScript wrapper node: the ESTree node types leave TypeScript syntax out. */
+interface TsWrapper {
+  type: "TSAsExpression" | "TSNonNullExpression";
+  expression: LintNode;
+}
+/** A vue-eslint-parser template node, such as `VExpressionContainer`. */
+interface TemplateNode {
+  type: `V${string}`;
+}
+/** A node of the AST ESLint hands to eslint-plugin-vue: script nodes and template nodes. */
+type LintNode = EstreeNode | TsWrapper | TemplateNode;
+type RangedNode = LintNode & { range: [number, number] };
+type NodeOfType<T extends EstreeNode["type"]> = Extract<EstreeNode, { type: T }>;
+type VisitorKeys = Readonly<Record<string, readonly string[] | undefined>>;
+
+function isLintNode(value: unknown): value is RangedNode {
+  // The predicate trusts the parsers: every node they produce has a string `type` and a `range`.
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    typeof value.type === "string" &&
+    "range" in value &&
+    Array.isArray(value.range)
+  );
+}
+
+function parentNode(node: object): LintNode | undefined {
+  const parent: unknown = Reflect.get(node, "parent");
+  return isLintNode(parent) ? parent : undefined;
+}
+
 function writesThroughRefValue(message: EslintMessage, source: EslintSource): boolean {
   const { code, templateKeys } = source;
+  const visitorKeys: VisitorKeys = code.visitorKeys;
+  const templateVisitorKeys: VisitorKeys = templateKeys;
   const { start, end } = rangeFromLintMessage(code.text, message);
-  const template = (code.ast as AnyNode).templateBody;
+  const templateBody: unknown = Reflect.get(code.ast, "templateBody");
+  const template = isLintNode(templateBody) ? templateBody : undefined;
   const inTemplate = !!template && template.range[0] <= start && end <= template.range[1];
-  const expression = findMutation(inTemplate ? template : code.ast);
-  let target = unwrapExpression(expression);
-  if (expression?.type === "AssignmentExpression") target = expression.left;
-  else if (expression?.type === "UpdateExpression" || expression?.type === "UnaryExpression")
-    target = expression.argument;
-  else if (expression?.type === "CallExpression")
-    target =
-      expression.callee?.object?.name === "Object" && expression.callee.property?.name === "assign"
-        ? expression.arguments[0]
-        : expression.callee?.object;
+  const target = mutationTarget(findMutation(inTemplate ? template : code.ast));
   for (
     let node = unwrapExpression(target);
     node?.type === "MemberExpression";
@@ -60,20 +90,21 @@ function writesThroughRefValue(message: EslintMessage, source: EslintSource): bo
   }
   return false;
 
-  function findMutation(node: AnyNode): AnyNode {
-    if (!node?.range || node.range[0] > start || node.range[1] < end) return;
+  function findMutation(node: unknown): RangedNode | undefined {
+    if (!isLintNode(node) || node.range[0] > start || node.range[1] < end) return;
     if (node.range[0] === start && node.range[1] === end) {
       if (
-        ["AssignmentExpression", "UpdateExpression", "UnaryExpression", "CallExpression"].includes(
-          node.type,
-        ) ||
-        (node.parent?.type === "VExpressionContainer" &&
+        node.type === "AssignmentExpression" ||
+        node.type === "UpdateExpression" ||
+        node.type === "UnaryExpression" ||
+        node.type === "CallExpression" ||
+        (parentNode(node)?.type === "VExpressionContainer" &&
           unwrapExpression(node)?.type === "MemberExpression")
       )
         return node;
     }
-    for (const key of code.visitorKeys[node.type] ?? templateKeys[node.type] ?? []) {
-      const value = node[key];
+    for (const key of visitorKeys[node.type] ?? templateVisitorKeys[node.type] ?? []) {
+      const value: unknown = Reflect.get(node, key);
       for (const child of Array.isArray(value) ? value : [value]) {
         const found = findMutation(child);
         if (found) return found;
@@ -81,40 +112,67 @@ function writesThroughRefValue(message: EslintMessage, source: EslintSource): bo
     }
   }
 
-  function isPropValueBinding(object: AnyNode): boolean {
+  function isPropValueBinding(object: LintNode | null | undefined): boolean {
     if (object?.type !== "Identifier") return false;
-    let scope = inTemplate
-      ? code.scopeManager?.scopes.find((scope) => scope.type === "module")
+    let scope: EslintScope | null | undefined = inTemplate
+      ? code.scopeManager.scopes.find((scope) => scope.type === "module")
       : code.getScope(object);
     while (scope) {
       const variable = scope.set.get(object.name);
       if (variable) {
-        let parent = (variable.defs[0]?.name as AnyNode)?.parent;
-        if (parent?.type === "AssignmentPattern") parent = parent.parent;
-        return ["Property", "ArrayPattern"].includes(parent?.type);
+        const name = variable.defs.at(0)?.name;
+        let parent = name && parentNode(name);
+        if (parent?.type === "AssignmentPattern") parent = parentNode(parent);
+        return parent?.type === "Property" || parent?.type === "ArrayPattern";
       }
-      scope = scope.upper ?? undefined;
+      scope = scope.upper;
     }
     return inTemplate && object.name === "value";
   }
 }
 
-function staticMemberName(node: AnyNode): string | undefined {
-  const key = node.property;
-  if (!node.computed) return key.name;
-  if (key.type === "Literal" && typeof key.value === "string") return key.value;
-  if (key.type === "TemplateLiteral" && key.expressions.length === 0)
-    return key.quasis[0].value.cooked;
+/** The expression a mutation writes through: an assignment's left side, a call's receiver. */
+function mutationTarget(expression: LintNode | undefined): LintNode | null | undefined {
+  switch (expression?.type) {
+    case "AssignmentExpression":
+      return expression.left;
+    case "UpdateExpression":
+    case "UnaryExpression":
+      return expression.argument;
+    case "CallExpression": {
+      const { callee } = expression;
+      if (callee.type !== "MemberExpression") return undefined;
+      const { object, property } = callee;
+      const isObjectAssign =
+        object.type === "Identifier" &&
+        object.name === "Object" &&
+        (property.type === "Identifier" || property.type === "PrivateIdentifier") &&
+        property.name === "assign";
+      return isObjectAssign ? expression.arguments.at(0) : object;
+    }
+    default:
+      return expression;
+  }
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
+// Kept apart from core `memberName`: it also names a private field (`a.#value`) and takes this
+// parser's member nodes.
+function staticMemberName(node: NodeOfType<"MemberExpression">): string | undefined {
+  const key = node.property;
+  if (!node.computed)
+    return key.type === "Identifier" || key.type === "PrivateIdentifier" ? key.name : undefined;
+  if (key.type === "Literal" && typeof key.value === "string") return key.value;
+  if (key.type === "TemplateLiteral" && key.expressions.length === 0)
+    return key.quasis.at(0)?.value.cooked ?? undefined;
+}
+
+// Kept apart from core `unwrapExpression`: this AST has no parentheses and no `satisfies` or `<T>x`
+// wrapper is crossed, and its node types are the parsers' own.
+function unwrapExpression(node: LintNode | null | undefined): LintNode | null | undefined {
   while (
-    [
-      "ParenthesizedExpression",
-      "ChainExpression",
-      "TSAsExpression",
-      "TSNonNullExpression",
-    ].includes(node?.type)
+    node?.type === "ChainExpression" ||
+    node?.type === "TSAsExpression" ||
+    node?.type === "TSNonNullExpression"
   )
     node = node.expression;
   return node;
