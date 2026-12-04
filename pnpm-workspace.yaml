@@ -119,4 +119,5 @@ minimumReleaseAgeExclude:
   - "@cloudflare/workers-types@5.20260804.1"
   - nostics@1.2.0
   - readerly@0.1.0
+  - glosslint@0.2.3
   - "@shadcn/lint@0.1.0"
