@@ -1,4 +1,10 @@
-import { unwrapExpression, PARENS, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  isUndefined,
+  unwrapExpression,
+  PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import {
   treeHas,
   isWithin,
@@ -13,9 +19,7 @@ import {
   isPropertyAssignment,
   isOptionalChain,
   accessName,
-  isIdentifier,
   isNullLiteral,
-  isNumericLiteral,
   outerParens,
 } from "./nodes.js";
 import { isNonAbruptElement } from "./unconditional.js";
@@ -96,7 +100,7 @@ export function isImmediateInvocation(node: Node, load: Node, allowAwaitedAsync 
   if (method === "call") args = args.slice(1);
   if (method === "apply") {
     const list = unwrapExpression(args.at(1), PARENS);
-    if (!list || isUndefined(list) || isNullLiteral(list)) args = [];
+    if (!list || isAbsentOrUndefined(list) || isNullLiteral(list)) args = [];
     else if (
       list.type === "ArrayExpression" &&
       !list.elements.some((element) => element?.type === "SpreadElement")
@@ -108,21 +112,22 @@ export function isImmediateInvocation(node: Node, load: Node, allowAwaitedAsync 
     if (offset === index) break;
     const { name, initializer } = bindingParts(parameter);
     if (name.type !== "Identifier") return false;
-    if (isUndefined(args[offset]) && initializer && !isNonAbruptElement(initializer)) return false;
+    if (isAbsentOrUndefined(args[offset]) && initializer && !isNonAbruptElement(initializer))
+      return false;
   }
   if (node.body && isWithin(load, node.body)) return true;
   if (index < 0) return false;
   return bindingDefaultExecutes(bindingParts(params[index]), args[index] ?? undefined, load);
 }
 
-export function isUndefined(value: Node | null | undefined): boolean {
-  if (!value) return true;
-  const expression = unwrapExpression(value, PARENS);
+/** A missing node, `void x`, or an unshadowed `undefined`, through parentheses. */
+export function isAbsentOrUndefined(value: Node | null | undefined): boolean {
   return (
-    (expression.type === "UnaryExpression" &&
-      expression.operator === "void" &&
-      isNumericLiteral(expression.argument)) ||
-    (isIdentifier(expression, "undefined") && !shadowsName(expression, "undefined"))
+    !value ||
+    isUndefined(
+      unwrapExpression(value, PARENS),
+      (identifier) => !shadowsName(identifier, "undefined"),
+    )
   );
 }
 
@@ -144,7 +149,7 @@ function bindingDefaultExecutes(
   load: Node,
 ): boolean {
   let value = input;
-  if (isUndefined(value) && binding.initializer) {
+  if (isAbsentOrUndefined(value) && binding.initializer) {
     if (isWithin(load, binding.initializer)) return true;
     value = binding.initializer;
   }

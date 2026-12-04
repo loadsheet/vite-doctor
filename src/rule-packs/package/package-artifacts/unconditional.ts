@@ -8,7 +8,7 @@ import {
 } from "../../../core/ast.js";
 import {
   isImmediateInvocation,
-  isUndefined,
+  isAbsentOrUndefined,
   literalPropertyName,
   shadowsName,
 } from "./bindings.js";
@@ -103,7 +103,7 @@ export function isNonAbruptElement(node: Node | null | undefined): boolean {
     case "FunctionExpression":
       return true;
     default:
-      return isLiteralExpression(node) || isUndefined(node) || isKeywordLiteral(node);
+      return isLiteralExpression(node) || isAbsentOrUndefined(node) || isKeywordLiteral(node);
   }
 }
 
@@ -173,7 +173,7 @@ function hasAbruptPredecessor(node: Node, parent: Node): boolean {
             !isNonAbruptElement(expression) ||
             !(
               isLiteralExpression(expression) ||
-              isUndefined(expression) ||
+              isAbsentOrUndefined(expression) ||
               isKeywordLiteral(expression) ||
               (expression.type === "UnaryExpression" &&
                 (expression.operator === "void" || expression.operator === "typeof")) ||
@@ -273,7 +273,7 @@ function hasAbruptPredecessor(node: Node, parent: Node): boolean {
 function isNonCallable(node: Node): boolean {
   node = unwrapExpression(node, PARENS);
   return (
-    isUndefined(node) ||
+    isAbsentOrUndefined(node) ||
     isLiteralExpression(node) ||
     ((node.type === "ObjectExpression" || node.type === "ArrayExpression") &&
       isNonAbruptElement(node)) ||
