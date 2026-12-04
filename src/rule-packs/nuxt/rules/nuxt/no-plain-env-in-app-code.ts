@@ -1,6 +1,7 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import { topLevelFunctionHasCaller } from "./browser-global-callers.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import type { NodeOf } from "../../../../core/ast.js";
 
 export const noPlainEnvInAppCode = createRule({
   meta: {
@@ -17,7 +18,7 @@ export const noPlainEnvInAppCode = createRule({
   create(ctx) {
     const evidence = createNuxtRuntimeEvidence(ctx);
     if (!evidence.isRuntimeAppFile()) return;
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"MemberExpression" | "Literal">) => {
       if (ctx.helpers.getNodeName(node) !== "process.env") return;
       if (topLevelFunctionHasCaller(ctx, node) === false) return;
       report(

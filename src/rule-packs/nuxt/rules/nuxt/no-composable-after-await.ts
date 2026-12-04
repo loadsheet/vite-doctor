@@ -1,5 +1,4 @@
 import {
-  AnyNode,
   NUXT_AUTO_IMPORTS,
   createRule,
   findAncestor,
@@ -15,7 +14,8 @@ import {
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { nativeSetupContext } from "./native-async-context.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type FunctionNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import type { Program } from "oxc-parser";
 
 const COMPONENT_SCOPED = new Set([
   "useAsyncData",
@@ -46,7 +46,7 @@ export const noComposableAfterAwait = createRule({
     const hasNativeSetupContext =
       nativeAsyncContext && !clientFile ? await nativeSetupContext(ctx) : () => false;
     const composables = new Set([...NUXT_AUTO_IMPORTS, "useSeoMeta", "useHead", "useHeadSafe"]);
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       const name = resolveLocalCalleeName(ctx, node);
       if (!name || !composables.has(name)) return;
       if (isTopLevelVueScriptSetupCall(ctx, node)) return;
@@ -105,39 +105,47 @@ export const noComposableAfterAwait = createRule({
   },
 });
 
-function contextWrapper(callback: AnyNode): AnyNode {
+/** The `app.runWithContext(callback)` call that `callback` is the first argument of. */
+function contextWrapper(callback: FunctionNode | Program | null): NodeOf<"CallExpression"> | null {
   const call = parentOf(callback);
-  if (call?.type !== "CallExpression" || call.arguments[0] !== callback) return null;
+  if (call?.type !== "CallExpression" || call.arguments.at(0) !== callback) return null;
   const method = call.callee;
-  return method?.type === "MemberExpression" &&
+  return method.type === "MemberExpression" &&
     !method.computed &&
-    method.property?.name === "runWithContext"
+    method.property.name === "runWithContext"
     ? call
     : null;
 }
 
-function restoresNuxtApp(call: AnyNode): boolean {
+function restoresNuxtApp(call: NodeOf<"CallExpression">): boolean {
+  if (call.callee.type !== "MemberExpression") return false;
   const receiver = call.callee.object;
-  if (receiver?.type !== "Identifier") return false;
+  if (receiver.type !== "Identifier") return false;
   const binding = resolveLexicalBinding(receiver);
+  const declaration = parentOf(binding);
   if (
-    parentOf(binding)?.kind !== "const" ||
-    binding.id?.type !== "Identifier" ||
+    binding?.type !== "VariableDeclarator" ||
+    declaration?.type !== "VariableDeclaration" ||
+    declaration.kind !== "const" ||
+    binding.id.type !== "Identifier" ||
     binding.init?.type !== "CallExpression"
   )
     return false;
   const getApp = binding.init.callee;
-  if (getApp?.type !== "Identifier") return false;
+  if (getApp.type !== "Identifier") return false;
   const imported = resolveLexicalBinding(getApp);
   if (!imported) return getApp.name === "useNuxtApp";
+  const source = parentOf(imported);
   return (
     imported.type === "ImportSpecifier" &&
-    imported.imported?.name === "useNuxtApp" &&
-    /^(?:#app(?:\/nuxt)?|#imports|nuxt\/app)$/.test(parentOf(imported)?.source?.value)
+    imported.imported.type === "Identifier" &&
+    imported.imported.name === "useNuxtApp" &&
+    source?.type === "ImportDeclaration" &&
+    /^(?:#app(?:\/nuxt)?|#imports|nuxt\/app)$/.test(source.source.value)
   );
 }
 
-function isReturnedFromRouteMiddleware(path: string, node: AnyNode): boolean {
+function isReturnedFromRouteMiddleware(path: string, node: Node): boolean {
   if (!/app\/middleware\/.+\.[cm]?[jt]s$/.test(path)) return false;
   const returned = findAncestor(node, (parent) => parent.type === "ReturnStatement") !== null;
   if (!returned) return false;
@@ -145,12 +153,14 @@ function isReturnedFromRouteMiddleware(path: string, node: AnyNode): boolean {
     findAncestor(
       node,
       (parent) =>
-        parent.type === "CallExpression" && parent.callee?.name === "defineNuxtRouteMiddleware",
+        parent.type === "CallExpression" &&
+        parent.callee.type === "Identifier" &&
+        parent.callee.name === "defineNuxtRouteMiddleware",
     ) !== null
   );
 }
 
-function isVueComponentFunctionNavigation(path: string, node: AnyNode): boolean {
+function isVueComponentFunctionNavigation(path: string, node: Node): boolean {
   if (!path.endsWith(".vue")) return false;
   const fn = nearestFunctionOrProgram(node);
   return Boolean(fn && fn.type !== "Program");

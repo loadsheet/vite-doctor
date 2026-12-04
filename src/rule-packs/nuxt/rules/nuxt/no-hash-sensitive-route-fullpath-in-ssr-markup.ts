@@ -5,7 +5,6 @@ import type {
   TemplateExpressionNode,
 } from "../../../../core/index.js";
 import {
-  FUNCTION_TYPES,
   holdsRequestValue,
   resolveLexicalBinding,
   staticMemberName,
@@ -25,9 +24,15 @@ import {
   nearestFunctionOrProgram,
   report,
   rendersOnServer,
-  type AnyNode,
 } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup";
 const NO_LOCALS: ReadonlySet<string> = new Set();
@@ -200,7 +205,7 @@ function usesFullPath(
   locals: ReadonlySet<string>,
   pageKey: boolean,
 ): boolean {
-  const references = new Set(
+  const references: ReadonlySet<Node> = new Set(
     templateExpressionReferences(expression)
       .filter(({ mode }) => mode !== "w")
       .map(({ id }) => id),
@@ -209,39 +214,51 @@ function usesFullPath(
     pageKey &&
     (expression.type === "ArrowFunctionExpression" || expression.type === "FunctionExpression");
   const routeParameter = pageKeyCallback ? expression.params[0] : null;
-  const isTemplateLocal = (node: AnyNode) => references.has(node) && locals.has(node.name);
-  const templateBinding = (node: AnyNode) =>
-    references.has(node) && !isTemplateLocal(node) && script
+  const isTemplateLocal = (node: NodeOf<"Identifier">) =>
+    references.has(node) && locals.has(node.name);
+  const templateBinding = (node: Node) =>
+    node.type === "Identifier" && references.has(node) && !isTemplateLocal(node) && script
       ? findStatementBinding(script, node.name)
       : null;
-  const bindingOf = (node: AnyNode) => templateBinding(node) ?? resolveLexicalBinding(node);
-  const isCallTo = (node: AnyNode, name: string, acceptsSource: (source: string) => boolean) => {
-    if (node?.type !== "CallExpression" || node.callee?.type !== "Identifier") return false;
+  const bindingOf = (node: Node) => templateBinding(node) ?? resolveLexicalBinding(node);
+  const isCallTo = (
+    node: Node | null | undefined,
+    name: string,
+    acceptsSource: (source: string) => boolean,
+  ) => {
+    if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
     const binding = bindingOf(node.callee);
     if (!binding) return node.callee.name === name && !isTemplateLocal(node.callee);
+    const declaration = parentOf(binding);
     return (
       binding.type === "ImportSpecifier" &&
-      binding.imported?.name === name &&
-      acceptsSource(parentOf(binding)?.source?.value)
+      binding.imported.type === "Identifier" &&
+      binding.imported.name === name &&
+      declaration?.type === "ImportDeclaration" &&
+      acceptsSource(declaration.source.value)
     );
   };
 
-  const activeGetters = new Set<AnyNode>();
+  const activeGetters = new Set<Node>();
   const sources: RequestValueSources = {
     maxDepth: 8,
     programBinding: findStatementBinding,
     isSkippedOperation(node) {
       return node.type === "Identifier" && isPatternDeclarator(bindingOf(node));
     },
-    isSource(node: AnyNode) {
-      if (staticMemberName(node) === "fullPath") {
+    isSource(node) {
+      if (node.type === "MemberExpression" && staticMemberName(node) === "fullPath") {
         const object = unwrapExpression(node.object, TYPE_AND_PARENS);
         if (isCallTo(object, "useRoute", isRouterSource)) return true;
-        if (object?.type !== "Identifier") return false;
+        if (object.type !== "Identifier") return false;
         const binding = bindingOf(object);
         if (binding) {
           if (isPatternDeclarator(binding)) return false;
-          return binding === routeParameter || isCallTo(binding.init, "useRoute", isRouterSource);
+          return (
+            binding === routeParameter ||
+            (binding.type === "VariableDeclarator" &&
+              isCallTo(binding.init, "useRoute", isRouterSource))
+          );
         }
         return (
           references.has(object) &&
@@ -262,12 +279,13 @@ function usesFullPath(
         return holdsRequestValue(binding.init, sources);
       }
       if (
+        node.type !== "CallExpression" ||
         !isCallTo(node, "computed", (source) => source === "vue" || source === "#imports") ||
         activeGetters.has(node)
       )
         return false;
       activeGetters.add(node);
-      const result = readsCallbackResult(node.arguments[0], sources);
+      const result = readsCallbackResult(node.arguments.at(0), sources);
       activeGetters.delete(node);
       return result;
     },
@@ -277,15 +295,15 @@ function usesFullPath(
     : holdsRequestValue(expression, sources);
 }
 
-function isPatternDeclarator(binding: AnyNode) {
+function isPatternDeclarator(binding: Node | null) {
   return binding?.type === "VariableDeclarator" && binding.id.type !== "Identifier";
 }
 
-function readsCallbackResult(callback: AnyNode, sources: RequestValueSources) {
-  if (!FUNCTION_TYPES.has(callback?.type)) return false;
+function readsCallbackResult(callback: Node | undefined, sources: RequestValueSources) {
+  if (!isFunctionNode(callback)) return false;
   const body = callback.body;
-  if (body.type !== "BlockStatement") return holdsRequestValue(body, sources);
-  const conditions = new Set<AnyNode>();
+  if (body?.type !== "BlockStatement") return holdsRequestValue(body, sources);
+  const conditions = new Set<Node | null>();
   for (const node of scriptNodesOfType(body, "ReturnStatement")) {
     if (nearestFunctionOrProgram(node) !== callback) continue;
     if (holdsRequestValue(node.argument, sources)) return true;

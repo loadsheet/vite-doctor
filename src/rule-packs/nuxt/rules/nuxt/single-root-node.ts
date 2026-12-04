@@ -2,7 +2,8 @@ import type { ComponentUsageFact, RuleContext } from "../../../../core/index.js"
 import { parseScript } from "../../../../core/internal/script.js";
 import { diagnostics } from "../../diagnostics.js";
 import { unwrap } from "./nuxt-config-ast.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
+import { isNodeOf, type Node } from "../../../../core/ast.js";
 import {
   displayPath,
   LAYOUT_OUTLETS,
@@ -141,8 +142,9 @@ export const singleRootNode = createRule({
             }
           }
           if (!routes.length && layoutConfig?.state === "on") {
-            const source = enabledTransition(ctx, undefined, layoutConfig, "layoutTransition")!;
-            for (const outlet of getLayoutOutlets(app)) addLayout(outlet, undefined, source);
+            const source = enabledTransition(ctx, undefined, layoutConfig, "layoutTransition");
+            if (source)
+              for (const outlet of getLayoutOutlets(app)) addLayout(outlet, undefined, source);
           }
           for (const [file, { kind, source }] of pending)
             if (file.endsWith(".vue")) await checkFile(ctx, file, kind, source);
@@ -197,7 +199,7 @@ function routeChain(route: PageRoute, byFile: Map<string, PageRoute | null>) {
 
 function routeOutlet({ usages, unknown }: ReturnType<typeof reachableOutlets>) {
   if (unknown || usages.length !== 1) return null;
-  const usage = usages[0]!;
+  const usage = usages[0];
   if (
     pascalTag(usage.tag) !== "NuxtPage" ||
     usage.spreads.some((spread) => spread.directive === "bind") ||
@@ -219,7 +221,7 @@ function outletTransition(usage: ComponentUsageFact) {
 
 type LayoutName = string | false | undefined;
 
-function staticLayoutName(value: AnyNode): LayoutName {
+function staticLayoutName(value: Node | null | undefined): LayoutName {
   if (value?.type !== "Literal") return "unknown";
   if (value.value === null) return undefined;
   return typeof value.value === "string" || value.value === false ? value.value : "unknown";
@@ -237,10 +239,11 @@ function layoutProp(usage: ComponentUsageFact): LayoutName {
   return usage.attributes.find((attr) => attr.name === "name")?.value;
 }
 
-function parseExpression(text: string): AnyNode {
-  const program = parseScript("expression.ts", `(${text})`) as AnyNode;
-  const statement = program?.body?.[0];
-  return program?.body?.length === 1 && statement?.type === "ExpressionStatement"
+function parseExpression(text: string): Node | null | undefined {
+  const program = parseScript("expression.ts", `(${text})`);
+  if (!isNodeOf(program, "Program")) return undefined;
+  const statement = program.body.at(0);
+  return program.body.length === 1 && statement?.type === "ExpressionStatement"
     ? unwrap(statement.expression)
     : undefined;
 }

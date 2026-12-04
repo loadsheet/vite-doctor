@@ -10,7 +10,6 @@ import { componentMounts } from "./component-mounts.js";
 import { initiallyInactiveTemplateBranches } from "./execution-evidence.js";
 import { nuxtAppSources } from "./file-classification.js";
 import {
-  AnyNode,
   createRule,
   isClientOnlyPath,
   isLikelyRenderedTimeExpression,
@@ -19,7 +18,7 @@ import {
   report,
   rendersOnServer,
 } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export const noTimeDependentRenderWithoutNuxtTimeOrClientOnly = createRule({
   meta: {
@@ -48,7 +47,7 @@ export const noTimeDependentRenderWithoutNuxtTimeOrClientOnly = createRule({
       : undefined;
     if (mounts && (mounts.clientOnly(ctx.file.path) || rendersOnlyAsIsland(ctx, mounts))) return;
     let inactive: ReadonlySet<TemplateElementNode> | undefined;
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "Date.now" && name !== "Math.random" && !isNewDate(node)) return;
       if (isInsideUseStateInitializer(ctx, node)) return;
@@ -69,14 +68,11 @@ export const noTimeDependentRenderWithoutNuxtTimeOrClientOnly = createRule({
   },
 });
 
-function isInsideUseStateInitializer(
-  ctx: { helpers: { isCall(node: AnyNode, name: string): boolean } },
-  node: AnyNode,
-): boolean {
+function isInsideUseStateInitializer(ctx: RuleContext, node: Node): boolean {
   let parent = parentOf(node);
   while (parent) {
-    if (ctx.helpers.isCall(parent, "useState")) {
-      const initializer = parent.arguments?.[1];
+    if (parent.type === "CallExpression" && ctx.helpers.isCall(parent, "useState")) {
+      const initializer = parent.arguments.at(1);
       return Boolean(initializer && node.start >= initializer.start && node.end <= initializer.end);
     }
     parent = parentOf(parent);
@@ -136,7 +132,7 @@ function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMoun
   const registeredKind = (name: string) => {
     const matches = registrations.filter((entry) => pascalCase(entry.name) === name);
     if (matches.length !== 1) return;
-    return matches[0]!.file.match(UI_COMPONENT)?.[1];
+    return matches[0].file.match(UI_COMPONENT)?.[1];
   };
   for (const { root, srcDir } of nuxtAppSources(ctx)) {
     for (const directory of new Set([root, srcDir])) {
@@ -185,7 +181,7 @@ function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMoun
       tags.some((tag) => edge.usage.scope.includes(tag)) ||
       (!binding && tags.some((tag) => component.facts.localComponents?.includes(tag))) ||
       (!binding &&
-        nuxt?.componentTransformExclude?.some((pattern) => {
+        nuxt.componentTransformExclude?.some((pattern) => {
           pattern.lastIndex = 0;
           return pattern.test(ctx.file.path);
         })) ||
@@ -201,7 +197,7 @@ function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMoun
         child.props.length !== 1
       )
         continue;
-      const slot = child.props[0];
+      const slot = child.props.at(0);
       if (
         slot?.type === TemplateNodeType.DIRECTIVE &&
         slot.name === "slot" &&
