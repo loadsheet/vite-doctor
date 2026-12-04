@@ -21,7 +21,7 @@ import { templateParent } from "./template.js";
 export function projectionIncludes(
   node: Node,
   variable: Node,
-  reference: NodeOf<"Identifier">,
+  reference: Node,
   parents: Parents,
   returnedSource?: [Node, Node],
   sourcePath: (string | null)[] = [],
@@ -139,7 +139,7 @@ function thenCallbackIncludes(
   parameter: Node,
   path: (string | null)[],
   variable: Node,
-  reference: NodeOf<"Identifier">,
+  reference: Node,
   parents: Parents,
 ): boolean {
   let included = false;
@@ -180,9 +180,11 @@ function thenCallbackIncludes(
 function bindingProjectionIncludes(
   path: (string | null)[],
   variable: Node,
-  reference: NodeOf<"Identifier">,
+  reference: Node,
   parents: Parents,
 ): boolean {
+  // A call reference only reaches here with a function `variable`, which reads no binding name.
+  const name = reference.type === "Identifier" ? reference.name : "";
   let bindingPath: string[] | null = [];
   if (variable.type === "AssignmentExpression") {
     let target: Node = variable.left;
@@ -194,11 +196,11 @@ function bindingProjectionIncludes(
       target = unwrapExpression(target.object);
     }
     path.unshift(...storedPath);
-    bindingPath = patternPath(target, reference.name);
+    bindingPath = patternPath(target, name);
   } else if (variable.type === "VariableDeclarator") {
-    bindingPath = patternPath(variable.id, reference.name);
+    bindingPath = patternPath(variable.id, name);
   } else if (variable.type === "AssignmentPattern") {
-    bindingPath = patternPath(variable.left, reference.name);
+    bindingPath = patternPath(variable.left, name);
   }
   if (!bindingPath) return false;
   for (const key of bindingPath) {

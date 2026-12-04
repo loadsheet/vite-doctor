@@ -676,8 +676,7 @@ function templateCallFlows(state: FlowToTemplate, functionName: string): boolean
       return (
         matchesCallee(state, callee) &&
         reachesCall(state, call, true) &&
-        // `fn` is a function, not a declarator, so projectionIncludes never reads the reference's name.
-        projectionIncludes(source, fn, call as Identifier, parents) &&
+        projectionIncludes(source, fn, call, parents) &&
         (!fn.generator ||
           isConsumedIterator(
             call,
