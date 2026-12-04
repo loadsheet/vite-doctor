@@ -271,7 +271,11 @@ function unguardedSensitiveHandlers(ctx: RuleContext, configurationCurrent: bool
   const dirs = ctx.project.nuxt?.serverDirs;
   const manifest = ctx.project.nuxt?.manifest;
   const resolvedHandlers = manifest?.isCurrent ? manifest.resolvedServerHandlers : undefined;
-  const layerFiles = { api: [] as string[], routes: [] as string[], middleware: [] as string[] };
+  const layerFiles: Record<"api" | "routes" | "middleware", string[]> = {
+    api: [],
+    routes: [],
+    middleware: [],
+  };
   const layerPaths = new Map<string, string>();
   if (!resolvedHandlers) {
     const layers = configurationCurrent
@@ -962,10 +966,6 @@ const ON_REQUEST_SOURCES = ["h3", "nitro/h3", "#imports"];
 const GUARD_MIDDLEWARE_FACTORIES = new Set(["authMiddleware"]);
 const GUARD_MIDDLEWARE_SOURCES = ["@vite-hub/auth/server", "#imports"];
 
-interface RouteSecurityOptions {
-  guards?: unknown;
-}
-
 interface ParsedModule {
   file: string;
   program: Program;
@@ -995,7 +995,9 @@ const resolvers = new WeakMap<RuleContext, GuardResolver>();
 function guardResolver(ctx: RuleContext): GuardResolver {
   let resolver = resolvers.get(ctx);
   if (!resolver) {
-    const guards = (ctx.options as RouteSecurityOptions | undefined)?.guards;
+    const options = ctx.options;
+    const guards =
+      options && typeof options === "object" && "guards" in options ? options.guards : undefined;
     resolver = {
       ctx,
       configured: new Set(

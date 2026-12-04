@@ -522,12 +522,17 @@ export function createOpenAICompatibleAuthorizationReviewer(
   };
 }
 
+const REVIEW_STATUSES = ["report", "suppress", "unknown"] as const;
+
+function isReviewStatus(value: unknown): value is AuthorizationReviewResult["status"] {
+  return REVIEW_STATUSES.some((status) => status === value);
+}
+
 function parseReviewResult(value: unknown): AuthorizationReviewResult {
   if (!value || typeof value !== "object") throw new Error("Invalid authorization review result");
   // Boundary: JSON from the review model; every field is checked below before use.
   const result = value as Record<string, unknown>;
-  if (!(["report", "suppress", "unknown"] as unknown[]).includes(result.status))
-    throw new Error("Invalid authorization review status");
+  if (!isReviewStatus(result.status)) throw new Error("Invalid authorization review status");
   if (
     typeof result.reason !== "string" ||
     !result.reason.trim() ||
@@ -545,8 +550,7 @@ function parseReviewResult(value: unknown): AuthorizationReviewResult {
   if (citations.length !== result.citations.length)
     throw new Error("Invalid authorization review citations");
   return {
-    // The includes() check above proved it is one of the three statuses.
-    status: result.status as AuthorizationReviewResult["status"],
+    status: result.status,
     reason: result.reason,
     incomplete: result.incomplete,
     citations,
