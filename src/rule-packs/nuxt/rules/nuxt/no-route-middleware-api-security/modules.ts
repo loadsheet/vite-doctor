@@ -17,11 +17,9 @@ import {
 
 export const ON_REQUEST_SOURCES = ["h3", "nitro/h3", "#imports"];
 
-export function staticPropertyName(node: Node): string {
-  if (node.type !== "MemberExpression" && node.type !== "Property") return "";
-  const key = node.type === "MemberExpression" ? node.property : node.key;
-  if (!node.computed && key.type === "Identifier") return key.name;
-  return key.type === "Literal" && typeof key.value === "string" ? key.value : "";
+/** Whether `pattern` matches `name`, a static name that may be missing. */
+export function namedLike(name: string | undefined, pattern: RegExp): boolean {
+  return name !== undefined && pattern.test(name);
 }
 
 export type ScriptReferences = Map<unknown, ScopeReference>;

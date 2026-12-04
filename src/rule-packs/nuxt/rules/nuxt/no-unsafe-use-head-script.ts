@@ -9,6 +9,7 @@ import { createRule, report } from "./shared.js";
 import {
   parentOf,
   propertyName,
+  staticString,
   unwrapExpression,
   TYPE_AND_PARENS,
   type Node,
@@ -280,13 +281,8 @@ function isDataScriptType(someType: (matches: ValuePredicate) => boolean): boole
   let dataTypes = 0;
   const hasOtherType = someType((node) => {
     const value =
-      node.type === "Literal"
-        ? node.value
-        : node.type === "TemplateLiteral" && node.expressions.length === 0
-          ? node.quasis[0].value.cooked
-          : null;
-    if (typeof value !== "string" || !NON_EXECUTABLE_SCRIPT_TYPES.has(value.toLowerCase()))
-      return true;
+      node.type === "Literal" || node.type === "TemplateLiteral" ? staticString(node) : undefined;
+    if (value === undefined || !NON_EXECUTABLE_SCRIPT_TYPES.has(value.toLowerCase())) return true;
     dataTypes++;
     return false;
   });

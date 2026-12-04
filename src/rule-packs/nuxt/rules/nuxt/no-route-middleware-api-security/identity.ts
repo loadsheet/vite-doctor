@@ -2,11 +2,14 @@ import {
   isFunctionNode,
   isNode,
   isNodeOf,
+  isNullish,
+  memberName,
   propertyName,
+  type IsGlobal,
   type FunctionNode,
   type Node,
 } from "../../../../../core/ast.js";
-import { bindsName, staticPropertyName } from "./modules.js";
+import { bindsName, namedLike } from "./modules.js";
 
 export const CALLER_READER = /session|cookie|token|bearer|authoriz|auth|currentUser/i;
 
@@ -80,18 +83,13 @@ export function isMissingSessionUser(node: Node, identity: SessionIdentity): boo
     return isSessionUser(node.argument, identity);
   if (node.type !== "BinaryExpression" || node.operator !== "==") return false;
   return (
-    (isNullish(node.right) && isSessionUser(node.left, identity)) ||
-    (isNullish(node.left) && isSessionUser(node.right, identity))
+    (isNullish(node.right, unscoped) && isSessionUser(node.left, identity)) ||
+    (isNullish(node.left, unscoped) && isSessionUser(node.right, identity))
   );
 }
 
-// `null` or `undefined`, read literally.
-function isNullish(value: Node): boolean {
-  return (
-    (value.type === "Literal" && value.value === null) ||
-    (value.type === "Identifier" && value.name === "undefined")
-  );
-}
+// The rule resolves no scopes, so every `undefined` identifier is the global.
+const unscoped: IsGlobal = () => true;
 
 function disjuncts(node: Node): Node[] {
   return node.type === "LogicalExpression" && node.operator === "||"
@@ -106,7 +104,7 @@ function isSessionUser(node: Node, identity: SessionIdentity): boolean {
     node.type === "MemberExpression" &&
     node.object.type === "Identifier" &&
     identity.sessions.has(node.object.name) &&
-    SESSION_USER_FIELD.test(staticPropertyName(node))
+    namedLike(memberName(node), SESSION_USER_FIELD)
   );
 }
 
@@ -215,9 +213,10 @@ function isMissingIdentityCondition(node: Node): boolean {
   if (node.type === "BinaryExpression") {
     const left = node.left;
     const right = node.right;
-    if (isNullish(left) || isNullish(right))
+    if (isNullish(left, unscoped) || isNullish(right, unscoped))
       return (
-        ["===", "=="].includes(node.operator) && isIdentityRead(isNullish(left) ? right : left)
+        ["===", "=="].includes(node.operator) &&
+        isIdentityRead(isNullish(left, unscoped) ? right : left)
       );
     const isExpectedSecret = (value: Node) =>
       value.type === "Literal" && typeof value.value === "string" && value.value.length > 0;
@@ -236,7 +235,7 @@ function isIdentityRead(node: Node): boolean {
   if (node.type === "ChainExpression") return isIdentityRead(node.expression);
   if (node.type === "Identifier") return identity.test(node.name);
   if (node.type === "MemberExpression")
-    return identity.test(staticPropertyName(node)) || isIdentityRead(node.object);
+    return namedLike(memberName(node), identity) || isIdentityRead(node.object);
   return false;
 }
 
@@ -253,7 +252,7 @@ function mentionsIdentity(node: unknown): boolean {
 export function isCredentialRead(node: Node): boolean {
   if (node.type === "ChainExpression") return isCredentialRead(node.expression);
   if (node.type === "Identifier") return CREDENTIAL_NAME.test(node.name);
-  if (node.type === "MemberExpression") return CREDENTIAL_NAME.test(staticPropertyName(node));
+  if (node.type === "MemberExpression") return namedLike(memberName(node), CREDENTIAL_NAME);
   if (node.type !== "CallExpression") return false;
   const { callee, arguments: args } = node;
   if (callee.type === "Identifier") {
@@ -268,9 +267,9 @@ export function isCredentialRead(node: Node): boolean {
   const header = args.at(0);
   return (
     callee.type === "MemberExpression" &&
-    staticPropertyName(callee) === "get" &&
+    memberName(callee) === "get" &&
     callee.object.type === "MemberExpression" &&
-    staticPropertyName(callee.object) === "headers" &&
+    memberName(callee.object) === "headers" &&
     header?.type === "Literal" &&
     CALLER_HEADER.test(String(header.value))
   );

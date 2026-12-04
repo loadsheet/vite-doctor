@@ -1,6 +1,6 @@
 import type { RuleContext } from "../../../../../core/primitives.js";
 import { join, relative, resolve } from "pathe";
-import type { Node } from "../../../../../core/ast.js";
+import { calleeName, memberName, propertyName, type Node } from "../../../../../core/ast.js";
 import { parseScriptSync } from "../../../../../core/internal/script.js";
 import { toPosixPath, walkScriptLocal } from "../shared.js";
 import { autoRegisteredNuxtLayers } from "../../../../../core/internal/nuxt-config.js";
@@ -12,7 +12,7 @@ import {
   readProjectFile,
   scriptReferences,
   serverImportName,
-  staticPropertyName,
+  namedLike,
 } from "./modules.js";
 
 export function isPublicAuthOperation(path: string, method?: string): boolean {
@@ -162,7 +162,7 @@ function readsCaller(ctx: RuleContext, file: string): boolean {
   });
   if (parsed.errors.length) return true;
   const readsFrom = (node: Node | null | undefined, property: string) =>
-    node?.type === "MemberExpression" && staticPropertyName(node) === property;
+    node?.type === "MemberExpression" && memberName(node) === property;
   const readsHeaders = (node: Node | null | undefined): boolean => {
     if (readsFrom(node, "headers")) return true;
     if (node?.type !== "Identifier" && node?.type !== "CallExpression") return false;
@@ -181,10 +181,10 @@ function readsCaller(ctx: RuleContext, file: string): boolean {
   walkScriptLocal(parsed.program, (node) => {
     if (found) return;
     if (node.type === "MemberExpression") {
-      const property = staticPropertyName(node);
+      const property = memberName(node);
       found =
-        (readsFrom(node.object, "context") && CALLER_FIELD.test(property)) ||
-        (CALLER_HEADER.test(property) && readsHeaders(node.object));
+        (readsFrom(node.object, "context") && namedLike(property, CALLER_FIELD)) ||
+        (namedLike(property, CALLER_HEADER) && readsHeaders(node.object));
     } else if (node.type === "VariableDeclarator" && node.id.type === "ObjectPattern") {
       const fields = readsFrom(node.init, "context")
         ? CALLER_FIELD
@@ -194,15 +194,11 @@ function readsCaller(ctx: RuleContext, file: string): boolean {
       found = Boolean(
         fields &&
         node.id.properties.some(
-          (entry) => entry.type === "Property" && fields.test(staticPropertyName(entry)),
+          (entry) => entry.type === "Property" && namedLike(propertyName(entry), fields),
         ),
       );
     } else if (node.type === "CallExpression") {
-      const { callee } = node;
-      found =
-        CALLER_READER.test(
-          callee.type === "Identifier" ? callee.name : staticPropertyName(callee),
-        ) || isCredentialRead(node);
+      found = namedLike(calleeName(node), CALLER_READER) || isCredentialRead(node);
     }
   });
   return found;
