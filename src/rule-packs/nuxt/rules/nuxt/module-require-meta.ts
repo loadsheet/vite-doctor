@@ -1,4 +1,5 @@
-import { AnyNode, createRule } from "./shared.js";
+import type { ObjectProperty, TSTypeParameterInstantiation } from "oxc-parser";
+import { createRule } from "./shared.js";
 import {
   findDefaultNuxtModuleDefinition,
   findProperty,
@@ -6,7 +7,7 @@ import {
   staticStringValue,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { unwrapExpression, TYPE_AND_PARENS, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/require-meta";
 const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/;
@@ -25,7 +26,7 @@ export const moduleRequireMeta = createRule({
   create(ctx) {
     if (!packageModuleEntry(ctx)) return;
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         const found = findDefaultNuxtModuleDefinition(node);
         if (!found) return;
         const definition = unwrapExpression(found.definition, TYPE_AND_PARENS);
@@ -70,14 +71,18 @@ export const moduleRequireMeta = createRule({
 });
 
 interface ModuleShape {
-  metaProperty?: AnyNode;
+  metaProperty?: ObjectProperty;
   name?: string;
   takesOptions: boolean;
   has(key: string): boolean;
 }
 
-function readModuleShape(definition: AnyNode, typeArguments: AnyNode): ModuleShape | null {
-  const hasTypeArguments = Boolean(typeArguments?.params?.length);
+/** `definition` is unset for `defineNuxtModule()` without arguments. */
+function readModuleShape(
+  definition: Node | undefined,
+  typeArguments: TSTypeParameterInstantiation | null | undefined,
+): ModuleShape | null {
+  const hasTypeArguments = Boolean(typeArguments?.params.length);
   if (isFunction(definition)) {
     return {
       takesOptions: hasTypeArguments || usesOptionsParameter(definition),
@@ -85,11 +90,15 @@ function readModuleShape(definition: AnyNode, typeArguments: AnyNode): ModuleSha
     };
   }
   if (definition?.type !== "ObjectExpression") return null;
-  if (definition.properties?.some((property: AnyNode) => property.type !== "Property")) return null;
+  if (definition.properties.some((property) => property.type !== "Property")) return null;
   const metaProperty = findProperty(definition, "meta");
   const meta = metaProperty ? unwrapExpression(metaProperty.value, TYPE_AND_PARENS) : undefined;
   if (metaProperty && meta?.type !== "ObjectExpression") return null;
-  if (meta?.properties?.some((property: AnyNode) => property.type !== "Property")) return null;
+  if (
+    meta?.type === "ObjectExpression" &&
+    meta.properties.some((property) => property.type !== "Property")
+  )
+    return null;
   const setup = findProperty(definition, "setup")?.value;
   return {
     metaProperty,
@@ -103,12 +112,16 @@ function readModuleShape(definition: AnyNode, typeArguments: AnyNode): ModuleSha
   };
 }
 
-function isFunction(node: AnyNode): boolean {
+function isFunction(
+  node: Node | null | undefined,
+): node is NodeOf<"FunctionExpression" | "ArrowFunctionExpression"> {
   return node?.type === "FunctionExpression" || node?.type === "ArrowFunctionExpression";
 }
 
-function usesOptionsParameter(fn: AnyNode): boolean {
-  const first = fn.params?.[0];
+function usesOptionsParameter(
+  fn: NodeOf<"FunctionExpression" | "ArrowFunctionExpression">,
+): boolean {
+  const first = fn.params.at(0);
   const parameter = first?.type === "AssignmentPattern" ? first.left : first;
   if (!parameter) return false;
   if (parameter.type === "Identifier") return !parameter.name.startsWith("_");

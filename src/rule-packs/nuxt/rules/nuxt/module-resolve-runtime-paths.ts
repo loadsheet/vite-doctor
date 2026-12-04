@@ -1,6 +1,7 @@
 import { dirname, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule, sourceForNode } from "./shared.js";
+import type { CallExpression, Program, VariableDeclarator } from "oxc-parser";
+import { createRule, sourceForNode } from "./shared.js";
 import {
   NUXT_KIT_SOURCES,
   findProperty,
@@ -10,7 +11,8 @@ import {
   staticStringValue,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { moduleExportName } from "./composable-analysis/syntax.js";
+import { isNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/resolve-runtime-paths";
 
@@ -42,8 +44,8 @@ const PATH_HELPERS: Record<string, PathArgument> = {
 
 interface ResolverBinding {
   expression: string;
-  declarator: AnyNode;
-  scope: AnyNode;
+  declarator: VariableDeclarator;
+  scope: Node | undefined;
 }
 
 export const moduleResolveRuntimePaths = createRule({
@@ -61,11 +63,11 @@ export const moduleResolveRuntimePaths = createRule({
     const definition = moduleDefinitionScope(ctx);
     if (!definition) return;
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         const { helpers, createResolverNames } = collectKitImports(node);
         if (!helpers.size) return;
-        const parents = new Map<AnyNode, AnyNode>();
-        const calls: AnyNode[] = [];
+        const parents = new Map<Node, Node>();
+        const calls: CallExpression[] = [];
         const resolvers: ResolverBinding[] = [];
         walkWithParents(node, null, parents, (current) => {
           if (current.type === "CallExpression") calls.push(current);
@@ -77,13 +79,12 @@ export const moduleResolveRuntimePaths = createRule({
         const fileDir = dirname(ctx.file.path);
         for (const call of calls) {
           const helper =
-            call.callee?.type === "Identifier" ? helpers.get(call.callee.name) : undefined;
+            call.callee.type === "Identifier" ? helpers.get(call.callee.name) : undefined;
           if (!helper) continue;
-          for (const { literal, option } of pathLiterals(
-            call.arguments?.[0],
-            PATH_HELPERS[helper]!,
+          for (const { literal, value, option } of pathLiterals(
+            call.arguments.at(0),
+            PATH_HELPERS[helper],
           )) {
-            const value = staticStringValue(literal)!;
             const existsNextToModule = pathExistsFrom(ctx.fs, fileDir, value);
             if (definition.kind === "local") {
               const appDir = ctx.project.nuxt?.appDir;
@@ -115,7 +116,7 @@ function reportPath(
   }: {
     helper: string;
     option?: string;
-    literal: AnyNode;
+    literal: Node;
     value: string;
     kind: "package" | "local";
     resolver?: ResolverBinding;
@@ -154,15 +155,15 @@ function reportPath(
   );
 }
 
-function collectKitImports(program: AnyNode) {
+function collectKitImports(program: Program) {
   const helpers = new Map<string, string>();
   const createResolverNames = new Set<string>();
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    if (!NUXT_KIT_SOURCES.has(String(statement.source?.value))) continue;
-    for (const specifier of statement.specifiers ?? []) {
+    if (!NUXT_KIT_SOURCES.has(statement.source.value)) continue;
+    for (const specifier of statement.specifiers) {
       if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-      const imported = String(specifier.imported?.name ?? specifier.imported?.value);
+      const imported = moduleExportName(specifier.imported);
       if (imported in PATH_HELPERS) helpers.set(specifier.local.name, imported);
       if (imported === "createResolver") createResolverNames.add(specifier.local.name);
     }
@@ -170,17 +171,23 @@ function collectKitImports(program: AnyNode) {
   return { helpers, createResolverNames };
 }
 
+interface PathLiteral {
+  literal: Node | null;
+  option?: string;
+}
+
 function pathLiterals(
-  argument: AnyNode,
+  argument: Node | undefined,
   shape: PathArgument,
-): Array<{ literal: AnyNode; option?: string }> {
+): Array<{ literal: Node; value: string; option?: string }> {
   const value = unwrapExpression(argument, TYPE_AND_PARENS);
   if (!value) return [];
+  const items =
+    value.type === "ArrayExpression"
+      ? value.elements.map((node) => unwrapExpression(node, TYPE_AND_PARENS))
+      : [value];
   const isArray = value.type === "ArrayExpression";
-  const items: AnyNode[] = isArray
-    ? value.elements.map((node: AnyNode) => unwrapExpression(node, TYPE_AND_PARENS))
-    : [value];
-  const candidates = items.flatMap((item): Array<{ literal: AnyNode; option?: string }> => {
+  const candidates = items.flatMap((item): PathLiteral[] => {
     if (shape.kind === "strings") return [{ literal: item }];
     if (shape.kind === "string-or-object" && item?.type !== "ObjectExpression") {
       return isArray ? [] : [{ literal: item }];
@@ -191,50 +198,53 @@ function pathLiterals(
       ? [{ literal: unwrapExpression(property.value, TYPE_AND_PARENS), option: shape.key }]
       : [];
   });
-  return candidates.filter(({ literal }) => {
+  return candidates.flatMap(({ literal, option }) => {
     const text = staticStringValue(literal);
-    return text !== undefined && isRelativePath(text);
+    return literal && text !== undefined && isRelativePath(text)
+      ? [{ literal, value: text, option }]
+      : [];
   });
 }
 
 function resolverBinding(
-  declarator: AnyNode,
+  declarator: VariableDeclarator,
   createResolverNames: Set<string>,
 ): Omit<ResolverBinding, "scope"> | undefined {
   const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
   if (
     init?.type !== "CallExpression" ||
-    init.callee?.type !== "Identifier" ||
+    init.callee.type !== "Identifier" ||
     !createResolverNames.has(init.callee.name) ||
-    !isImportMetaUrl(init.arguments?.[0])
+    !isImportMetaUrl(init.arguments.at(0))
   )
     return undefined;
-  if (declarator.id?.type === "Identifier") {
+  if (declarator.id.type === "Identifier") {
     return { expression: `${declarator.id.name}.resolve`, declarator };
   }
-  if (declarator.id?.type === "ObjectPattern") {
+  if (declarator.id.type === "ObjectPattern") {
     const property = findProperty({ ...declarator.id, type: "ObjectExpression" }, "resolve");
-    if (property?.value?.type === "Identifier") {
+    if (property?.value.type === "Identifier") {
       return { expression: property.value.name, declarator };
     }
   }
   return undefined;
 }
 
-function isImportMetaUrl(node: AnyNode): boolean {
+function isImportMetaUrl(node: Node | undefined): boolean {
   return (
     node?.type === "MemberExpression" &&
     !node.computed &&
-    node.property?.name === "url" &&
-    node.object?.type === "MetaProperty" &&
-    node.object.meta?.name === "import" &&
-    node.object.property?.name === "meta"
+    node.property.type === "Identifier" &&
+    node.property.name === "url" &&
+    node.object.type === "MetaProperty" &&
+    node.object.meta.name === "import" &&
+    node.object.property.name === "meta"
   );
 }
 
-function isUsableAt(binding: ResolverBinding, call: AnyNode, parents: Map<AnyNode, AnyNode>) {
+function isUsableAt(binding: ResolverBinding, call: Node, parents: Map<Node, Node>) {
   if (binding.declarator.end > call.start) return false;
-  for (let current = call; current; current = parents.get(current)) {
+  for (let current: Node | undefined = call; current; current = parents.get(current)) {
     if (current === binding.scope) return true;
   }
   return false;
@@ -248,24 +258,23 @@ const SCOPE_TYPES = new Set([
   "BlockStatement",
 ]);
 
-function nearestScope(node: AnyNode, parents: Map<AnyNode, AnyNode>): AnyNode {
+function nearestScope(node: Node, parents: Map<Node, Node>): Node | undefined {
   let current = parents.get(node);
   while (current && !SCOPE_TYPES.has(current.type)) current = parents.get(current);
   return current;
 }
 
 function walkWithParents(
-  node: AnyNode,
-  parent: AnyNode,
-  parents: Map<AnyNode, AnyNode>,
-  visit: (node: AnyNode) => void,
+  node: unknown,
+  parent: Node | null,
+  parents: Map<Node, Node>,
+  visit: (node: Node) => void,
 ) {
-  if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     for (const child of node) walkWithParents(child, parent, parents, visit);
     return;
   }
-  if (typeof node.type !== "string") return;
+  if (!isNode(node)) return;
   if (parent) parents.set(node, parent);
   visit(node);
   for (const [key, value] of Object.entries(node)) {
