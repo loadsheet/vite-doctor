@@ -5,8 +5,18 @@ import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-pa
 import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
-import { type AnyNode, walkScriptLocal } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { walkScriptLocal } from "./shared.js";
+import { moduleExportName } from "./browser-global-callers/syntax.js";
+import { propertyKeyValue } from "./execution-evidence/bindings.js";
+import {
+  isNodeOf,
+  parentOf,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { Program } from "oxc-parser";
 
 export async function nativeSetupContext(ctx: RuleContext) {
   const graph = await ctx.inventory.importGraph();
@@ -39,8 +49,9 @@ export async function nativeSetupContext(ctx: RuleContext) {
       });
     }
   }
-  // Boundary: core types the script AST as a record.
-  const local = createLocalEvidence(ctx.file.scriptAst as AnyNode);
+  const program = ctx.file.scriptAst;
+  if (!isNodeOf(program, "Program")) return () => false;
+  const local = createLocalEvidence(program);
   const localSetup = setupRange(ctx.sfc);
   const registry = new Map(
     (nuxt?.runtimeAutoImportEntries ?? [...(nuxt?.autoImports.values() ?? [])])
@@ -55,8 +66,8 @@ export async function nativeSetupContext(ctx: RuleContext) {
     }),
   );
 
-  const results = new Map<AnyNode, boolean>();
-  return (fn: AnyNode): boolean => {
+  const results = new Map<FunctionNode, boolean>();
+  return (fn: FunctionNode | Program | null): boolean => {
     if (!fn || fn.type === "Program") return false;
     const cached = results.get(fn);
     if (cached !== undefined) return cached;
@@ -76,16 +87,18 @@ export async function nativeSetupContext(ctx: RuleContext) {
       return active;
     }
     const parent = parentOf(fn);
+    const declaration = parentOf(parent);
     const binding =
       fn.type === "FunctionDeclaration"
         ? fn.id
         : parent?.type === "VariableDeclarator" &&
             parent.init === fn &&
-            parentOf(parent)?.kind === "const"
+            declaration?.type === "VariableDeclaration" &&
+            declaration.kind === "const"
           ? parent.id
           : null;
     const exported =
-      (fn.type === "FunctionDeclaration" ? parent : parentOf(parentOf(parent)))?.type ===
+      (fn.type === "FunctionDeclaration" ? parent : parentOf(declaration))?.type ===
       "ExportNamedDeclaration";
     let active = false;
     if (binding?.type === "Identifier") {
@@ -126,21 +139,20 @@ export async function nativeSetupContext(ctx: RuleContext) {
   };
 }
 
-function managedEntry(ctx: RuleContext, fn: AnyNode): "plugin" | "middleware" | false {
+function managedEntry(ctx: RuleContext, fn: FunctionNode): "plugin" | "middleware" | false {
   const nuxt = ctx.project.nuxt;
   if (!nuxt) return false;
   const path = relative(nuxt.appDir, ctx.file.path);
   const plugin = /^plugins\/(?:[^/]+\/index|[^/]+)\.[cm]?[jt]s$/.test(path);
   const middleware = /^middleware\/[^/]+\.[cm]?[jt]s$/.test(path);
   if (!plugin && !middleware) return false;
-  let entry = fn;
+  let entry: Node = fn;
   const property = parentOf(fn);
   if (plugin && property?.type === "Property" && property.value === fn) {
     const options = parentOf(property);
     if (options?.type !== "ObjectExpression") return false;
     const setup = options.properties.findLast(
-      (item: AnyNode) =>
-        item.type !== "Property" || item.computed || (item.key.name ?? item.key.value) === "setup",
+      (item) => item.type !== "Property" || item.computed || propertyKeyValue(item) === "setup",
     );
     if (setup !== property || property.kind !== "init" || property.computed) return false;
     entry = options;
@@ -149,7 +161,8 @@ function managedEntry(ctx: RuleContext, fn: AnyNode): "plugin" | "middleware" | 
   const declaration = parentOf(call);
   return declaration?.type === "ExportDefaultDeclaration" &&
     declaration.declaration === call &&
-    call.arguments?.[0] === entry &&
+    call.type === "CallExpression" &&
+    call.arguments.at(0) === entry &&
     isNuxtAppCall(call, plugin ? "defineNuxtPlugin" : "defineNuxtRouteMiddleware", nuxt)
     ? plugin
       ? "plugin"
@@ -159,14 +172,15 @@ function managedEntry(ctx: RuleContext, fn: AnyNode): "plugin" | "middleware" | 
 
 type LocalEvidence = ReturnType<typeof createLocalEvidence>;
 type SetupRange = { start: number; end: number };
-type SetupScript = { program: AnyNode; local: LocalEvidence; setup: SetupRange | undefined };
+type SetupScript = { program: Program; local: LocalEvidence; setup: SetupRange | undefined };
 
 function defaultComposableName(file: string) {
   return /(?:^|\/)composables\/([\w$]+)\.[cm]?[jt]sx?$/.exec(file)?.[1];
 }
 
 function setupRange(sfc: RuleContext["sfc"]): SetupRange | undefined {
-  const location = (sfc?.descriptor as AnyNode)?.scriptSetup?.loc;
+  // The Rule API leaves the descriptor `unknown`; for a Vue SFC it is the parsed SFCDescriptor.
+  const location = (sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup?.loc;
   return location && { start: location.start.offset, end: location.end.offset };
 }
 
@@ -178,9 +192,8 @@ async function readSetupScript(ctx: RuleContext, file: string): Promise<SetupScr
   const sfc =
     text !== undefined && file.endsWith(".vue") ? await parseSfcFile(file, text) : undefined;
   const program = sfc ? sfc.getScriptAst() : text === undefined ? null : parseScript(file, text);
-  const result = program
-    ? // Boundary: core types the script AST as a record.
-      { program, local: createLocalEvidence(program as AnyNode), setup: setupRange(sfc) }
+  const result = isNodeOf(program, "Program")
+    ? { program, local: createLocalEvidence(program), setup: setupRange(sfc) }
     : null;
   ctx.cache.set(key, result);
   return result;
@@ -197,7 +210,7 @@ function entryThroughSetup(
     return undefined;
   if (!script) return false;
   const { program, local, setup } = script;
-  const references: AnyNode[] = [];
+  const references: Node[] = [];
   if (edge.kind === "auto-import") {
     walkScriptLocal(program, (node) => {
       if (node.type !== "Identifier" || node.name !== edge.specifier || local.binding(node)) return;
@@ -216,11 +229,12 @@ function entryThroughSetup(
       if (statement.importKind === "type") continue;
       for (const specifier of statement.specifiers) {
         if (specifier.type === "ImportNamespaceSpecifier") return false;
+        if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
         const imported =
           specifier.type === "ImportDefaultSpecifier"
             ? "default"
-            : (specifier.imported?.name ?? specifier.imported?.value);
-        if (!imported || specifier.importKind === "type") continue;
+            : moduleExportName(specifier.imported);
+        if (!imported) continue;
         const matches =
           edge.specifier === "#imports" ? virtualBinding(imported) : imported === name || undefined;
         if (matches === undefined) continue;
@@ -239,8 +253,8 @@ function entryThroughSetup(
     : undefined;
 }
 
-function directCall(ref: AnyNode, local: LocalEvidence): AnyNode {
-  let callee = ref;
+function directCall(ref: Node, local: LocalEvidence): NodeOf<"CallExpression"> | null {
+  let callee: Node = ref;
   let parent = local.parent(callee);
   while (parent && expression(parent, true) === ref) {
     callee = parent;
@@ -249,7 +263,7 @@ function directCall(ref: AnyNode, local: LocalEvidence): AnyNode {
   return parent?.type === "CallExpression" && parent.callee === callee ? parent : null;
 }
 
-function directlyAwaitedInSetup(ref: AnyNode, local: LocalEvidence, setup: SetupRange | undefined) {
+function directlyAwaitedInSetup(ref: Node, local: LocalEvidence, setup: SetupRange | undefined) {
   const call = directCall(ref, local);
   const parent = call && local.parent(call);
   const value = parent?.type === "ChainExpression" ? parent : call;

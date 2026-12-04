@@ -108,6 +108,7 @@ export default defineConfig({
           "src/rule-packs/nuxt/rules/nuxt/no-unhashed-build-cache-input/*.ts",
           "src/rule-packs/nuxt/rules/{bundled-image-source,remote-image-source,nuxt-image,docus,docus-links,nuxt-better-auth,nuxt-content,nuxt-scripts,nuxt-ui,nuxthub,vueuse,vueuse-runtime,vueuse-storage}.ts",
           "src/rule-packs/nuxt/rules/{vueuse,vueuse-storage}/*.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{app-renders-nuxt-layout,keepalive-requires-max,parent-page-requires-nuxt-page,prefer-nuxt-link,single-root-node,require-client-only-fallback,prefer-nuxt-page-over-router-view,prefer-nuxt-use-route,no-route-object-page-key,no-use-route-in-middleware,no-legacy-process-client-server,no-conflicting-use-fetch-import,no-raw-fetch-in-setup,og-image-template,no-browser-global-in-universal-code,no-browser-side-effects-in-setup,no-composable-after-await,native-async-context,no-plain-env-in-app-code,no-hash-sensitive-route-fullpath-in-ssr-markup,no-time-dependent-render-without-nuxt-time-or-client-only}.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",

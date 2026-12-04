@@ -1,4 +1,4 @@
-import { AnyNode, createRule, isNuxtRoutedAppFile } from "./shared.js";
+import { createRule, isNuxtRoutedAppFile } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const preferNuxtUseRoute = createRule({
@@ -16,10 +16,15 @@ export const preferNuxtUseRoute = createRule({
   async create(ctx) {
     const routed = await isNuxtRoutedAppFile(ctx);
     return {
-      ImportDeclaration(node: AnyNode) {
-        if (node.source?.value !== "vue-router") return;
-        for (const specifier of node.specifiers ?? []) {
-          if (specifier.imported?.name === "useRoute" && routed) {
+      ImportDeclaration(node) {
+        if (node.source.value !== "vue-router") return;
+        for (const specifier of node.specifiers) {
+          if (
+            specifier.type === "ImportSpecifier" &&
+            specifier.imported.type === "Identifier" &&
+            specifier.imported.name === "useRoute" &&
+            routed
+          ) {
             ctx.report(
               diagnostics.NUXT0049({
                 why: "Nuxt wraps useRoute() so route state updates after page content changes. Do not import useRoute from vue-router in Nuxt app code.",

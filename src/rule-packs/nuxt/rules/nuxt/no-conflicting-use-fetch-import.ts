@@ -1,4 +1,4 @@
-import { AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const noConflictingUseFetchImport = createRule({
@@ -14,13 +14,14 @@ export const noConflictingUseFetchImport = createRule({
   },
   create(ctx) {
     return {
-      ImportDeclaration(node: AnyNode) {
-        if (node.source?.value === "#imports" || node.source?.value === "nuxt/app") return;
-        for (const specifier of node.specifiers ?? []) {
+      ImportDeclaration(node) {
+        if (node.source.value === "#imports" || node.source.value === "nuxt/app") return;
+        for (const specifier of node.specifiers) {
           if (
             specifier.type === "ImportSpecifier" &&
-            specifier.imported?.name === "useFetch" &&
-            specifier.local?.name === "useFetch"
+            specifier.imported.type === "Identifier" &&
+            specifier.imported.name === "useFetch" &&
+            specifier.local.name === "useFetch"
           ) {
             ctx.report(
               diagnostics.NUXT0035({

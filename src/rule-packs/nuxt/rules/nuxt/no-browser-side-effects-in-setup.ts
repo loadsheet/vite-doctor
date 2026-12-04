@@ -1,5 +1,4 @@
 import {
-  AnyNode,
   BROWSER_SIDE_EFFECTS,
   createRule,
   isNuxtRuntimeFile,
@@ -7,6 +6,7 @@ import {
   report,
 } from "./shared.js";
 import { createNuxtRuntimeEvidence, isNuxtUiShortcutCallback, ssrCallerOf } from "./evidence.js";
+import type { NodeOf } from "../../../../core/ast.js";
 
 export const noBrowserSideEffectsInSetup = createRule({
   meta: {
@@ -28,7 +28,7 @@ export const noBrowserSideEffectsInSetup = createRule({
     )
       return;
     const evidence = createNuxtRuntimeEvidence(ctx);
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name && BROWSER_SIDE_EFFECTS.has(name)) {
         if (ctx.helpers.isTypeOnlyContext(node)) return;

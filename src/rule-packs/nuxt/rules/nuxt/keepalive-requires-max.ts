@@ -1,9 +1,13 @@
 import { basename, dirname, join, relative, resolve } from "pathe";
 import { gte, valid } from "semver";
-import { parseScriptScope } from "../../../../core/internal/script-scope.js";
 import type { DiagnosticEvidence, RuleContext } from "../../../../core/index.js";
 import { nuxtInventoryRoot } from "./file-classification.js";
-import { FUNCTION_TYPES, propertyName, unwrap } from "./nuxt-config-ast.js";
+import { propertyName, unwrap } from "./nuxt-config-ast.js";
+import {
+  parameterReferences,
+  parseExpressionScope,
+  returnedValues,
+} from "./no-route-object-page-key.js";
 import {
   conventionalPagesDirectory,
   isInsideDir,
@@ -11,7 +15,6 @@ import {
   preparedPagesSourceChanged,
 } from "./page-structure.js";
 import {
-  type AnyNode,
   createRule,
   nuxtPagePath,
   resolveSameFile,
@@ -19,6 +22,7 @@ import {
   sourceForNode,
 } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { isFunctionNode, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/keepalive-requires-max";
 // Params that name one of a few configured values, such as i18n locales, cannot grow the cache.
@@ -48,9 +52,9 @@ export const keepaliveRequiresMax = createRule({
     const pagePath = nuxtPagePath(ctx);
     if (!ctx.file.isVueSfc) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (resolveLocalCalleeName(ctx, node) !== "definePageMeta") return;
-        const meta = unwrap(node.arguments?.[0]);
+        const meta = unwrap(node.arguments.at(0));
         if (meta?.type !== "ObjectExpression") return;
         const properties = staticProperties(meta);
         if (!properties) return;
@@ -98,9 +102,11 @@ export const keepaliveRequiresMax = createRule({
   },
 });
 
-function staticProperties(object: AnyNode): Map<string, AnyNode> | null {
-  const properties = new Map<string, AnyNode>();
-  for (const property of object.properties ?? []) {
+function staticProperties(
+  object: NodeOf<"ObjectExpression">,
+): Map<string, NodeOf<"Property">> | null {
+  const properties = new Map<string, NodeOf<"Property">>();
+  for (const property of object.properties) {
     // A spread or computed key may set keepalive, key or path to values Doctor cannot see.
     if (property.type !== "Property") return null;
     const name = propertyName(property);
@@ -110,7 +116,7 @@ function staticProperties(object: AnyNode): Map<string, AnyNode> | null {
   return properties;
 }
 
-function isUnboundedKeepalive(value: AnyNode, ctx: RuleContext): boolean {
+function isUnboundedKeepalive(value: Node | null, ctx: RuleContext): boolean {
   if (value?.type === "Literal") return value.value === true;
   if (value?.type !== "ObjectExpression") return false;
   const properties = staticProperties(value);
@@ -127,7 +133,7 @@ function isUnboundedKeepalive(value: AnyNode, ctx: RuleContext): boolean {
 function routeParams(
   ctx: RuleContext,
   pagePath: string | null,
-  metaPath: AnyNode,
+  metaPath: Node | undefined,
 ): RouteParams | null {
   const manifest = ctx.project.nuxt?.manifest;
   const file = resolve(ctx.project.root, ctx.file.path);
@@ -184,7 +190,7 @@ function canInferStaleRoute(
   ctx: RuleContext,
   pages: string,
   pagePath: string,
-  metaPath: AnyNode,
+  metaPath: Node | undefined,
 ): boolean {
   if (
     !isScannedNuxtFile(pagePath) ||
@@ -206,7 +212,7 @@ function canInferStaleRoute(
     if (!parents || parents.length > 1) return false;
     if (parents.length && !metaPath) {
       const [parent] = parents;
-      const source = ctx.fs.readText(join(parentDir, parent!));
+      const source = ctx.fs.readText(join(parentDir, parent));
       if (
         source === undefined ||
         parent !== `${basename(folder)}.vue` ||
@@ -237,7 +243,7 @@ function pageCandidates(ctx: RuleContext, dir: string, stem: string) {
 }
 
 function matches(text: string, pattern: RegExp): string[] {
-  return [...text.matchAll(pattern)].map((match) => match[1]!);
+  return [...text.matchAll(pattern)].map((match) => match[1]);
 }
 
 /**
@@ -246,19 +252,15 @@ function matches(text: string, pattern: RegExp): string[] {
  */
 function keptParams(source: string, unbounded: string[]): string[] | null {
   try {
-    const { ast, scopeManager, visitorKeys } = parseScriptScope(`(${source})`, {
-      sourceType: "module",
-    });
-    const key = unwrap((ast.body[0] as AnyNode)?.expression);
-    const parameter = key?.params?.[0];
-    if (!FUNCTION_TYPES.has(key?.type) || parameter?.type !== "Identifier") return null;
-    const variable = scopeManager
-      .acquire(key, true)
-      ?.variables.find((entry) => entry.identifiers.includes(parameter));
-    const route = new Set(variable?.references.map((reference) => reference.identifier));
+    const { scope, expression } = parseExpressionScope(source);
+    const key = unwrap(expression);
+    if (!isFunctionNode(key)) return null;
+    const references = parameterReferences(scope, key);
+    if (!references) return null;
+    const route: ReadonlySet<Node | null> = references;
     const kept = new Set<string>();
 
-    const collect = (node: AnyNode) => {
+    const collect = (node: Node | null | undefined) => {
       const value = unwrap(node);
       if (value?.type === "TemplateLiteral") value.expressions.forEach(collect);
       if (value?.type === "BinaryExpression" && value.operator === "+") {
@@ -266,7 +268,7 @@ function keptParams(source: string, unbounded: string[]): string[] | null {
         collect(value.right);
       }
       if (value?.type !== "MemberExpression" || value.computed) return;
-      const field = value.property?.name;
+      const field = value.property.name;
       const owner = unwrap(value.object);
       if (route.has(owner)) {
         if (PARAM_BEARING_ROUTE_FIELDS.has(field)) unbounded.forEach((name) => kept.add(name));
@@ -274,22 +276,13 @@ function keptParams(source: string, unbounded: string[]): string[] | null {
         owner?.type === "MemberExpression" &&
         !owner.computed &&
         route.has(unwrap(owner.object)) &&
-        owner.property?.name === "params" &&
+        owner.property.name === "params" &&
         unbounded.includes(field)
       ) {
         kept.add(field);
       }
     };
-    const collectReturns = (node: AnyNode) => {
-      if (!node || FUNCTION_TYPES.has(node.type)) return;
-      if (node.type === "ReturnStatement") return collect(node.argument);
-      for (const name of visitorKeys[node.type] ?? []) {
-        const child = node[name];
-        if (Array.isArray(child)) child.forEach(collectReturns);
-        else collectReturns(child);
-      }
-    };
-    if (key.body.type === "BlockStatement") collectReturns(key.body);
+    if (key.body?.type === "BlockStatement") returnedValues(scope, key.body).forEach(collect);
     else collect(key.body);
     return kept.size ? unbounded.filter((name) => kept.has(name)) : null;
   } catch {

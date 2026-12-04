@@ -104,12 +104,12 @@ function hasFallback(helpers: RuleContext["helpers"], node: TemplateElementNode)
     // If an explicit child fallback slot is present, its body is the slot content;
     // an empty one must not be accepted just because default children exist.
     const explicit = node.children.find(
-      (child) =>
+      (child): child is TemplateElementNode =>
         child.type === TemplateNodeType.ELEMENT &&
         child.tag === "template" &&
         helpers.hasVueDirective(child, "slot", directSlot),
     );
-    return explicit ? hasContent(explicit as TemplateElementNode) : hasContent(node);
+    return hasContent(explicit ?? node);
   }
   // `v-bind="props"`, `:[name]` and `#[name]` can supply a fallback Doctor cannot see.
   if (hasUnknownArgument(node, "bind") || hasUnknownArgument(node, "slot")) return true;
@@ -128,7 +128,7 @@ function hasUnknownArgument(node: TemplateElementNode, directive: "bind" | "slot
     if (prop.type !== TemplateNodeType.DIRECTIVE || prop.name !== directive) return false;
     // An argument-less v-bind spreads an object; an argument-less v-slot is the default slot.
     if (!prop.arg) return directive === "bind";
-    return (prop.arg as { isStatic?: boolean }).isStatic !== true;
+    return prop.arg.isStatic !== true;
   });
 }
 
@@ -326,7 +326,7 @@ function reservesIframeSpace(
 ) {
   if (parent?.type !== TemplateNodeType.ELEMENT || parent.tag !== "div") return false;
   const { helpers } = ctx;
-  const child = visibleChildren(node)[0];
+  const child = visibleChildren(node).at(0);
   if (
     visibleChildren(parent).length !== 1 ||
     visibleChildren(node).length !== 1 ||

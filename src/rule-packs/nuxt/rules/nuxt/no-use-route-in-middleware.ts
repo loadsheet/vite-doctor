@@ -1,4 +1,4 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 
 export const noUseRouteInMiddleware = createRule({
   meta: {
@@ -21,7 +21,7 @@ export const noUseRouteInMiddleware = createRule({
     )
       return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (ctx.helpers.isCall(node, "useRoute")) {
           report(
             ctx,
