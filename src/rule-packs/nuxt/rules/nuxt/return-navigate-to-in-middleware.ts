@@ -1,11 +1,21 @@
-import { AnyNode, createRule, nearestFunctionOrProgram, walkScriptLocal } from "./shared.js";
+import { createRule, nearestFunctionOrProgram, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { isFunctionNode } from "./async-data.js";
 import { routingCalleeName, routingReferences } from "./routing-bindings.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  AWAIT,
+  isFunctionNode,
+  parentOf,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
+// What may sit between navigateTo() and the statement or expression that uses its result.
+const NAVIGATION_WRAPPERS: ReadonlySet<string> = new Set([...TYPE_AND_PARENS, ...AWAIT]);
 const NUXT_IMPORT_SOURCES =
   /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:composables\/router|index)(?:\.[cm]?[jt]s)?)?$/;
 
@@ -30,7 +40,7 @@ export const returnNavigateToInMiddleware = createRule({
       return;
     let handlers: Set<number> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "navigateTo")) return;
         const expression = navigationExpression(node);
         if (isReturned(expression)) return;
@@ -49,7 +59,6 @@ export const returnNavigateToInMiddleware = createRule({
             break;
           }
         }
-        const fixStart = statement?.start;
         ctx.report(
           diagnostics.NUXT0052({
             why: inCallback
@@ -71,7 +80,9 @@ export const returnNavigateToInMiddleware = createRule({
               statement?.type === "ExpressionStatement" && inHandler
                 ? {
                     kind: "safe",
-                    edits: [{ range: { start: fixStart, end: fixStart }, text: "return " }],
+                    edits: [
+                      { range: { start: statement.start, end: statement.start }, text: "return " },
+                    ],
                   }
                 : null,
           },
@@ -86,9 +97,10 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   const program = fileScriptScope(ctx)?.ast;
   if (!program) return handlers;
   const references = routingReferences(ctx);
-  const calleeName = (node: AnyNode) => routingCalleeName(ctx, node.callee, NUXT_IMPORT_SOURCES);
+  const calleeName = (node: NodeOf<"CallExpression">) =>
+    routingCalleeName(ctx, node.callee, NUXT_IMPORT_SOURCES);
 
-  function resolve(input: AnyNode, seen = new Set<AnyNode>()): AnyNode {
+  function resolve(input: Node | null | undefined, seen = new Set<Node>()): Node | undefined {
     const node = unwrapExpression(input, TYPE_AND_PARENS);
     if (!node || seen.has(node)) return;
     seen.add(node);
@@ -100,22 +112,22 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
       )
         return;
       const definition = binding.defs[0];
-      if (definition?.type === "FunctionName" && definition.node.type === "FunctionDeclaration")
-        return definition.node;
+      if (definition.type === "FunctionName" && definition.node.type === "FunctionDeclaration")
+        return scopeNode(definition.node);
       if (
-        definition?.type === "Variable" &&
+        definition.type === "Variable" &&
         definition.parent.kind === "const" &&
         definition.node.id.type === "Identifier"
       )
-        return resolve(definition.node.init, seen);
+        return resolve(scopeNode(definition.node.init), seen);
       return;
     }
     if (node.type === "CallExpression" && calleeName(node) === "defineNuxtRouteMiddleware")
-      return resolve(node.arguments[0], seen);
+      return resolve(node.arguments.at(0), seen);
     return node;
   }
 
-  function add(handler: AnyNode) {
+  function add(handler: Node | undefined) {
     if (isFunctionNode(handler) && !handler.generator) handlers.add(handler.start);
   }
 
@@ -124,7 +136,8 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   }
   walkScriptLocal(program, (node) => {
     if (node.type !== "CallExpression" || calleeName(node) !== "addRouteMiddleware") return;
-    const [firstArgument, secondArgument] = node.arguments;
+    const firstArgument = node.arguments.at(0);
+    const secondArgument = node.arguments.at(1);
     if (firstArgument?.type === "SpreadElement") return;
     const first = resolve(firstArgument);
     if (isFunctionNode(first)) {
@@ -140,23 +153,18 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   return handlers;
 }
 
-function navigationExpression(node: AnyNode): AnyNode {
+function navigationExpression(node: Node): Node {
   let current = node;
-  while (
-    [
-      "AwaitExpression",
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-    ].includes(parentOf(current)?.type)
+  for (
+    let parent = parentOf(node);
+    parent && NAVIGATION_WRAPPERS.has(parent.type);
+    parent = parentOf(parent)
   )
-    current = parentOf(current);
+    current = parent;
   return current;
 }
 
-function isReturned(node: AnyNode): boolean {
+function isReturned(node: Node): boolean {
   const parent = parentOf(node);
   if (!parent) return false;
   if (parent.type === "ReturnStatement" && parent.argument === node) return true;

@@ -11,7 +11,8 @@ import {
   type ScopeReference,
 } from "../../../../core/internal/script-scope.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import { scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import { createRule, report } from "./shared.js";
 import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
 import { isNuxtAppExport, isNuxtAppSource } from "./nuxt-app-binding.js";
 
@@ -81,6 +82,7 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
     if (index.incomplete) return;
     return {
       Program() {
+        // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
         const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
         const scope =
           descriptor?.script && descriptor.scriptSetup
@@ -89,7 +91,7 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
         if (!scope) return;
         for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
           const callee = call.callee;
-          if (callee?.type !== "Identifier" || callee.name !== REFRESH) continue;
+          if (callee.type !== "Identifier" || callee.name !== REFRESH) continue;
           if (
             !isNuxtAppExport(scope.references.get(callee), nuxt, REFRESH, "composables/asyncData")
           )
@@ -101,7 +103,9 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
   },
 });
 
-function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: AnyNode) {
+type CallNode = NodeOf<"CallExpression">;
+
+function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: CallNode) {
   const unreached = consumerKeys(node).filter(
     (key) => !mayHaveKey(index, key) && index.candidates.has(key),
   );
@@ -124,11 +128,11 @@ function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: AnyNod
   );
 }
 
-function consumerKeys(node: AnyNode): string[] {
-  const first = unwrapExpression(node.arguments?.[0]);
-  const elements: AnyNode[] = first?.type === "ArrayExpression" ? first.elements : [first];
+function consumerKeys(node: CallNode): string[] {
+  const first = unwrapExpression(node.arguments.at(0));
+  const elements = first?.type === "ArrayExpression" ? first.elements : [first];
   const keys = new Set<string>();
-  for (const element of elements ?? []) {
+  for (const element of elements) {
     const key = literalString(element);
     if (key !== null) keys.add(key);
   }
@@ -145,13 +149,14 @@ function dataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
 }
 
 async function buildDataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
+  const incomplete = hasExternalLayers(ctx);
   const index: DataKeyIndex = {
     declared: new Set(),
     patterns: [],
     candidates: new Map(),
-    incomplete: hasExternalLayers(ctx),
+    incomplete,
   };
-  if (index.incomplete) return index;
+  if (incomplete) return index;
   for (const file of (await ctx.inventory.importGraph()).files) {
     const config = NUXT_CONFIG_RE.test(file);
     if (!config && (!SCRIPT_RE.test(file) || /\.d\.[cm]?ts$/.test(file))) continue;
@@ -213,7 +218,7 @@ function collectProducers(
 ) {
   const nuxt = ctx.project.nuxt;
   if (!nuxt) return;
-  const calls = new Map<AnyNode, AnyNode>();
+  const calls = new Map<Node, CallNode>();
   for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
     const callee = unwrapExpression(call.callee);
     if (callee?.type === "Identifier") calls.set(callee, call);
@@ -222,7 +227,7 @@ function collectProducers(
       return;
     }
   }
-  const members = new Map<AnyNode, AnyNode>();
+  const members = new Map<Node | null, NodeOf<"MemberExpression">>();
   for (const member of scriptNodesOfType(scope.ast, "MemberExpression")) {
     members.set(unwrapExpression(member.object), member);
   }
@@ -230,7 +235,7 @@ function collectProducers(
     if (!reference.isValueReference || !reference.isRead()) continue;
     const local = reference.identifier;
     if (isNuxtProducerNamespace(reference)) {
-      const member = members.get(local);
+      const member = members.get(scopeNode(local));
       const name = member && memberName(member);
       if (!name || PRODUCERS.has(name)) {
         index.incomplete = true;
@@ -257,7 +262,7 @@ function collectProducers(
       !isNuxtAppExport(reference, nuxt, producer, producerModule(producer))
     )
       continue;
-    const call = calls.get(local);
+    const call = calls.get(scopeNode(local));
     if (!call || local.name !== producer) {
       index.incomplete = true;
       return;
@@ -296,36 +301,28 @@ function collectProducerCall(
   scope: ScriptScope,
   file: string,
   text: string,
-  node: AnyNode,
+  node: CallNode,
   name: string,
 ) {
-  if (
-    FACTORY_CALLS.has(name) ||
-    node.arguments?.some((argument: AnyNode) => argument.type === "SpreadElement")
-  ) {
+  if (FACTORY_CALLS.has(name) || node.arguments.some(({ type }) => type === "SpreadElement")) {
     index.incomplete = true;
     return;
   }
   if (ASYNC_DATA_CALLS.has(name)) {
-    const first = unwrapExpression(node.arguments?.[0]);
-    const second = unwrapExpression(node.arguments?.[1]);
+    const first = unwrapExpression(node.arguments.at(0));
+    const second = unwrapExpression(node.arguments.at(1));
     const handlerOnly =
-      node.arguments?.length <= 2 &&
+      node.arguments.length <= 2 &&
       isFunctionNode(localArgumentValue(scope, first)) &&
       (!second || localArgumentValue(scope, second)?.type === "ObjectExpression");
     if (first && !handlerOnly) collectKey(index, first);
     return;
   }
-  const options = unwrapExpression(node.arguments?.[1]);
-  if (options && options.type !== "ObjectExpression") {
-    index.incomplete = true;
-    return;
-  }
-  if (options?.properties?.some((property: AnyNode) => property.type !== "Property")) {
-    index.incomplete = true;
-    return;
-  }
-  if (options?.properties?.some((property: AnyNode) => property.computed)) {
+  const options = unwrapExpression(node.arguments.at(1));
+  if (
+    (options && options.type !== "ObjectExpression") ||
+    options?.properties.some((property) => property.type !== "Property" || property.computed)
+  ) {
     index.incomplete = true;
     return;
   }
@@ -334,7 +331,7 @@ function collectProducerCall(
     collectKey(index, key);
     return;
   }
-  const url = literalString(node.arguments?.[0]);
+  const url = literalString(node.arguments.at(0));
   if (url === null || NOT_CANDIDATE_OPTIONS.some((name) => getObjectPropertyValue(options, name)))
     return;
   const { line } = ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
@@ -343,21 +340,20 @@ function collectProducerCall(
   index.candidates.set(url, list);
 }
 
-function memberName(node: AnyNode): string | null {
+function memberName(node: NodeOf<"MemberExpression">): string | null {
   const property = node.property;
-  if (!property) return null;
   if (property.type === "Identifier" && !node.computed) return property.name;
   return literalString(property);
 }
 
-function localArgumentValue(scope: ScriptScope, node: AnyNode): AnyNode {
+function localArgumentValue(scope: ScriptScope, node: Node | null): Node | null {
   if (node?.type !== "Identifier") return node;
   const binding = scope.references.get(node)?.resolved;
   if (binding?.defs.length !== 1 || binding.references.some((ref) => ref.isWrite() && !ref.init))
     return node;
   const definition = binding.defs[0];
-  if (definition?.type === "FunctionName") return definition.node;
-  if (definition?.type === "Variable" && definition.node.id.type === "Identifier")
+  if (definition.type === "FunctionName") return scopeNode(definition.node);
+  if (definition.type === "Variable" && definition.node.id.type === "Identifier")
     return unwrapExpression(definition.node.init);
   return node;
 }
@@ -370,7 +366,7 @@ function mayHaveKey(evidence: KeyEvidence, key: string): boolean {
   );
 }
 
-function collectKey(index: KeyEvidence, value: AnyNode) {
+function collectKey(index: KeyEvidence, value: Node) {
   const key = literalString(value);
   if (key !== null) {
     index.declared.add(key);
@@ -388,28 +384,25 @@ async function parseProducerScope(file: string, text: string): Promise<ScriptSco
     if (sfc.errors.length || sfc.descriptor.script?.src) return null;
     return analyzeVueScriptBlocks(sfc.descriptor, text);
   } catch {
+    // An unparsable producer file makes the index incomplete, which the caller reports as unknown.
     return null;
   }
 }
 
-function literalString(node: AnyNode): string | null {
+function literalString(node: Node | null | undefined): string | null {
   const value = unwrapExpression(node);
-  if (
-    (value?.type === "Literal" || value?.type === "StringLiteral") &&
-    typeof value.value === "string"
-  )
-    return value.value;
-  if (value?.type === "TemplateLiteral" && !value.expressions?.length)
-    return value.quasis?.[0]?.value?.cooked ?? null;
+  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+  if (value?.type === "TemplateLiteral" && !value.expressions.length)
+    return value.quasis.at(0)?.value.cooked ?? null;
   return null;
 }
 
 /** A template key can produce any value its fixed parts allow, so it covers consumers that fit. */
-function templatePattern(node: AnyNode): RegExp | null {
+function templatePattern(node: Node): RegExp | null {
   const value = unwrapExpression(node);
   if (value?.type !== "TemplateLiteral") return null;
-  const parts = (value.quasis ?? []).map((quasi: AnyNode) =>
-    String(quasi.value?.cooked ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+  const parts = value.quasis.map((quasi) =>
+    (quasi.value.cooked ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
   return new RegExp(`^${parts.join(".*")}$`);
 }

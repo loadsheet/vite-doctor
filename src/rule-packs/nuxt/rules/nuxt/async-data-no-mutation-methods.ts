@@ -1,4 +1,4 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import {
   FETCH_ASYNC_DATA_COMPOSABLES,
   MUTATING_METHODS,
@@ -21,7 +21,7 @@ export const asyncDataNoMutationMethods = createRule({
   create(ctx) {
     if (!fileMayCallAsyncData(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const call = getAsyncDataCall(ctx, node);
         if (!call || !FETCH_ASYNC_DATA_COMPOSABLES.has(call.name)) return;
         if (!call.method || !MUTATING_METHODS.has(call.method)) return;

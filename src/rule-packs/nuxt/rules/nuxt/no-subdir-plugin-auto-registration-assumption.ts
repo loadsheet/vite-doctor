@@ -1,7 +1,8 @@
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { unwrapExpression } from "./async-data.js";
-import { AnyNode, createRule, isExplicitPlugin } from "./shared.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
+import { createRule, isExplicitPlugin } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const noSubdirPluginAutoRegistrationAssumption = createRule({
@@ -40,26 +41,26 @@ export const noSubdirPluginAutoRegistrationAssumption = createRule({
       );
     };
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         if (hasPotentialPluginDefault(node, ctx)) reportOnce();
       },
     };
   },
 });
 
-function hasPotentialPluginDefault(program: AnyNode, ctx: RuleContext): boolean {
-  return (program.body ?? []).some((statement: AnyNode) => {
-    if (statement.exportKind === "type") return false;
+function hasPotentialPluginDefault(program: NodeOf<"Program">, ctx: RuleContext): boolean {
+  return program.body.some((statement) => {
     if (statement.type === "ExportDefaultDeclaration") {
       return !isNonPluginDefault(statement.declaration, ctx);
     }
     return (
       statement.type === "ExportNamedDeclaration" &&
-      (statement.specifiers ?? []).some(
-        (specifier: AnyNode) =>
-          specifier.exportKind !== "type" &&
-          (specifier.exported?.name ?? specifier.exported?.value) === "default" &&
-          (statement.source || !isNonPluginDefault(specifier.local, ctx)),
+      statement.exportKind !== "type" &&
+      statement.specifiers.some(
+        ({ exported, exportKind, local }) =>
+          exportKind !== "type" &&
+          (exported.type === "Literal" ? exported.value : exported.name) === "default" &&
+          (statement.source || !isNonPluginDefault(local, ctx)),
       )
     );
   });
@@ -79,7 +80,7 @@ const NON_PLUGIN_DEFAULTS = new Set([
   "UpdateExpression",
 ]);
 
-function isNonPluginDefault(expression: AnyNode, ctx: RuleContext): boolean {
+function isNonPluginDefault(expression: Node, ctx: RuleContext): boolean {
   let value = unwrapExpression(expression);
   const seen = new Set<string>();
   while (value?.type === "Identifier" && !seen.has(value.name)) {
@@ -93,7 +94,7 @@ function isNonPluginDefault(expression: AnyNode, ctx: RuleContext): boolean {
         def.isVariableDefinition &&
         !(
           def.type === "ImportBinding" &&
-          (def.parent?.importKind === "type" ||
+          (def.parent.importKind === "type" ||
             ("importKind" in def.node && def.node.importKind === "type"))
         ),
     );
@@ -109,5 +110,5 @@ function isNonPluginDefault(expression: AnyNode, ctx: RuleContext): boolean {
     }
     value = unwrapExpression(def.node.init);
   }
-  return NON_PLUGIN_DEFAULTS.has(value?.type);
+  return value !== null && NON_PLUGIN_DEFAULTS.has(value.type);
 }

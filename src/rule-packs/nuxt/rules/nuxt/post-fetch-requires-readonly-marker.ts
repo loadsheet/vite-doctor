@@ -1,4 +1,4 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import {
   FETCH_ASYNC_DATA_COMPOSABLES,
   asyncDataRuleOptions,
@@ -23,7 +23,7 @@ export const postFetchRequiresReadonlyMarker = createRule({
     if (!fileMayCallAsyncData(ctx)) return;
     const options = asyncDataRuleOptions(ctx);
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const call = getAsyncDataCall(ctx, node);
         if (!call || !FETCH_ASYNC_DATA_COMPOSABLES.has(call.name)) return;
         if (call.method !== "POST" || call.readonlyMarked || isReadonlyPath(call.path, options))
