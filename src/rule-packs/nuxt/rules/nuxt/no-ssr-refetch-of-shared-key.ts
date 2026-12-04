@@ -1,6 +1,25 @@
 import { dirname, relative, resolve } from "pathe";
-import { createRule, type RuleContext, type SourceRange } from "../../../../core/index.js";
-import { parseScript } from "../../../../core/internal/script.js";
+import type { Program } from "oxc-parser";
+import {
+  createRule,
+  type DiagnosticEvidence,
+  type NuxtProjectInfo,
+  type RuleContext,
+  type SourceRange,
+  type TemplateChildNode,
+  type TemplateRootNode,
+} from "../../../../core/index.js";
+import {
+  isFunctionNode,
+  isNode,
+  propertyIdentifier,
+  setParent,
+  walk,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { parseScriptResult } from "../../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rule declares cacheScope "none".
 import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
@@ -8,7 +27,6 @@ import { diagnostics } from "../../diagnostics.js";
 import { exportedFunctions } from "./composable-analysis.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
-import type { AnyNode } from "./shared.js";
 
 const RULE_ID = "nuxt/fetch/no-ssr-refetch-of-shared-key";
 const FETCH_CALLS = new Set(["useFetch", "useLazyFetch"]);
@@ -16,11 +34,6 @@ const ASYNC_DATA_CALLS = new Set(["useAsyncData", "useLazyAsyncData"]);
 const FACTORY_CALLS = new Set(["createUseFetch", "createUseAsyncData"]);
 const NUXT_SOURCE_RE = /^(?:#imports|#app(?:\/.*)?|nuxt\/app|nuxt)$/;
 const SCRIPT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
 // Options that feed useFetch's generated key when no explicit `key` is passed.
 const FETCH_KEY_OPTIONS = ["method", "baseURL", "query", "params", "body"];
 const CACHE_FIX =
@@ -28,20 +41,22 @@ const CACHE_FIX =
 const ALL = "*";
 const MAX_RELATED = 8;
 
+type CallNode = NodeOf<"CallExpression">;
+type ObjectNode = NodeOf<"ObjectExpression">;
 type Role = "app" | "page" | "layout" | "component" | "middleware" | "plugin";
 
 interface SourceFile {
   path: string;
   displayPath: string;
   text: string;
-  program: AnyNode;
+  program: Program;
   vue: boolean;
   setup?: { start: number; end: number };
   clientOnlyRanges: Array<[number, number]>;
   conditionalRanges: Array<[number, number]>;
   imports: Map<string, { source: string; imported: string }>;
   /** Module-level names with their initializer, null for destructured names and classes. */
-  moduleBindings: Map<string, { init: AnyNode; constant: boolean }>;
+  moduleBindings: Map<string, { init: Node | null; constant: boolean }>;
   shadowed: Set<string>;
 }
 
@@ -57,7 +72,7 @@ type Target = { nuxt: string } | { file: string; name: string } | { auto: string
 interface Factory {
   kind: "fetch" | "asyncData";
   text: string;
-  options: AnyNode;
+  options: Node | null;
   param?: string;
 }
 
@@ -74,27 +89,36 @@ interface FetchCall {
   groupKey: string;
   keyLabel: string;
   file: SourceFile;
-  node: AnyNode;
+  node: CallNode;
   callee: string;
   verdict: OptionVerdict | "unknown";
   factory?: Factory;
   composable?: string;
 }
 
+/** A call whose options could be read. */
+type KnownCall = FetchCall & { verdict: OptionVerdict };
+
+/** Which side of each branching statement a call site sits on: an if side or switch entry labels. */
+type Branches = Map<Node, boolean | number[]>;
+
 interface CallSite {
   call: FetchCall;
   file: SourceFile;
-  node: AnyNode;
+  node: CallNode;
+  app: AppFile;
   role: Role;
-  branches: Map<AnyNode, boolean | number[]>;
+  branches: Branches;
   inlineMiddleware: boolean;
   label: string;
   reachability?: string;
 }
 
+type KnownSite = CallSite & { call: KnownCall };
+
 interface Composable {
-  fn: AnyNode;
-  calls: Map<AnyNode, FetchCall>;
+  fn: FunctionNode;
+  calls: Map<Node, FetchCall>;
   written: Set<string>;
 }
 
@@ -124,7 +148,7 @@ export const noSsrRefetchOfSharedKey = createRule({
       async onWorkspaceEnd() {
         const nuxt = ctx.project.nuxt;
         if (!nuxt || nuxt.ssr === false) return;
-        await new SharedKeyAnalysis(ctx).run();
+        await new SharedKeyAnalysis(ctx, nuxt).run();
       },
     };
   },
@@ -144,17 +168,19 @@ class SharedKeyAnalysis {
   private layoutsRender = true;
   private componentRoots = new Map<string, Set<string>>();
 
-  constructor(private ctx: RuleContext) {
-    const nuxt = ctx.project.nuxt!;
+  constructor(
+    private ctx: RuleContext,
+    private nuxt: NuxtProjectInfo,
+  ) {
     const roots = new Set<string>([nuxt.appDir]);
-    for (const layer of nuxt.layers ?? [])
+    for (const layer of nuxt.layers)
       if (layer.srcDir) roots.add(resolve(ctx.project.root, layer.srcDir));
     this.roots = [...roots].sort((a, b) => b.length - a.length);
   }
 
   async run() {
     const entries = await selectScanFiles(this.ctx.project.root, {}, {}, this.ctx.project);
-    const appFiles: string[] = [];
+    const appFiles: Array<{ path: string; text: string }> = [];
     for (const entry of entries) {
       if (entry.sourceKind === "module") continue;
       if (!entry.path.endsWith(".vue") && !SCRIPT_RE.test(entry.path)) continue;
@@ -163,39 +189,39 @@ class SharedKeyAnalysis {
       if (text === undefined) continue;
       this.texts.set(entry.path, text);
       this.displayPaths.set(entry.path, entry.displayPath);
-      appFiles.push(entry.path);
+      appFiles.push({ path: entry.path, text });
     }
     this.layoutsStatic =
       ![...this.texts.values()].some((text) => text.includes("setPageLayout")) &&
-      !JSON.stringify(this.ctx.project.nuxt?.routeRules ?? {}).includes("appLayout");
-    const appVue = this.roots
-      .map((root) => resolve(root, "app.vue"))
-      .find((file) => this.texts.has(file));
-    this.layoutsRender = !appVue || /<(?:NuxtLayout|nuxt-layout)\b/.test(this.texts.get(appVue)!);
+      !JSON.stringify(this.nuxt.routeRules ?? {}).includes("appLayout");
+    const appVueText = this.roots
+      .map((root) => this.texts.get(resolve(root, "app.vue")))
+      .find((text) => text !== undefined);
+    this.layoutsRender =
+      appVueText === undefined || /<(?:NuxtLayout|nuxt-layout)\b/.test(appVueText);
 
-    for (const path of appFiles) {
-      if (!SCRIPT_RE.test(path) || !/createUse(?:Fetch|AsyncData)/.test(this.texts.get(path)!))
-        continue;
+    for (const { path, text } of appFiles) {
+      if (!SCRIPT_RE.test(path) || !/createUse(?:Fetch|AsyncData)/.test(text)) continue;
       const file = await this.load(path);
       if (file) this.collectFactories(file);
     }
-    const factoryNames = [...this.factories.keys()].map((id) => id.split("#")[1]!);
+    const factoryNames = [...this.factories.keys()].map((id) => id.split("#")[1]);
     const dataCalls = mentions([...FETCH_CALLS, ...ASYNC_DATA_CALLS, ...factoryNames]);
-    for (const path of appFiles) {
-      if (!SCRIPT_RE.test(path) || !dataCalls.test(this.texts.get(path)!)) continue;
+    for (const { path, text } of appFiles) {
+      if (!SCRIPT_RE.test(path) || !dataCalls.test(text)) continue;
       const file = await this.load(path);
       if (file) this.collectComposables(file);
     }
-    const composableNames = [...this.composables.keys()].map((id) => id.split("#")[1]!);
+    const composableNames = [...this.composables.keys()].map((id) => id.split("#")[1]);
     const callers = mentions([
       ...FETCH_CALLS,
       ...ASYNC_DATA_CALLS,
       ...factoryNames,
       ...composableNames,
     ]);
-    for (const path of appFiles) {
+    for (const { path, text } of appFiles) {
       const app = this.appFile(path);
-      if (!app || !callers.test(this.texts.get(path)!)) continue;
+      if (!app || !callers.test(text)) continue;
       const file = await this.load(path);
       if (file) this.collectCallSites(file, app);
     }
@@ -203,7 +229,8 @@ class SharedKeyAnalysis {
   }
 
   private async load(path: string): Promise<SourceFile | null> {
-    if (this.files.has(path)) return this.files.get(path)!;
+    const known = this.files.get(path);
+    if (known !== undefined) return known;
     const text = this.texts.get(path) ?? this.ctx.fs.readText(path);
     let file: SourceFile | null = null;
     if (text !== undefined) {
@@ -227,11 +254,11 @@ class SharedKeyAnalysis {
       if (rel === "app.vue") return { role: "app" };
       if (/^pages\/.+\.(?:vue|[jt]sx)$/.test(rel)) return { role: "page" };
       const layout = rel.match(/^layouts\/(.+)\.vue$/);
-      if (layout) return { role: "layout", name: layoutName(layout[1]!) };
+      if (layout) return { role: "layout", name: layoutName(layout[1]) };
       if (/^components\/.+\.vue$/.test(rel)) return { role: "component" };
       const middleware = rel.match(/^middleware\/([^/]+?)(?:\/index)?\.[cm]?[jt]s$/);
       if (middleware) {
-        const global = middleware[1]!.endsWith(".global");
+        const global = middleware[1].endsWith(".global");
         return {
           role: "middleware",
           global,
@@ -250,8 +277,8 @@ class SharedKeyAnalysis {
       if (call?.type !== "CallExpression") continue;
       const callee = calleeName(call);
       if (!callee || !FACTORY_CALLS.has(callee) || !this.isNuxt(file, callee)) continue;
-      const options = unwrap(call.arguments?.[0]) ?? null;
-      const param = FUNCTION_TYPES.has(options?.type) ? options.params?.[0] : undefined;
+      const options = unwrap(call.arguments.at(0));
+      const param = isFunctionNode(options) ? options.params.at(0) : undefined;
       this.factories.set(`${withoutExtension(file.path)}#${name}`, {
         kind: callee === "createUseFetch" ? "fetch" : "asyncData",
         text: file.text,
@@ -264,7 +291,7 @@ class SharedKeyAnalysis {
   private collectComposables(file: SourceFile) {
     for (const exported of exportedFunctions(file.program)) {
       const locals = functionLocals(exported.fn);
-      const found = new Map<AnyNode, FetchCall>();
+      const found = new Map<Node, FetchCall>();
       walkServer(guardOf, exported.fn.body, (node) => {
         if (node.type !== "CallExpression") return;
         const call = this.fetchCall(file, node, (expression) =>
@@ -284,8 +311,8 @@ class SharedKeyAnalysis {
   /** A Nuxt data call whose key does not change between calls, with its option verdict. */
   private fetchCall(
     file: SourceFile,
-    node: AnyNode,
-    constant: (node: AnyNode) => boolean,
+    node: CallNode,
+    constant: (node: Node | null | undefined) => boolean,
   ): FetchCall | null {
     const callee = calleeName(node);
     if (!callee) return null;
@@ -301,16 +328,16 @@ class SharedKeyAnalysis {
       kind = factory?.kind;
     }
     if (!kind) return null;
-    const args = node.arguments ?? [];
-    let keyNode: AnyNode;
-    let optionsNode: AnyNode;
+    const args = node.arguments;
+    let keyNode: Node | null | undefined;
+    let optionsNode: Node | undefined;
     if (kind === "fetch") {
-      optionsNode = args[1];
+      optionsNode = args.at(1);
       const options = unwrap(optionsNode);
       if (options && options.type !== "ObjectExpression") return null;
       keyNode = property(options, "key");
       if (!keyNode) {
-        if (!constant(args[0])) return null;
+        if (!constant(args.at(0))) return null;
         for (const name of FETCH_KEY_OPTIONS) {
           const value = property(options, name);
           if (value && !constant(value)) return null;
@@ -318,13 +345,13 @@ class SharedKeyAnalysis {
         if (factory && !factoryKeepsKey(factory)) return null;
       } else if (!constant(keyNode)) return null;
     } else {
-      const first = unwrap(args[0]);
-      if (FUNCTION_TYPES.has(first?.type)) {
-        optionsNode = args[1];
+      const first = unwrap(args.at(0));
+      if (isFunctionNode(first)) {
+        optionsNode = args.at(1);
       } else {
-        keyNode = args[0];
+        keyNode = args.at(0);
         if (!constant(keyNode)) return null;
-        optionsNode = args[2];
+        optionsNode = args.at(2);
       }
     }
     const literal = keyNode ? staticString(keyNode) : null;
@@ -345,13 +372,10 @@ class SharedKeyAnalysis {
   }
 
   private collectCallSites(file: SourceFile, app: AppFile) {
-    const contexts: Array<{ body: AnyNode; inlineMiddleware: boolean }> = [];
+    const contexts: Array<{ body: Walkable; inlineMiddleware: boolean }> = [];
     if (file.vue) {
       if (file.setup) {
-        const statements = (file.program.body ?? []).filter(
-          (statement: AnyNode) =>
-            statement.start >= file.setup!.start && statement.end <= file.setup!.end,
-        );
+        const statements = setupStatements(file);
         contexts.push({ body: statements, inlineMiddleware: false });
         if (app.role === "page") {
           const meta = this.readPageMeta(file, statements);
@@ -374,13 +398,14 @@ class SharedKeyAnalysis {
           branches,
           file,
           node,
-          role: context.inlineMiddleware ? ("middleware" as const) : app.role,
+          app,
+          role: context.inlineMiddleware ? "middleware" : app.role,
           inlineMiddleware: context.inlineMiddleware,
           label: siteLabel(app, context.inlineMiddleware),
-        };
+        } satisfies Omit<CallSite, "call" | "reachability">;
         const composable = this.lookup(this.composables, this.resolve(file, callee));
         if (composable) {
-          const args = booleanArguments(composable, node.arguments ?? []);
+          const args = booleanArguments(composable, node.arguments);
           walkServer(
             (test) => guardOf(test, args),
             composable.fn.body,
@@ -410,13 +435,13 @@ class SharedKeyAnalysis {
     }
   }
 
-  private readPageMeta(file: SourceFile, statements: AnyNode[]) {
-    const inline: AnyNode[] = [];
+  private readPageMeta(file: SourceFile, statements: readonly Node[]) {
+    const inline: Array<Node | null> = [];
     const meta: PageMeta = { layout: undefined, middleware: [] };
     for (const statement of statements) {
       const call = unwrap(statement.type === "ExpressionStatement" ? statement.expression : null);
       if (call?.type !== "CallExpression" || calleeName(call) !== "definePageMeta") continue;
-      const options = unwrap(call.arguments?.[0]);
+      const options = unwrap(call.arguments.at(0));
       if (options?.type !== "ObjectExpression") {
         meta.layout = null;
         continue;
@@ -425,8 +450,8 @@ class SharedKeyAnalysis {
       if (layout) {
         const value = unwrap(layout);
         meta.layout =
-          value?.type === "Literal" && value.value === false ? false : staticString(value);
-      } else if (options.properties.some((item: AnyNode) => item.type === "SpreadElement")) {
+          value.type === "Literal" && value.value === false ? false : staticString(value);
+      } else if (options.properties.some((item) => item.type === "SpreadElement")) {
         meta.layout = null;
       }
       const middleware = unwrap(property(options, "middleware"));
@@ -434,7 +459,7 @@ class SharedKeyAnalysis {
         ? middleware.elements
         : [middleware]) {
         const value = unwrap(item);
-        if (FUNCTION_TYPES.has(value?.type)) inline.push(value.body);
+        if (isFunctionNode(value)) inline.push(value.body);
         const name = value ? staticString(value) : null;
         if (name) meta.middleware.push(name);
       }
@@ -447,14 +472,8 @@ class SharedKeyAnalysis {
     const known = this.pageMeta.get(page);
     if (known) return known;
     const file = await this.load(page);
-    const statements = file?.setup
-      ? (file.program.body ?? []).filter(
-          (statement: AnyNode) =>
-            statement.start >= file.setup!.start && statement.end <= file.setup!.end,
-        )
-      : [];
     if (!file) return { layout: null, middleware: [] };
-    return this.readPageMeta(file, statements);
+    return this.readPageMeta(file, setupStatements(file));
   }
 
   private allPageMeta = false;
@@ -489,24 +508,22 @@ class SharedKeyAnalysis {
   }
 
   private autoImport(name: string): Target {
-    const nuxt = this.ctx.project.nuxt!;
-    if (!nuxt.autoImportEnabled) return null;
-    const entry = nuxt.autoImports.get(name);
+    if (!this.nuxt.autoImportEnabled) return null;
+    const entry = this.nuxt.autoImports.get(name);
     if (entry) {
       if (NUXT_SOURCE_RE.test(entry.from)) return { nuxt: entry.name };
       const path = this.resolveModule(this.ctx.project.root, entry.from);
       return path ? { file: path, name: entry.name } : null;
     }
-    return nuxt.autoImportsAuthoritative ? null : { auto: name };
+    return this.nuxt.autoImportsAuthoritative ? null : { auto: name };
   }
 
   private resolveModule(from: string, source: string): string | null {
-    const nuxt = this.ctx.project.nuxt!;
     const base = source.startsWith(".") ? dirname(from) : null;
     let path: string | null = null;
     if (base) path = resolve(base, source);
     else if (source.startsWith("/")) path = source;
-    else if (/^[~@]\//.test(source)) path = resolve(nuxt.appDir, source.slice(2));
+    else if (/^[~@]\//.test(source)) path = resolve(this.nuxt.appDir, source.slice(2));
     else if (/^(?:~~|@@)\//.test(source)) path = resolve(this.ctx.project.root, source.slice(3));
     return path ? withoutExtension(path) : null;
   }
@@ -521,9 +538,9 @@ class SharedKeyAnalysis {
     // Nuxt auto-imports from.
     const matches = [...map.entries()].filter(([id]) => {
       const [path, name] = id.split("#");
-      return name === target.auto && this.isAutoImportDir(path!);
+      return name === target.auto && this.isAutoImportDir(path);
     });
-    return matches.length === 1 ? matches[0]![1] : undefined;
+    return matches.length === 1 ? matches[0][1] : undefined;
   }
 
   private isAutoImportDir(path: string) {
@@ -538,7 +555,7 @@ class SharedKeyAnalysis {
   }
 
   private async rootsOf(site: CallSite): Promise<Set<string>> {
-    const app = this.appFile(site.file.path)!;
+    const { app } = site;
     if (site.inlineMiddleware) return new Set([`page:${site.file.path}`]);
     if (app.role === "app" || app.role === "plugin" || (app.role === "middleware" && app.global))
       return new Set([ALL]);
@@ -595,11 +612,8 @@ class SharedKeyAnalysis {
       if (rel.startsWith("..")) continue;
       const scoped = rel.startsWith("global/") ? rel.slice(7) : rel;
       const parts = scoped.split("/");
-      const fileName = parts
-        .pop()!
-        .replace(/\.vue$/, "")
-        .replace(/\.global$/, "");
-      const prefixParts = parts.flatMap((part) => splitByCase(part));
+      const fileName = parts[parts.length - 1].replace(/\.vue$/, "").replace(/\.global$/, "");
+      const prefixParts = parts.slice(0, -1).flatMap((part) => splitByCase(part));
       return componentNameSegments(fileName.toLowerCase() === "index" ? "" : fileName, prefixParts)
         .map(upperFirst)
         .join("");
@@ -626,17 +640,19 @@ class SharedKeyAnalysis {
       return `both run in ${a.file.displayPath}`;
     const [left, right] = [await this.rootsOf(a), await this.rootsOf(b)];
     if (!left.size || !right.size) return null;
-    for (const [site, roots] of [
+    const sides: Array<[CallSite, Set<string>]> = [
       [a, left],
       [b, right],
-    ] as const)
+    ];
+    for (const [site, roots] of sides)
       if (roots.has(ALL)) return `${site.file.displayPath} runs on every server render`;
     for (const root of left)
       if (right.has(root)) return `both render under ${this.describeRoot(root)}`;
-    for (const [one, other] of [
+    const ordered: Array<[Set<string>, Set<string>]> = [
       [left, right],
       [right, left],
-    ]) {
+    ];
+    for (const [one, other] of ordered) {
       for (const root of one) {
         if (!root.startsWith("page:")) continue;
         const page = root.slice(5);
@@ -650,10 +666,7 @@ class SharedKeyAnalysis {
         }
       }
     }
-    for (const [one, other] of [
-      [left, right],
-      [right, left],
-    ]) {
+    for (const [one, other] of ordered) {
       for (const layout of [...one].filter((root) => root.startsWith("layout:"))) {
         await this.loadAllPageMeta();
         for (const middleware of [...other].filter((root) => root.startsWith("middleware:"))) {
@@ -694,21 +707,20 @@ class SharedKeyAnalysis {
     for (const site of this.sites) groups.get(site.call.groupKey)?.sites.push(site);
 
     for (const group of groups.values()) {
-      if (group.calls.some((call) => call.verdict === "unknown")) continue;
-      const sites = group.sites.filter((site) => (site.call.verdict as OptionVerdict).fetches);
-      const gated = group.sites.filter(
-        (site) => (site.call.verdict as OptionVerdict).enabled !== true,
-      );
-      const unconditional = new Set<CallSite>();
+      if (!group.calls.every(isKnownCall)) continue;
+      const known = group.sites.filter(isKnownSite);
+      const sites = known.filter((site) => site.call.verdict.fetches);
+      const gated = known.filter((site) => site.call.verdict.enabled !== true);
+      const unconditional = new Set<KnownSite>();
       const reasons = new Set<string>();
-      const additional = new Map<CallSite, string[]>();
-      let conditional: { sites: CallSite[]; conditions: string[]; reason: string } | undefined;
+      const additional = new Map<KnownSite, string[]>();
+      let conditional: { sites: KnownSite[]; conditions: string[]; reason: string } | undefined;
       for (const [index, left] of sites.entries()) {
-        const leftOptions = left.call.verdict as OptionVerdict;
+        const leftOptions = left.call.verdict;
         for (let next = index + 1; next < sites.length; next++) {
-          const right = sites[next]!;
+          const right = sites[next];
           if (siteLocation(left) === siteLocation(right)) continue;
-          const rightOptions = right.call.verdict as OptionVerdict;
+          const rightOptions = right.call.verdict;
           if (leftOptions.cached && rightOptions.cached) continue;
           const reason = await this.coRendered(left, right);
           if (!reason) continue;
@@ -756,9 +768,9 @@ class SharedKeyAnalysis {
   }
 
   /** Even a caller with server/immediate disabled can install the shared entry. */
-  private async sharedEnabled(left: CallSite, right: CallSite, gated: CallSite[]) {
-    const enabled = (left.call.verdict as OptionVerdict).enabled;
-    if (enabled === false || (right.call.verdict as OptionVerdict).enabled === false) return false;
+  private async sharedEnabled(left: KnownSite, right: KnownSite, gated: KnownSite[]) {
+    const enabled = left.call.verdict.enabled;
+    if (enabled === false || right.call.verdict.enabled === false) return false;
     if (left.call === right.call && gated.every((site) => site.call === left.call)) return enabled;
     for (const candidate of gated) {
       if (left.call === right.call && candidate.call === left.call) continue;
@@ -772,21 +784,20 @@ class SharedKeyAnalysis {
     return enabled;
   }
 
-  private groupFix(calls: FetchCall[], location: (path: string, at: SourceRange) => string) {
-    const cached = calls.filter((call) => (call.verdict as OptionVerdict).cached);
+  private groupFix(calls: KnownCall[], location: (path: string, at: SourceRange) => string) {
+    const cached = calls.filter((call) => call.verdict.cached);
     const reference =
-      cached.map((call) => (call.verdict as OptionVerdict).cacheReference).find(Boolean) ??
-      "sharedSsrCachedData";
+      cached.map((call) => call.verdict.cacheReference).find(Boolean) ?? "sharedSsrCachedData";
     const introduction = cached.length
       ? `Reuse the existing getCachedData implementation as ${reference}: export/import that same function binding wherever needed. Preserve existing cache properties; if a callback is inline, extract it to this binding and replace its value without adding another property.`
       : `Define and export one shared binding, const ${reference} = ${CACHE_FIX}; import it wherever needed.`;
     const fixes = calls
       .filter((call) => {
-        const verdict = call.verdict as OptionVerdict;
+        const verdict = call.verdict;
         return !verdict.cached || verdict.cacheReference !== reference || !verdict.defer;
       })
       .map((call) => {
-        const verdict = call.verdict as OptionVerdict;
+        const verdict = call.verdict;
         const at = this.ctx.helpers.rangeFromOffsets(
           call.file.path,
           call.file.text,
@@ -802,11 +813,11 @@ class SharedKeyAnalysis {
   }
 
   private reportGroup(
-    calls: FetchCall[],
-    sites: CallSite[],
+    calls: KnownCall[],
+    sites: KnownSite[],
     reasons: string[],
     conditions: string[],
-    additional: Array<[CallSite, string[]]> = [],
+    additional: Array<[KnownSite, string[]]> = [],
   ) {
     sites.sort(
       (a, b) =>
@@ -815,9 +826,9 @@ class SharedKeyAnalysis {
         a.node.start - b.node.start,
     );
     const participating = sites.map((site) => site.call);
-    const uncached = participating.filter((call) => !(call.verdict as OptionVerdict).cached);
-    const primary = uncached.find((call) => call.composable) ?? uncached[0]!;
-    const defer = participating.every((call) => (call.verdict as OptionVerdict).defer);
+    const uncached = participating.filter((call) => !call.verdict.cached);
+    const primary = uncached.find((call) => call.composable) ?? uncached[0];
+    const defer = participating.every((call) => call.verdict.defer);
     const seen = new Set<string>();
     const firstAtLocation = (site: CallSite) => {
       const id = siteLocation(site);
@@ -889,10 +900,10 @@ class SharedKeyAnalysis {
             kind: "ast",
             file: primary.file.path,
             range,
-            summary: `${primary.callee}() ${conditions.length ? "may fetch during SSR" : "fetches during SSR"} without getCachedData${(primary.verdict as OptionVerdict).defer ? "" : " or dedupe: 'defer'"}, with a key that does not change between calls.`,
+            summary: `${primary.callee}() ${conditions.length ? "may fetch during SSR" : "fetches during SSR"} without getCachedData${primary.verdict.defer ? "" : " or dedupe: 'defer'"}, with a key that does not change between calls.`,
           },
-          ...reasons.slice(0, 4).map((reason) => ({
-            kind: "graph" as const,
+          ...reasons.slice(0, 4).map((reason): DiagnosticEvidence => ({
+            kind: "graph",
             summary: `Same server render: ${reason}.${when ? ` Refetching is possible${when}.` : ""}`,
           })),
         ],
@@ -903,10 +914,18 @@ class SharedKeyAnalysis {
 
 const ROLE_ORDER: Role[] = ["plugin", "middleware", "app", "layout", "page", "component"];
 
+function isKnownCall(call: FetchCall): call is KnownCall {
+  return call.verdict !== "unknown";
+}
+
+function isKnownSite(site: CallSite): site is KnownSite {
+  return isKnownCall(site.call);
+}
+
 function fixFor(call: FetchCall, defer: boolean, cache = CACHE_FIX): string {
   const options = defer ? `getCachedData: ${cache}` : `dedupe: 'defer' and getCachedData: ${cache}`;
   const factory = call.factory;
-  if (factory && FUNCTION_TYPES.has(factory.options?.type)) {
+  if (isFunctionNode(factory?.options)) {
     const param = factory.param ?? "defaults";
     return `Add ${defer ? "" : `dedupe: ${param}.dedupe ?? 'defer' and `}getCachedData: ${param}.getCachedData ?? (${cache}) to the server options this ${call.callee} factory returns${factory.param ? "" : ` (name its first parameter ${param})`}. Options a factory function returns override the caller's, so the ?? fallbacks keep caller overrides. Callers in one render then share the first request and its result; refresh() still fetches because its cause is not 'initial'.`;
   }
@@ -932,7 +951,7 @@ function componentNameSegments(fileName: string, prefixParts: string[]): string[
   const nameParts = [...prefixParts];
   const matched: string[] = [];
   for (let index = prefixParts.length - 1; index >= 0; index--) {
-    const part = prefixParts[index]!;
+    const part = prefixParts[index];
     matched.unshift(part.toLowerCase());
     const suffix = matched.join("/");
     if (
@@ -981,7 +1000,7 @@ function layoutName(path: string) {
 }
 
 interface OptionValue {
-  node: AnyNode;
+  node: Node;
   text: string;
 }
 
@@ -989,19 +1008,21 @@ const TRACKED_OPTIONS = new Set(["server", "immediate", "enabled", "getCachedDat
 
 function optionVerdict(
   text: string,
-  options: AnyNode,
+  options: Node | null,
   factory: Factory | undefined,
 ): OptionVerdict | "unknown" {
-  const own = readOptions({ text, node: options });
+  const own = readOptions(text, options);
   if (!own) return "unknown";
   const factoryOptions = unwrap(factory?.options);
   if (!factory || !factoryOptions) return classifyOptions(own);
-  const overrides = FUNCTION_TYPES.has(factoryOptions.type);
-  const objects = overrides ? serverReturns(factoryOptions) : [factoryOptions];
+  const overrides = isFunctionNode(factoryOptions);
+  const objects: Array<Node | null> | null = overrides
+    ? serverReturns(factoryOptions)
+    : [factoryOptions];
   if (!objects) return "unknown";
   let verdict: OptionVerdict | undefined;
   for (const object of objects.length ? objects : [null]) {
-    const defaults = readOptions({ text: factory.text, node: object });
+    const defaults = readOptions(factory.text, object);
     if (!defaults) return "unknown";
     const layers = overrides ? [own, defaults] : [defaults, own];
     const effective = new Map<string, OptionValue>();
@@ -1020,34 +1041,33 @@ function optionVerdict(
   return verdict ?? "unknown";
 }
 
-function readOptions({ node, text }: OptionValue): Map<string, OptionValue> | null {
+function readOptions(text: string, node: Node | null): Map<string, OptionValue> | null {
   const result = new Map<string, OptionValue>();
   if (!node || isUndefined(node)) return result;
   if (node.type !== "ObjectExpression") return null;
   for (const item of node.properties) {
     if (item.type === "SpreadElement") {
       const spread = unwrap(item.argument);
-      if (spread?.type !== "LogicalExpression" || spread.operator !== "&&") return null;
+      if (spread.type !== "LogicalExpression" || spread.operator !== "&&") return null;
       const guard = guardOf(spread.left);
       if (guard === "client") continue;
       if (guard !== "server") return null;
-      const nested = readOptions({ text, node: unwrap(spread.right) });
+      const nested = readOptions(text, unwrap(spread.right));
       if (!nested) return null;
       for (const [key, value] of nested) result.set(key, value);
-    } else if (item.type === "Property") {
-      const key = item.computed ? staticString(item.key) : (item.key?.name ?? item.key?.value);
-      if (key == null) return null;
+    } else {
+      const key = keyName(item);
+      if (key === null) return null;
       if (TRACKED_OPTIONS.has(key)) {
-        const value = unwrap(item.value);
-        if (!value || (item.kind && item.kind !== "init")) return null;
-        result.set(key, { text, node: value });
+        if (item.kind !== "init") return null;
+        result.set(key, { text, node: unwrap(item.value) });
       }
-    } else return null;
+    }
   }
   return result;
 }
 
-function isUndefined(node: AnyNode): boolean {
+function isUndefined(node: Node | null | undefined): boolean {
   return (
     (node?.type === "Identifier" && node.name === "undefined") ||
     (node?.type === "UnaryExpression" && node.operator === "void")
@@ -1100,32 +1120,32 @@ function flagValue(
   return `${label} (${text.slice(node.start, node.end)}) is ${flag === "immediate" ? "true" : "not false"}`;
 }
 
-function isDeferDedupe(node: AnyNode): boolean {
+function isDeferDedupe(node: Node | null | undefined): boolean {
   const value = unwrap(node);
   if (staticString(value) === "defer") return true;
   return (
     value?.type === "LogicalExpression" &&
-    ["??", "||"].includes(value.operator) &&
+    (value.operator === "??" || value.operator === "||") &&
     staticString(value.right) === "defer"
   );
 }
 
 /** Object literals a factory function returns on the server; null when one is not a literal. */
-function serverReturns(fn: AnyNode): AnyNode[] | null {
+function serverReturns(fn: FunctionNode): Array<ObjectNode | null> | null {
   const body = unwrap(fn.body);
   if (body?.type !== "BlockStatement") return body?.type === "ObjectExpression" ? [body] : null;
-  const objects: AnyNode[] = [];
-  let unknown = false;
+  const objects: Array<ObjectNode | null> = [];
+  const unresolved: Node[] = [];
   walkServer(guardOf, body.body, (node) => {
-    if (node.type === "IfStatement" && guardOf(node.test) === "mixed") unknown = true;
+    if (node.type === "IfStatement" && guardOf(node.test) === "mixed") unresolved.push(node);
     if (node.type !== "ReturnStatement") return;
     const value = unwrap(node.argument);
     if (!value || isUndefined(value)) objects.push(null);
     else if (value.type === "ObjectExpression") objects.push(value);
-    else unknown = true;
+    else unresolved.push(value);
   });
   if (completions(body, guardOf).has("normal")) objects.push(null);
-  return unknown ? null : objects;
+  return unresolved.length ? null : objects;
 }
 
 /** A factory whose server options never add a key or key-shaping option of their own. */
@@ -1135,7 +1155,7 @@ function factoryKeepsKey(factory: Factory): boolean {
   const objects =
     options.type === "ObjectExpression"
       ? [options]
-      : FUNCTION_TYPES.has(options.type)
+      : isFunctionNode(options)
         ? (serverReturns(options) ?? [])
         : [];
   return objects.every(
@@ -1144,23 +1164,25 @@ function factoryKeepsKey(factory: Factory): boolean {
 }
 
 type Guard = "client" | "server" | "mixed" | null;
-type GuardReader = (test: AnyNode) => Guard;
+type GuardReader = (test: Node | null | undefined) => Guard;
 
-function runtimeFlag(node: AnyNode): boolean | undefined {
-  if (node?.type !== "MemberExpression" || node.computed) return;
-  const { object, property } = node;
+function runtimeFlag(node: Node): boolean | undefined {
+  if (node.type !== "MemberExpression" || node.computed) return undefined;
+  const { object } = node;
   const importMeta =
-    object?.type === "MetaProperty" &&
+    object.type === "MetaProperty" &&
     object.meta.name === "import" &&
     object.property.name === "meta";
   const globalProcess =
-    object?.type === "Identifier" && object.name === "process" && !resolveLexicalBinding(object);
-  if (!importMeta && !globalProcess) return;
-  if (property?.name === "server") return true;
-  if (property?.name === "client" || property?.name === "browser") return false;
+    object.type === "Identifier" && object.name === "process" && !resolveLexicalBinding(object);
+  if (!importMeta && !globalProcess) return undefined;
+  const name = propertyIdentifier(node);
+  if (name === "server") return true;
+  if (name === "client" || name === "browser") return false;
+  return undefined;
 }
 
-function guardOf(test: AnyNode, args?: Map<AnyNode, boolean>): Guard {
+function guardOf(test: Node | null | undefined, args?: Map<Node, boolean>): Guard {
   const node = unwrap(test);
   if (!node) return null;
   if (node.type === "UnaryExpression" && node.operator === "!") {
@@ -1171,7 +1193,7 @@ function guardOf(test: AnyNode, args?: Map<AnyNode, boolean>): Guard {
     node.type === "Literal" && typeof node.value === "boolean"
       ? node.value
       : args?.size && node.type === "Identifier"
-        ? args.get(resolveLexicalBinding(node))
+        ? argumentValue(args, node)
         : runtimeFlag(node);
   if (typeof value === "boolean") return value ? "server" : "client";
   return scriptNodesOfType(node, "MemberExpression").some(
@@ -1181,7 +1203,12 @@ function guardOf(test: AnyNode, args?: Map<AnyNode, boolean>): Guard {
     : null;
 }
 
-function writtenNames(fn: AnyNode): Set<string> {
+function argumentValue(args: Map<Node, boolean>, identifier: NodeOf<"Identifier">) {
+  const binding = resolveLexicalBinding(identifier);
+  return binding ? args.get(binding) : undefined;
+}
+
+function writtenNames(fn: FunctionNode): Set<string> {
   const written = new Set<string>();
   for (const node of scriptNodesOfType(
     fn,
@@ -1191,12 +1218,14 @@ function writtenNames(fn: AnyNode): Set<string> {
     "ForInStatement",
     "ForOfStatement",
   )) {
-    const target = node.left ?? node.argument;
     if (node.type === "VariableDeclaration") {
       if (node.kind === "var")
         for (const declaration of node.declarations)
           if (declaration.init) for (const name of patternNames(declaration.id)) written.add(name);
-    } else if (target?.type === "VariableDeclaration") {
+      continue;
+    }
+    const target = node.type === "UpdateExpression" ? node.argument : node.left;
+    if (target.type === "VariableDeclaration") {
       if (target.kind === "var")
         for (const declaration of target.declarations)
           for (const name of patternNames(declaration.id)) written.add(name);
@@ -1207,13 +1236,14 @@ function writtenNames(fn: AnyNode): Set<string> {
   return written;
 }
 
-function booleanArguments(composable: Composable, args: AnyNode[]): Map<AnyNode, boolean> {
-  const known = new Map<AnyNode, boolean>();
-  const params: AnyNode[] = composable.fn.params ?? [];
+function booleanArguments(composable: Composable, args: readonly Node[]): Map<Node, boolean> {
+  const known = new Map<Node, boolean>();
+  const params = composable.fn.params;
+  const first = params.at(0);
   const runtimeParams =
-    params[0]?.type === "Identifier" && params[0].name === "this" ? params.slice(1) : params;
+    first?.type === "Identifier" && first.name === "this" ? params.slice(1) : params;
   for (const [index, param] of runtimeParams.entries()) {
-    const arg = unwrap(args[index]);
+    const arg = unwrap(args.at(index));
     if (!arg || arg.type === "SpreadElement") break;
     if (
       param.type === "Identifier" &&
@@ -1226,20 +1256,32 @@ function booleanArguments(composable: Composable, args: AnyNode[]): Map<AnyNode,
   return known;
 }
 
+/** What `walkServer` visits: a node, a statement or element list, or nothing. */
+type Walkable = Node | readonly unknown[] | null | undefined;
+
+function isList(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function withBranch(branches: Branches, node: Node, side: boolean | number[]): Branches {
+  return new Map<Node, boolean | number[]>([...branches, [node, side]]);
+}
+
 /**
  * Visits nodes that run when the body runs during SSR. Nested functions run later or not at all,
  * and branches behind a client or mixed import.meta guard may not run on the server.
  */
 function walkServer(
   readGuard: GuardReader,
-  node: AnyNode,
-  visit: (node: AnyNode, branches: Map<AnyNode, boolean | number[]>, certain: boolean) => void,
-  branches = new Map<AnyNode, boolean | number[]>(),
+  node: Walkable,
+  visit: (node: Node, branches: Branches, certain: boolean) => void,
+  branches: Branches = new Map(),
   certain = true,
 ) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const statement of node) {
+  if (!node) return;
+  if (isList(node)) {
+    for (const item of node) {
+      const statement = isNode(item) ? item : null;
       walkServer(readGuard, statement, visit, branches, certain);
       const outcomes = completions(statement, readGuard);
       if (!outcomes.has("normal")) return;
@@ -1247,7 +1289,7 @@ function walkServer(
       if (statement?.type === "SwitchStatement") {
         const continuing = switchPaths(statement, readGuard).continuing;
         if (!continuing.length) return;
-        branches = new Map([...branches, [statement, continuing]]);
+        branches = withBranch(branches, statement, continuing);
       }
       if (
         statement?.type === "IfStatement" &&
@@ -1260,46 +1302,46 @@ function walkServer(
     }
     return;
   }
-  if (typeof node.type !== "string") return;
-  if (FUNCTION_TYPES.has(node.type) || node.type === "ClassBody") return;
+  if (isFunctionNode(node) || node.type === "ClassBody") return;
   if (node.type.startsWith("TS") && !TS_EXPRESSIONS.has(node.type)) return;
   visit(node, branches, certain);
-  const walk = (child: AnyNode, reachable = certain, path = branches) =>
+  const into = (child: Walkable, reachable = certain, path = branches) =>
     walkServer(readGuard, child, visit, path, reachable);
   if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
     const guard = readGuard(node.test);
-    walk(node.test);
+    into(node.test);
     if (guard !== "client" && guard !== "mixed")
-      walk(node.consequent, certain && guard === "server", new Map([...branches, [node, true]]));
+      into(node.consequent, certain && guard === "server", withBranch(branches, node, true));
     if (guard !== "server" && guard !== "mixed")
-      walk(node.alternate, certain && guard === "client", new Map([...branches, [node, false]]));
+      into(node.alternate, certain && guard === "client", withBranch(branches, node, false));
     return;
   }
   if (node.type === "SwitchStatement") {
-    walk(node.discriminant);
+    into(node.discriminant);
     const { entries } = switchPaths(node, readGuard);
-    node.cases.forEach((item: AnyNode, index: number) => {
-      walk(item.consequent, false, new Map([...branches, [node, entries[index]!]]));
+    node.cases.forEach((item, index) => {
+      into(item.consequent, false, withBranch(branches, node, entries[index]));
     });
     return;
   }
   if (node.type === "LogicalExpression") {
     const guard = readGuard(node.left);
-    walk(node.left);
+    into(node.left);
     const rightRuns =
       (node.operator === "&&" && guard === "server") ||
       (node.operator === "||" && guard === "client");
-    if (rightRuns || guard === null) walk(node.right, certain && rightRuns);
+    if (rightRuns || guard === null) into(node.right, certain && rightRuns);
     return;
   }
   if (UNCERTAIN_STATEMENTS.has(node.type)) certain = false;
-  for (const [key, value] of Object.entries(node)) {
+  for (const key of Object.keys(node)) {
     if (key === "__doctorParent" || key === "parent" || key === "typeAnnotation") continue;
-    if (value && typeof value === "object") walk(value);
+    const value: unknown = Reflect.get(node, key);
+    if (isList(value) || isNode(value)) into(value);
   }
 }
 
-const TS_EXPRESSIONS = new Set([
+const TS_EXPRESSIONS: ReadonlySet<string> = new Set([
   "TSAsExpression",
   "TSSatisfiesExpression",
   "TSNonNullExpression",
@@ -1309,13 +1351,13 @@ const TS_EXPRESSIONS = new Set([
 
 /** Possible switch entry labels for each body and for code after the switch. */
 function switchPaths(
-  node: AnyNode,
+  node: NodeOf<"SwitchStatement">,
   readGuard: GuardReader,
 ): { entries: number[][]; continuing: number[] } {
   const entries: number[][] = [];
-  const continuing: number[] = node.cases.some((item: AnyNode) => !item.test) ? [] : [-1];
+  const continuing: number[] = node.cases.some((item) => !item.test) ? [] : [-1];
   let active: number[] = [];
-  node.cases.forEach((item: AnyNode, index: number) => {
+  node.cases.forEach((item, index) => {
     active = [...active, index];
     entries.push(active);
     const outcomes = completions(item.consequent, readGuard);
@@ -1326,7 +1368,7 @@ function switchPaths(
 }
 
 type Completion = "normal" | "break" | "exit";
-const UNCERTAIN_STATEMENTS = new Set([
+const UNCERTAIN_STATEMENTS: ReadonlySet<string> = new Set([
   "ForStatement",
   "ForOfStatement",
   "ForInStatement",
@@ -1337,13 +1379,13 @@ const UNCERTAIN_STATEMENTS = new Set([
 ]);
 
 /** Possible ways a statement finishes; nested switches consume their own breaks. */
-function completions(node: AnyNode, readGuard: GuardReader): Set<Completion> {
+function completions(node: Walkable, readGuard: GuardReader): Set<Completion> {
   if (!node) return new Set(["normal"]);
-  if (Array.isArray(node)) {
+  if (isList(node)) {
     const result = new Set<Completion>(["normal"]);
-    for (const statement of node) {
+    for (const item of node) {
       if (!result.delete("normal")) break;
-      for (const outcome of completions(statement, readGuard)) result.add(outcome);
+      for (const outcome of completions(isNode(item) ? item : null, readGuard)) result.add(outcome);
     }
     return result;
   }
@@ -1361,7 +1403,7 @@ function completions(node: AnyNode, readGuard: GuardReader): Set<Completion> {
   }
   if (node.type === "SwitchStatement") {
     const result = new Set<Completion>();
-    if (!node.cases.some((item: AnyNode) => !item.test)) result.add("normal");
+    if (!node.cases.some((item) => !item.test)) result.add("normal");
     let following = new Set<Completion>(["normal"]);
     for (const item of [...node.cases].reverse()) {
       const outcomes = completions(item.consequent, readGuard);
@@ -1374,7 +1416,7 @@ function completions(node: AnyNode, readGuard: GuardReader): Set<Completion> {
   return UNCERTAIN_STATEMENTS.has(node.type) ? new Set(["normal", "exit"]) : new Set(["normal"]);
 }
 
-function alwaysExits(node: AnyNode): boolean {
+function alwaysExits(node: Node | null | undefined): boolean {
   if (!node) return false;
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
   if (node.type === "BlockStatement") return node.body.some(alwaysExits);
@@ -1384,14 +1426,14 @@ function alwaysExits(node: AnyNode): boolean {
 }
 
 /** Whether a key or URL expression evaluates to the same value on every call of the composable. */
-function isConstant(node: AnyNode, file: SourceFile, locals: Set<string>): boolean {
+function isConstant(node: Node | null | undefined, file: SourceFile, locals: Set<string>): boolean {
   const value = unwrap(node);
   if (!value) return false;
   switch (value.type) {
     case "Literal":
       return true;
     case "TemplateLiteral":
-      return value.expressions.every((item: AnyNode) => isConstant(item, file, locals));
+      return value.expressions.every((item) => isConstant(item, file, locals));
     case "BinaryExpression":
       return isConstant(value.left, file, locals) && isConstant(value.right, file, locals);
     case "MemberExpression":
@@ -1407,12 +1449,13 @@ function isConstant(node: AnyNode, file: SourceFile, locals: Set<string>): boole
       const init = unwrap(binding.init);
       return (
         binding.constant &&
-        ["Literal", "TemplateLiteral", "ObjectExpression", "ArrayExpression"].includes(init?.type)
+        init !== null &&
+        ["Literal", "TemplateLiteral", "ObjectExpression", "ArrayExpression"].includes(init.type)
       );
     }
     case "ObjectExpression":
       return value.properties.every(
-        (item: AnyNode) =>
+        (item) =>
           item.type === "Property" && !item.computed && isConstant(item.value, file, locals),
       );
     default:
@@ -1420,60 +1463,74 @@ function isConstant(node: AnyNode, file: SourceFile, locals: Set<string>): boole
   }
 }
 
-function functionLocals(fn: AnyNode): Set<string> {
+function functionLocals(fn: FunctionNode): Set<string> {
   const names = new Set<string>();
-  const visit = (node: AnyNode) => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) return node.forEach(visit);
-    if (typeof node.type !== "string") return;
-    if (FUNCTION_TYPES.has(node.type))
-      for (const param of node.params ?? [])
-        for (const name of patternNames(param)) names.add(name);
+  walk(fn, (node) => {
+    if (isFunctionNode(node))
+      for (const param of node.params) for (const name of patternNames(param)) names.add(name);
     if (node.type === "VariableDeclarator")
       for (const name of patternNames(node.id)) names.add(name);
-    for (const [key, value] of Object.entries(node))
-      if (key !== "__doctorParent" && key !== "parent" && value && typeof value === "object")
-        visit(value);
-  };
-  visit(fn);
+  });
   return names;
 }
 
-function property(object: AnyNode, name: string): AnyNode {
+/** The name a property key spells; null for a computed key that is not a static string. */
+function keyName(item: NodeOf<"Property">): string | null {
+  if (item.computed) return staticString(item.key);
+  const { key } = item;
+  if (key.type === "Identifier") return key.name;
+  return key.type === "Literal" ? String(key.value) : null;
+}
+
+/** The value of the last `name` property in an object literal; a getter or setter gives itself. */
+function property(object: Node | null | undefined, name: string): Node | null {
   if (object?.type !== "ObjectExpression") return null;
-  let found: AnyNode = null;
-  for (const item of object.properties ?? []) {
+  let found: Node | null = null;
+  for (const item of object.properties) {
     if (item.type !== "Property") continue;
-    const key = item.computed ? staticString(item.key) : (item.key?.name ?? item.key?.value);
-    if (key === name) found = item.kind === "init" || !item.kind ? (item.value ?? null) : item;
+    if (keyName(item) === name) found = item.kind === "init" ? item.value : item;
   }
   return found;
 }
 
-function staticString(node: AnyNode): string | null {
+function staticString(node: Node | null | undefined): string | null {
   const value = unwrap(node);
   if (value?.type === "Literal" && typeof value.value === "string") return value.value;
   if (value?.type === "TemplateLiteral" && value.expressions.length === 0)
-    return value.quasis[0]?.value?.cooked ?? null;
+    return value.quasis.at(0)?.value.cooked ?? null;
   return null;
 }
 
-function calleeName(call: AnyNode): string | null {
+/** The identifier a call names, through type syntax, parentheses and awaits; `a.b()` has none. */
+function calleeName(call: CallNode): string | null {
   const callee = unwrap(call.callee);
-  return callee?.type === "Identifier" ? callee.name : null;
+  return callee.type === "Identifier" ? callee.name : null;
 }
 
-function unwrap(node: AnyNode): AnyNode {
+/** Strips type syntax, parentheses, optional chains and awaits. */
+function unwrap(node: Node): Node;
+function unwrap(node: Node | null | undefined): Node | null;
+function unwrap(node: Node | null | undefined): Node | null {
   let current = node;
-  while (
-    current &&
-    (TS_EXPRESSIONS.has(current.type) ||
-      current.type === "ParenthesizedExpression" ||
-      current.type === "ChainExpression" ||
-      current.type === "AwaitExpression")
-  )
-    current = current.expression ?? current.argument;
-  return current ?? null;
+  while (current) {
+    switch (current.type) {
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSNonNullExpression":
+      case "TSTypeAssertion":
+      case "TSInstantiationExpression":
+      case "ParenthesizedExpression":
+      case "ChainExpression":
+        current = current.expression;
+        break;
+      case "AwaitExpression":
+        current = current.argument;
+        break;
+      default:
+        return current;
+    }
+  }
+  return null;
 }
 
 function withoutExtension(path: string) {
@@ -1484,78 +1541,96 @@ function insideClientOnly(file: SourceFile, offset: number) {
   return file.clientOnlyRanges.some(([start, end]) => offset >= start && offset < end);
 }
 
+/** The statements of an SFC's `<script setup>` block. */
+function setupStatements(file: SourceFile): Program["body"] {
+  const { setup } = file;
+  if (!setup) return [];
+  return file.program.body.filter(
+    (statement) => statement.start >= setup.start && statement.end <= setup.end,
+  );
+}
+
 /** The body of the default-exported route middleware or plugin setup function. */
-function defaultExportBody(file: SourceFile, role: Role): AnyNode {
+function defaultExportBody(file: SourceFile, role: Role): Node | null {
   if (role !== "middleware" && role !== "plugin") return null;
-  for (const statement of file.program.body ?? []) {
+  for (const statement of file.program.body) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
-    let value = unwrap(statement.declaration);
-    if (value?.type === "Identifier") value = unwrap(file.moduleBindings.get(value.name)?.init);
+    let value: Node | null = unwrap(statement.declaration);
+    if (value.type === "Identifier") value = unwrap(file.moduleBindings.get(value.name)?.init);
     const define = role === "middleware" ? "defineNuxtRouteMiddleware" : "defineNuxtPlugin";
     if (value?.type === "CallExpression" && calleeName(value) === define)
-      value = unwrap(value.arguments?.[0]);
+      value = unwrap(value.arguments.at(0));
     if (role === "plugin" && value?.type === "ObjectExpression")
       value = unwrap(property(value, "setup"));
-    return FUNCTION_TYPES.has(value?.type) ? value.body : null;
+    return isFunctionNode(value) ? value.body : null;
   }
   return null;
 }
 
 /** The body of an Options API `setup()` in an SFC's default export. */
-function optionsSetup(file: SourceFile): AnyNode {
-  for (const statement of file.program.body ?? []) {
+function optionsSetup(file: SourceFile): Node | null {
+  for (const statement of file.program.body) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     if (file.setup && statement.start >= file.setup.start) continue;
-    let value = unwrap(statement.declaration);
-    if (value?.type === "CallExpression" && calleeName(value) === "defineComponent")
-      value = unwrap(value.arguments?.[0]);
+    let value: Node | null = unwrap(statement.declaration);
+    if (value.type === "CallExpression" && calleeName(value) === "defineComponent")
+      value = unwrap(value.arguments.at(0));
     const setup = unwrap(property(value, "setup"));
-    return FUNCTION_TYPES.has(setup?.type) ? setup.body : null;
+    return isFunctionNode(setup) ? setup.body : null;
   }
   return null;
 }
 
 function parseTs(path: string, text: string): SourceFile | null {
-  const program = parseScript(path, text);
+  const program = parseScriptResult(path, text).ast;
   return program ? describe(path, text, program, false) : null;
 }
 
-async function parseVue(path: string, text: string): Promise<SourceFile | null> {
+const EMPTY_PROGRAM: Program = {
+  type: "Program",
+  start: 0,
+  end: 0,
+  body: [],
+  sourceType: "module",
+  hashbang: null,
+};
+
+async function parseVue(path: string, text: string): Promise<SourceFile> {
   const sfc = await parseSfcFile(path, text);
-  const descriptor = sfc.descriptor as any;
-  const program = parseVueScripts(path, descriptor, text) ?? { type: "Program", body: [] };
+  const { descriptor } = sfc;
+  const program = parseVueScripts(path, descriptor, text) ?? EMPTY_PROGRAM;
   const file = describe(path, text, program, true);
   const setup = descriptor.scriptSetup?.loc;
   if (setup) file.setup = { start: setup.start.offset, end: setup.end.offset };
-  const visit = (node: any) => {
-    if (!node || typeof node !== "object") return;
+  const visit = (node: TemplateRootNode | TemplateChildNode) => {
     if (node.type === 1 && /^(?:ClientOnly|client-only)$/.test(node.tag))
       file.clientOnlyRanges.push([node.loc.start.offset, node.loc.end.offset]);
     // Conditional template edges do not prove co-rendering; exclude their descendants too.
     if (
       node.type === 1 &&
-      node.props?.some(
-        (prop: any) => prop.type === 7 && ["if", "else-if", "else"].includes(prop.name),
-      )
+      node.props.some((prop) => prop.type === 7 && ["if", "else-if", "else"].includes(prop.name))
     )
       file.conditionalRanges.push([node.loc.start.offset, node.loc.end.offset]);
-    for (const child of node.children ?? []) visit(child);
+    if (node.type === 0 || node.type === 1) for (const child of node.children) visit(child);
   };
-  visit(sfc.getTemplateAst());
+  const template = sfc.getTemplateAst();
+  if (template) visit(template);
   return file;
 }
 
-function describe(path: string, text: string, program: AnyNode, vue: boolean): SourceFile {
+function describe(path: string, text: string, program: Program, vue: boolean): SourceFile {
   const imports = new Map<string, { source: string; imported: string }>();
-  const moduleBindings = new Map<string, { init: AnyNode; constant: boolean }>();
-  for (const statement of program.body ?? []) {
+  const moduleBindings = new Map<string, { init: Node | null; constant: boolean }>();
+  for (const statement of program.body) {
     if (statement.type === "ImportDeclaration") {
       if (statement.importKind === "type") continue;
-      for (const specifier of statement.specifiers ?? []) {
-        if (specifier.importKind === "type" || !specifier.local?.name) continue;
+      for (const specifier of statement.specifiers) {
+        if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
         const imported =
           specifier.type === "ImportSpecifier"
-            ? (specifier.imported?.name ?? specifier.imported?.value)
+            ? specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : specifier.imported.value
             : specifier.type === "ImportDefaultSpecifier"
               ? "default"
               : "*";
@@ -1572,33 +1647,25 @@ function describe(path: string, text: string, program: AnyNode, vue: boolean): S
     if (declaration?.type === "ClassDeclaration" && declaration.id)
       moduleBindings.set(declaration.id.name, { init: null, constant: true });
     if (declaration?.type === "VariableDeclaration") {
-      for (const declarator of declaration.declarations ?? []) {
-        const init = declarator.id.type === "Identifier" ? (declarator.init ?? null) : null;
+      for (const declarator of declaration.declarations) {
+        const init = declarator.id.type === "Identifier" ? declarator.init : null;
         for (const name of patternNames(declarator.id))
           moduleBindings.set(name, { init, constant: declaration.kind === "const" });
       }
     }
   }
   const shadowed = new Set<string>();
-  const visit = (node: AnyNode, parent: AnyNode) => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) return node.forEach((child) => visit(child, parent));
-    if (typeof node.type !== "string") return;
-    Object.defineProperty(node, "__doctorParent", { value: parent, configurable: true });
-    if (FUNCTION_TYPES.has(node.type)) {
-      if (node.id?.name) shadowed.add(node.id.name);
-      for (const param of node.params ?? [])
-        for (const name of patternNames(param)) shadowed.add(name);
+  walk(program, (node, parent) => {
+    if (parent) setParent(node, parent);
+    if (isFunctionNode(node)) {
+      if (node.id) shadowed.add(node.id.name);
+      for (const param of node.params) for (const name of patternNames(param)) shadowed.add(name);
     }
     if (node.type === "VariableDeclarator")
       for (const name of patternNames(node.id)) shadowed.add(name);
     if (node.type === "CatchClause")
       for (const name of patternNames(node.param)) shadowed.add(name);
-    for (const [key, value] of Object.entries(node))
-      if (key !== "__doctorParent" && key !== "parent" && value && typeof value === "object")
-        visit(value, node);
-  };
-  visit(program.body, program);
+  });
   return {
     path,
     displayPath: path,
