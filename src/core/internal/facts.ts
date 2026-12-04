@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { relative } from "pathe";
 import type {
   DoctorHelpers,
@@ -404,7 +405,8 @@ function createFileFacts(
     session.helpers.rangeFromOffsets(file.path, text, start, end);
   const component =
     sfc && (scriptAst || templateAst)
-      ? createComponentFactsCollector(sfc.descriptor, scriptAst, rangeOf)
+      ? // Boundary: `SourceFileHandle["sfc"].descriptor` is `unknown`; `parseSfcFile` builds it with compiler-sfc.
+        createComponentFactsCollector(sfc.descriptor as SFCDescriptor, scriptAst, rangeOf)
       : undefined;
 
   if (scriptAst) {

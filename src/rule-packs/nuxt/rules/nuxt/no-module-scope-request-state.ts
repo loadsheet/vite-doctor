@@ -177,7 +177,7 @@ function isRequestScopedValue(
       (node.type === "CallExpression" && isRequestScopedCall(node, bindingOf, key)),
     asyncCallBinding: bindingOf,
     isSkippedOperation: isSkippedBySsrFlag,
-    isRequestEffect: (node) => {
+    isRequestEffect: (node: AnyNode) => {
       let target = unwrapExpression(node.left ?? node.argument, TYPE_AND_PARENS);
       while (target?.type === "MemberExpression")
         target = unwrapExpression(target.object, TYPE_AND_PARENS);

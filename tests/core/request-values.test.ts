@@ -59,7 +59,11 @@ test("traces a shared menu initializer once at the same depth", async () => {
       maxDepth: 8,
       isSource(node) {
         if (node.type === "Literal" && node.value === 1) leafVisits++;
-        return node.type === "CallExpression" && node.callee.name === "useCookie";
+        return (
+          node.type === "CallExpression" &&
+          node.callee.type === "Identifier" &&
+          node.callee.name === "useCookie"
+        );
       },
     },
   );
@@ -75,7 +79,10 @@ const nested = shared
 const rendered = [nested, shared]`,
     {
       maxDepth: 2,
-      isSource: (node) => node.type === "CallExpression" && node.callee.name === "useCookie",
+      isSource: (node) =>
+        node.type === "CallExpression" &&
+        node.callee.type === "Identifier" &&
+        node.callee.name === "useCookie",
     },
   );
   expect(traced).toBe(true);
