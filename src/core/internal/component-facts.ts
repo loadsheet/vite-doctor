@@ -1,7 +1,7 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { Program } from "oxc-parser";
 
-import type { Node } from "../ast.js";
+import { propertyKey, TYPE_AND_PARENS, unwrapExpression, type Node } from "../ast.js";
 import type { ComponentFacts, SourceRange, TemplateRootNode } from "../primitives.js";
 import { bindingExpression, objectMayBind } from "./component-facts-bindings.js";
 import { callsIdentifier } from "./component-facts-props.js";
@@ -111,20 +111,12 @@ export function createComponentFactsCollector(
 
 /** Whether a `defineRouteRules()` argument may set `ssr` to anything but `true`. */
 function inlineRouteRulesMayDisableSsr(argument: Node | undefined): boolean {
-  let rules = argument;
-  while (
-    rules?.type === "TSAsExpression" ||
-    rules?.type === "TSSatisfiesExpression" ||
-    rules?.type === "ParenthesizedExpression"
-  )
-    rules = rules.expression;
+  const rules = unwrapExpression(argument, TYPE_AND_PARENS);
   if (rules?.type !== "ObjectExpression") return true;
   for (const property of rules.properties.toReversed()) {
     if (property.type === "SpreadElement") return true;
-    const { key } = property;
-    if (property.computed && key.type !== "Literal") return true;
-    const name =
-      key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined;
+    const name = propertyKey(property.key, property.computed);
+    if (name === undefined && property.computed && property.key.type !== "Literal") return true;
     if (name === "ssr") {
       const { value } = property;
       return !(value.type === "Literal" && value.value === true);
