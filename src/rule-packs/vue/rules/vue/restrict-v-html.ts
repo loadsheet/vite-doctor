@@ -7,7 +7,7 @@ import type {
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
 import { walkTemplate } from "../../../../core/internal/template.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
-import { HtmlSourceTracer, type HtmlSource, type TemplateLocals } from "./html-source.js";
+import { HtmlSourceTracer, type HtmlSource, type TemplateLocals } from "./html-source/index.js";
 import { createRule } from "./shared.js";
 import type { Node } from "../../../../core/ast.js";
 
