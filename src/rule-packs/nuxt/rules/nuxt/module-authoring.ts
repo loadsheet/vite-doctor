@@ -1,7 +1,7 @@
 import { resolve } from "pathe";
 import type { NuxtModuleDefinition, RuleContext, RuleFileSystem } from "../../../../core/index.js";
 import type { ObjectProperty } from "oxc-parser";
-import { isNodeOf, type TypedOr } from "../../../../core/ast.js";
+import { isNodeOf, propertyName } from "../../../../core/ast.js";
 import { toPosixPath } from "./shared.js";
 
 export { findDefaultNuxtModuleDefinition } from "../../../../core/internal/nuxt-module-inventory.js";
@@ -60,26 +60,11 @@ export function pathExistsFrom(fs: RuleFileSystem, base: string, path: string): 
   return RESOLVABLE_EXTENSIONS.some((extension) => fs.exists(resolve(target, `index${extension}`)));
 }
 
-export function staticStringValue(node: unknown): string | undefined {
-  if (isNodeOf(node, "Literal")) return typeof node.value === "string" ? node.value : undefined;
-  if (!isNodeOf(node, "TemplateLiteral") || node.expressions.length > 0) return undefined;
-  const quasi = node.quasis.length === 1 ? node.quasis.at(0) : undefined;
-  return quasi && (quasi.value.cooked ?? quasi.value.raw);
-}
-
-function propertyKeyName(property: ObjectProperty): string | undefined {
-  if (property.computed) return undefined;
-  const key = property.key;
-  if (key.type === "Identifier") return key.name;
-  return staticStringValue(key);
-}
-
-/** The property `name` of object `object`. Untyped (`AnyNode`) input keeps `any`. */
-export function findProperty<T>(object: T, name: string): TypedOr<T, ObjectProperty | undefined>;
+/** The property `name` of object `object`. */
 export function findProperty(object: unknown, name: string): ObjectProperty | undefined {
   if (!isNodeOf(object, "ObjectExpression")) return undefined;
   for (const property of object.properties)
-    if (property.type === "Property" && propertyKeyName(property) === name) return property;
+    if (property.type === "Property" && propertyName(property) === name) return property;
   return undefined;
 }
 

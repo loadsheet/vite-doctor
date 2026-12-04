@@ -1,9 +1,13 @@
-import { propertyName, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import {
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  staticString,
+} from "../../../core/ast.js";
 import { basename, isAbsolute, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import { configFiles } from "../../nitro/rules/nitro-static-config.js";
-import { staticString } from "./nuxt/import-boundaries.js";
 import {
   exportedConfigObject,
   objectExpression,

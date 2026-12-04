@@ -1,3 +1,4 @@
+import { staticString } from "../../../../core/ast.js";
 import type { Expression } from "oxc-parser";
 import { relative } from "pathe";
 import { gte, valid } from "semver";
@@ -18,7 +19,6 @@ import {
   resolveSpecifier,
   rootLayer,
   sideOf,
-  staticString,
   type BoundaryFile,
   type LayerDirs,
 } from "./import-boundaries.js";

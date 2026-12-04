@@ -8,7 +8,6 @@ import {
   isRelativePath,
   moduleDefinitionScope,
   pathExistsFrom,
-  staticStringValue,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
@@ -17,6 +16,7 @@ import {
   TYPE_AND_PARENS,
   type Node,
   moduleExportName,
+  staticString,
 } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/resolve-runtime-paths";
@@ -204,7 +204,7 @@ function pathLiterals(
       : [];
   });
   return candidates.flatMap(({ literal, option }) => {
-    const text = staticStringValue(literal);
+    const text = staticString(literal);
     return literal && text !== undefined && isRelativePath(text)
       ? [{ literal, value: text, option }]
       : [];

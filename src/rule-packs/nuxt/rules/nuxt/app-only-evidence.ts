@@ -11,14 +11,19 @@ import {
   readStaticConfigOptions,
   type StaticConfigOption,
 } from "../../../nitro/rules/nitro-static-config.js";
-import { moduleExportName, walk, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  moduleExportName,
+  staticString,
+  walk,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
 import {
   isInside,
   layerFor,
   resolveSpecifier,
   sideOf,
-  staticString,
   type BoundaryFile,
   type LayerDirs,
 } from "./import-boundaries.js";
