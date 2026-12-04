@@ -78,6 +78,7 @@ export default defineConfig({
           "src/rule-packs/design-system/**/*.ts",
           "src/rule-packs/h3/**/*.ts",
           "src/rule-packs/mcp/**/*.ts",
+          "src/rule-packs/nuxt/{diagnostics,index,rules/index,rules/nuxt,rules/nuxt/{index,async-data,async-data/*,nuxt-config-ast,file-classification,client-only-files,app-source-directory,module-scope-state,runtime-branches,nuxt-app-binding,routing-bindings,import-boundaries,module-authoring,page-structure,component-mounts,component-layout-targets}}.ts",
           "src/rule-packs/nitro/**/*.ts",
           "src/rule-packs/package/**/*.ts",
           "src/rule-packs/pinia/**/*.ts",
@@ -114,6 +115,19 @@ export default defineConfig({
                 },
               ],
             },
+          ],
+        },
+      },
+      {
+        // Typed, but re-exports `AnyNode` for the Nuxt rules that still import it from here.
+        files: ["src/rule-packs/nuxt/rules/nuxt/shared.ts"],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-type-assertion": "error",
+          "typescript/no-unnecessary-condition": "error",
+          "no-restricted-imports": [
+            "error",
+            { paths: ruleFileImports, patterns: [untrackedReadHelpers] },
           ],
         },
       },
