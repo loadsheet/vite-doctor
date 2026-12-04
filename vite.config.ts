@@ -68,7 +68,10 @@ export default defineConfig({
         files: [
           "src/core/ast.ts",
           "src/core/internal/doctor-helpers.ts",
+          "src/core/internal/rule-runner.ts",
+          "src/core/internal/script.ts",
           "src/core/internal/script-index.ts",
+          "src/core/internal/script-scope.ts",
           "src/rule-packs/design-system/**/*.ts",
           "src/rule-packs/h3/**/*.ts",
           "src/rule-packs/mcp/**/*.ts",

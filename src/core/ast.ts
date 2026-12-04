@@ -253,9 +253,7 @@ export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable
 
 /** A scope's program. oxc parsed it, so it has the oxc node types. */
 export function scopeProgram(scope: ScriptScope): Program {
-  // Boundary: ScriptScope types `ast` as any.
-  const program: Program = scope.ast;
-  return program;
+  return scope.ast;
 }
 
 /**

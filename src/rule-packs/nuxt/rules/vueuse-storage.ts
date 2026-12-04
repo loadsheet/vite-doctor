@@ -424,7 +424,8 @@ async function storeKeysReachRender(
           ("name" in definition.node.imported
             ? definition.node.imported.name
             : definition.node.imported.value) === exported;
-      if (matches && keys.some((key) => isRenderedTemplateName(consumer, node.id.name, key)))
+      const name = node.id.name;
+      if (matches && keys.some((key) => isRenderedTemplateName(consumer, name, key)))
         rendered = true;
     });
     if (rendered) return true;
