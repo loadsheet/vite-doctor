@@ -712,15 +712,18 @@ export class RemovedRuntimeEvidenceActivationError extends Error {
   }
 }
 
+// A Rule Pack written in plain JavaScript can leave out `presets` or the preset the types require.
+function hasRecommendedPreset(presets: Partial<RulePack["presets"]> | undefined): boolean {
+  return Boolean(presets?.recommended?.length);
+}
+
 export function defineRulePack(pack: RulePack): RulePack {
   if (pack.activation && "runtimeEvidence" in pack.activation) {
     throw new RemovedRuntimeEvidenceActivationError(
       `Rule Pack "${pack.name}" uses the removed activation.runtimeEvidence hook. Use Project Inventory activation (such as packages or runtimes) or set activation: false and select a Preset explicitly. To check a running MCP server, run npx is-mcp-ok <url>.`,
     );
   }
-  // A Rule Pack written in plain JavaScript can leave out the preset the types require.
-  const presets: Partial<RulePack["presets"]> = pack.presets;
-  if (!presets.recommended?.length) {
+  if (!hasRecommendedPreset(pack.presets)) {
     throw doctorInternalDiagnostics.DOC0015({ pack: pack.name });
   }
   for (const code of Object.keys(pack.diagnostics?.docsByCode ?? {})) {
