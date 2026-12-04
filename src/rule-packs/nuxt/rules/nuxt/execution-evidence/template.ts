@@ -6,12 +6,12 @@ import type {
   TemplateRootNode,
 } from "../../../../../core/index.js";
 import {
-  type AnyNode,
   templateDirectiveBindings,
   templateExpressionReferences,
   TemplateNodeType,
 } from "../../../../../core/rule-authoring.js";
-import { parentOf } from "../../../../../core/ast.js";
+import { type Node, type NodeOf, parentOf } from "../../../../../core/ast.js";
+import { memberKeyValue } from "./bindings.js";
 import { EMPTY_BRANCHES } from "./initial-values.js";
 
 const TEMPLATE_DIRECTIVE_RE_G = /[@:]\w+(?:\.[\w.]+)?\s*=\s*["']([^"']+)["']/g;
@@ -33,13 +33,18 @@ const RENDERED_DIRECTIVES = new Set([
 
 const renderedReferenceCache = new WeakMap<
   TemplateRootNode | ReadonlySet<TemplateElementNode>,
-  AnyNode[]
+  NodeOf<"Identifier">[]
 >();
 
-// The expression containers stand in for template positions that consume a value.
-const templateContainers = new WeakMap<AnyNode, AnyNode>();
+// What a template expression sits in, for the positions that consume its value.
+type TemplateContainer =
+  | { type: "VExpressionContainer"; expression: Node }
+  | { type: "VForExpression"; right: Node };
 
-export function templateParent(node: AnyNode): AnyNode {
+// The expression containers stand in for template positions that consume a value.
+const templateContainers = new WeakMap<Node, TemplateContainer>();
+
+export function templateParent(node: Node): Node | TemplateContainer | undefined {
   return parentOf(node) ?? templateContainers.get(node);
 }
 
@@ -57,7 +62,7 @@ export function isRenderedTemplateName(
     return (
       parent?.type === "MemberExpression" &&
       parent.object === reference &&
-      (parent.computed ? parent.property?.value : parent.property?.name) === member
+      memberKeyValue(parent) === member
     );
   });
 }
@@ -67,16 +72,16 @@ export function getRenderedReferences(
   ctx: RuleContext,
   inactive = EMPTY_BRANCHES,
   root = ctx.file.templateAst,
-): AnyNode[] {
+): NodeOf<"Identifier">[] {
   if (!root) return [];
   const key = inactive.size ? inactive : root;
   const cached = renderedReferenceCache.get(key);
   if (cached) return cached;
-  const references: AnyNode[] = [];
+  const references: NodeOf<"Identifier">[] = [];
   const collect = (
     expression: TemplateExpressionNode | undefined,
     locals: Set<string>,
-    container: (expression: AnyNode) => AnyNode,
+    container: (expression: Node) => TemplateContainer,
   ) => {
     const ast = expression && ctx.helpers.parseTemplateExpression(expression);
     if (!ast) return;
@@ -84,7 +89,7 @@ export function getRenderedReferences(
     for (const { id, mode } of templateExpressionReferences(ast))
       if (mode !== "w" && !locals.has(id.name)) references.push(id);
   };
-  const expressionContainer = (expression: AnyNode) => ({
+  const expressionContainer = (expression: Node): TemplateContainer => ({
     type: "VExpressionContainer",
     expression,
   });
@@ -134,10 +139,13 @@ export function getRenderedReferences(
 
 export function getTemplateBlock(ctx: RuleContext) {
   return (
-    ctx.file.sfc?.descriptor as
-      | { template?: { content: string; loc: { start: { offset: number } } } }
-      | undefined
-  )?.template;
+    // The handle types the descriptor as unknown; this reads only the template block's text and offset.
+    (
+      ctx.file.sfc?.descriptor as
+        | { template?: { content: string; loc: { start: { offset: number } } } }
+        | undefined
+    )?.template
+  );
 }
 
 export const CLIENT_ONLY_TAGS: ReadonlySet<string> = new Set(["ClientOnly", "client-only"]);
@@ -242,7 +250,7 @@ export function getTemplateBoundIdentifiers(ctx: RuleContext): Set<string> {
   if (cached) return cached;
   const set = new Set<string>();
   for (const match of getTemplateSource(ctx).matchAll(TEMPLATE_DIRECTIVE_RE_G)) {
-    for (const id of (match[1] ?? "").matchAll(IDENT_RE_G)) set.add(id[0]);
+    for (const id of match[1].matchAll(IDENT_RE_G)) set.add(id[0]);
   }
   ctx.cache.set(key, set);
   return set;

@@ -1,13 +1,28 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
-import { resolveLocalBinding, UNBOUNDED_REFERENCE } from "./bindings.js";
+import type { Expression } from "oxc-parser";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
+import {
+  memberKeyValue,
+  type Parents,
+  propertyKeyValue,
+  resolveLocalBinding,
+  UNBOUNDED_REFERENCE,
+} from "./bindings.js";
 import { memoizeAnalysis, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { hasPriorAliasWrite } from "./returns.js";
 import { patternPath } from "./projection.js";
 
+type LiteralValue = NodeOf<"Literal">["value"] | undefined;
+type CallNode = NodeOf<"CallExpression">;
+
 export function isUndefinedValue(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  scope = node,
+  node: Node | null | undefined,
+  parents: Parents,
+  scope: Node | null | undefined = node,
 ): boolean {
   return (
     !node ||
@@ -18,24 +33,24 @@ export function isUndefinedValue(
   );
 }
 
-export function constructorReturnsPrimitive(
-  value: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-): boolean {
+export function constructorReturnsPrimitive(value: Node, parents: Parents): boolean {
   if (isUndefinedValue(value, parents)) return true;
   if (value.type === "BinaryExpression" && value.operator === "in") {
     const right = unwrapExpression(value.right);
-    if (right?.type === "Literal" && !right.regex) return false;
+    if (right.type === "Literal" && !("regex" in right)) return false;
   }
   if (
-    ["BinaryExpression", "UnaryExpression", "UpdateExpression", "TemplateLiteral"].includes(
-      value.type,
-    )
+    value.type === "BinaryExpression" ||
+    value.type === "UnaryExpression" ||
+    value.type === "UpdateExpression" ||
+    value.type === "TemplateLiteral"
   )
     return true;
-  if (value.type === "Literal") return !value.regex;
-  if (value.type === "SequenceExpression")
-    return constructorReturnsPrimitive(value.expressions.at(-1), parents);
+  if (value.type === "Literal") return !("regex" in value);
+  if (value.type === "SequenceExpression") {
+    const last = value.expressions.at(-1);
+    return !last || constructorReturnsPrimitive(last, parents);
+  }
   if (value.type === "AssignmentExpression" && value.operator === "=")
     return constructorReturnsPrimitive(value.right, parents);
   if (value.type === "LogicalExpression") {
@@ -69,38 +84,48 @@ export function constructorReturnsPrimitive(
   return false;
 }
 
-function staticPrimitiveValue(node: AnyNode, parents: WeakMap<AnyNode, AnyNode>) {
+function staticPrimitiveValue(
+  node: Node,
+  parents: Parents,
+): { known: boolean; value: LiteralValue } {
   const value = unwrapExpression(node);
   if (isUndefinedValue(value, parents)) return { known: true, value: undefined };
-  if (value?.type === "Literal" && !value.regex) return { known: true, value: value.value };
+  if (value.type === "Literal" && !("regex" in value)) return { known: true, value: value.value };
   return { known: false, value: undefined };
 }
 
+// A literal that stands for the `0` index a callback receives; each call makes its own, as
+// memoized analyses compare nodes by identity.
+function zeroLiteral(): NodeOf<"Literal"> {
+  // Synthetic: consumers read only `type` and `value`, so it has no source span.
+  return { type: "Literal", value: 0 } as NodeOf<"Literal">;
+}
+
 export function parameterValue(
-  pattern: AnyNode,
-  fn: AnyNode,
-  call: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  pattern: Node,
+  fn: FunctionNode,
+  call: CallNode,
+  parents: Parents,
   method: string | null,
   callback = false,
-): AnyNode {
-  const index = fn.params?.indexOf(pattern) ?? -1;
+): Node | null | undefined {
+  const index = fn.params.findIndex((param) => param === pattern);
   if (index >= 0) {
     if (callback) {
       return callbackParameterValue(index, call, parents);
     }
+    const applied = call.arguments.at(1);
     const args =
       method === "call"
         ? call.arguments.slice(1)
         : method === "apply"
-          ? call.arguments[1]?.type === "ArrayExpression"
-            ? call.arguments[1].elements
+          ? applied?.type === "ArrayExpression"
+            ? applied.elements
             : null
           : call.arguments;
     if (!args) return undefined;
-    if (args.slice(0, index + 1).some((arg: AnyNode) => arg?.type === "SpreadElement"))
-      return undefined;
-    return args[index] ?? null;
+    if (args.slice(0, index + 1).some((arg) => arg?.type === "SpreadElement")) return undefined;
+    return args.at(index) ?? null;
   }
   const parent = parents.get(pattern);
   if (parent?.type === "AssignmentPattern" && parent.left === pattern) {
@@ -112,14 +137,14 @@ export function parameterValue(
         : value;
   }
   if (parent?.type === "Property" && parent.value === pattern) {
-    const value = parameterValue(parents.get(parent), fn, call, parents, method, callback);
-    const key = parent.computed ? parent.key?.value : (parent.key?.name ?? parent.key?.value);
+    const objectPattern = parents.get(parent);
+    const value =
+      objectPattern && parameterValue(objectPattern, fn, call, parents, method, callback);
+    const key = propertyKeyValue(parent);
     if (value?.type !== "ObjectExpression" || key === undefined) return undefined;
     for (const property of [...value.properties].reverse()) {
       if (property.type === "SpreadElement") return undefined;
-      const propertyKey = property.computed
-        ? property.key?.value
-        : (property.key?.name ?? property.key?.value);
+      const propertyKey = propertyKeyValue(property);
       if (propertyKey === undefined) return undefined;
       if (String(propertyKey) === String(key)) return property.value;
     }
@@ -127,40 +152,59 @@ export function parameterValue(
   }
   if (parent?.type === "ArrayPattern") {
     const value = parameterValue(parent, fn, call, parents, method, callback);
-    const index = parent.elements.indexOf(pattern);
+    const index = parent.elements.findIndex((element) => element === pattern);
     if (value?.type !== "ArrayExpression" || index < 0) return undefined;
-    if (value.elements.slice(0, index + 1).some((item: AnyNode) => item?.type === "SpreadElement"))
+    if (value.elements.slice(0, index + 1).some((item) => item?.type === "SpreadElement"))
       return undefined;
-    return value.elements[index] ?? null;
+    return value.elements.at(index) ?? null;
   }
   return undefined;
 }
 
+function isOneOf(value: string | undefined, names: readonly string[]): boolean {
+  return value !== undefined && names.includes(value);
+}
+
 function callbackParameterValue(
   index: number,
-  call: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-): AnyNode {
-  const method = call.callee?.computed ? call.callee.property?.value : call.callee?.property?.name;
-  if (method === "from" && call.callee?.object?.name !== "Array") return undefined;
-  const input = method === "from" ? call.arguments[0] : call.callee?.object;
+  call: CallNode,
+  parents: Parents,
+): Node | null | undefined {
+  const { callee } = call;
+  const key = callee.type === "MemberExpression" ? memberKeyValue(callee) : undefined;
+  const method = typeof key === "string" ? key : undefined;
+  if (
+    method === "from" &&
+    !(
+      callee.type === "MemberExpression" &&
+      callee.object.type === "Identifier" &&
+      callee.object.name === "Array"
+    )
+  )
+    return undefined;
+  const input =
+    method === "from"
+      ? call.arguments.at(0)
+      : callee.type === "MemberExpression"
+        ? callee.object
+        : undefined;
   const receiver = unwrapExpression(input);
   const array =
     receiver?.type === "ArrayExpression" ? receiver : resolveLocalValue(receiver, parents);
   if (
     array?.type !== "ArrayExpression" ||
-    array.elements.some((element: AnyNode) => element?.type === "SpreadElement")
+    array.elements.some((element) => element?.type === "SpreadElement")
   )
     return undefined;
   const visitsHoles =
-    method === "from" || ["find", "findIndex", "findLast", "findLastIndex"].includes(method);
+    method === "from" || isOneOf(method, ["find", "findIndex", "findLast", "findLastIndex"]);
   const elements = visitsHoles ? array.elements : array.elements.filter(Boolean);
-  if (["reduce", "reduceRight"].includes(method)) {
+  if (isOneOf(method, ["reduce", "reduceRight"])) {
     if (index === 0) {
       const initial =
         call.arguments.length > 1
-          ? call.arguments[1]
-          : elements[method === "reduce" ? 0 : elements.length - 1];
+          ? call.arguments.at(1)
+          : elements.at(method === "reduce" ? 0 : elements.length - 1);
       if (isUndefinedValue(initial, parents)) return null;
       if (elements.length > (call.arguments.length > 1 ? 1 : 2)) return undefined;
       return initial;
@@ -170,61 +214,68 @@ function callbackParameterValue(
         call.arguments.length > 1
           ? elements
           : elements.slice(method === "reduce" ? 1 : 0, method === "reduceRight" ? -1 : undefined);
-      return values.some((element: AnyNode) => isUndefinedValue(element, parents))
-        ? null
-        : values[0];
+      return values.some((element) => isUndefinedValue(element, parents)) ? null : values.at(0);
     }
-    if (index === 2) return { type: "Literal", value: 0 };
+    if (index === 2) return zeroLiteral();
     if (index === 3) return array;
     return null;
   }
-  if (["sort", "toSorted"].includes(method)) {
+  if (isOneOf(method, ["sort", "toSorted"])) {
     if (index > 1) return null;
-    return elements.find((element: AnyNode) => !isUndefinedValue(element, parents));
+    return elements.find((element) => !isUndefinedValue(element, parents));
   }
-  if (index === 1) return { type: "Literal", value: 0 };
+  if (index === 1) return zeroLiteral();
   if (index === 2 && method !== "from") return array;
   if (index !== 0) return null;
-  return elements.some((element: AnyNode) => isUndefinedValue(element, parents))
-    ? null
-    : elements[0];
+  return elements.some((element) => isUndefinedValue(element, parents)) ? null : elements.at(0);
 }
 
-export function arrayElementCount(array: AnyNode, includeHoles: boolean): number {
+export function arrayElementCount(array: NodeOf<"ArrayExpression">, includeHoles: boolean): number {
   let count = 0;
-  for (const element of array.elements ?? []) {
+  for (const element of array.elements) {
     if (element?.type === "SpreadElement") {
-      if (element.argument?.type !== "ArrayExpression") return Infinity;
+      if (element.argument.type !== "ArrayExpression") return Infinity;
       count += arrayElementCount(element.argument, true);
     } else if (element || includeHoles) count++;
   }
   return count;
 }
 
-export function unwrapExpression(node: AnyNode): AnyNode {
-  while (
-    [
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-      "TSInstantiationExpression",
-    ].includes(node?.type)
-  )
-    node = node.expression;
-  return node;
+type Wrapper = NodeOf<
+  | "ParenthesizedExpression"
+  | "TSAsExpression"
+  | "TSSatisfiesExpression"
+  | "TSNonNullExpression"
+  | "TSTypeAssertion"
+  | "TSInstantiationExpression"
+>;
+
+function isWrapper(node: Node): node is Wrapper {
+  return (
+    node.type === "ParenthesizedExpression" ||
+    node.type === "TSAsExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "TSNonNullExpression" ||
+    node.type === "TSTypeAssertion" ||
+    node.type === "TSInstantiationExpression"
+  );
+}
+
+export function unwrapExpression<T extends Node | null | undefined>(node: T): T | Expression {
+  let current: T | Expression = node;
+  while (current && isWrapper(current)) current = current.expression;
+  return current;
 }
 
 const localValues = new WeakMap<object, Map<unknown, unknown>>();
 
 export function resolveLocalValue(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
+  node: Node | null | undefined,
+  parents: Parents,
+  seen = new Set<Node>(),
   path: string[] = [],
-  referenceScope = node,
-): AnyNode {
+  referenceScope: Node | null | undefined = node,
+): Node | null {
   if (seen.size || path.length) return computeLocalValue(node, parents, seen, path, referenceScope);
   return memoizeAnalysis(localValues, parents, [node, referenceScope], () =>
     computeLocalValue(node, parents, seen, path, referenceScope),
@@ -232,13 +283,13 @@ export function resolveLocalValue(
 }
 
 function computeLocalValue(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen: Set<AnyNode>,
+  input: Node | null | undefined,
+  parents: Parents,
+  seen: Set<Node>,
   path: string[],
-  referenceScope: AnyNode,
-): AnyNode {
-  node = unwrapExpression(node);
+  referenceScope: Node | null | undefined,
+): Node | null {
+  const node = unwrapExpression(input);
   if (!node || seen.has(node)) return null;
   seen.add(node);
   if (node.type === "Identifier") {
@@ -249,33 +300,33 @@ function computeLocalValue(
     );
     if (!binding) return null;
     if (binding.type !== "VariableDeclarator") return binding;
-    let scope = binding;
-    while (parents.get(scope)) scope = parents.get(scope);
+    let scope: Node = binding;
+    for (let parent = parents.get(scope); parent; parent = parents.get(scope)) scope = parent;
     if (hasPriorAliasWrite(parents.has(node) ? node : UNBOUNDED_REFERENCE, binding, scope, parents))
       return null;
     const bindingPath = patternPath(binding.id, node.name) ?? [];
     const projectedPath = [...bindingPath, ...path];
     let memberWritten = false;
-    scriptNodesOfType(scope, "AssignmentExpression").forEach((write) => {
-      if (write.type !== "AssignmentExpression" || write.start >= (node.start ?? Infinity)) return;
-      let target = unwrapExpression(write.left);
-      if (target?.type !== "MemberExpression") return;
+    for (const write of scriptNodesOfType(scope, "AssignmentExpression")) {
+      if (write.start >= node.start) continue;
+      let target: Node = unwrapExpression(write.left);
+      if (target.type !== "MemberExpression") continue;
       const writtenPath: (string | undefined)[] = [];
-      while (target?.type === "MemberExpression") {
-        const key = target.computed ? target.property?.value : target.property?.name;
+      while (target.type === "MemberExpression") {
+        const key = memberKeyValue(target);
         writtenPath.unshift(key === undefined ? undefined : String(key));
         target = unwrapExpression(target.object);
       }
       if (
-        target?.type === "Identifier" &&
+        target.type === "Identifier" &&
         resolveLocalBinding(write, target.name, parents) === binding &&
-        !writtenPath.some(
-          (key, index) =>
-            key !== undefined && projectedPath[index] !== undefined && key !== projectedPath[index],
-        )
+        !writtenPath.some((key, index) => {
+          const projected = projectedPath.at(index);
+          return key !== undefined && projected !== undefined && key !== projected;
+        })
       )
         memberWritten = true;
-    });
+    }
     if (memberWritten) return null;
     let value = resolveLocalValue(binding.init, parents, seen, projectedPath);
     for (const key of bindingPath) value = localObjectProperty(value, key);
@@ -283,17 +334,17 @@ function computeLocalValue(
   }
   if (node.type === "CallExpression") {
     const fn = resolveLocalValue(node.callee, parents, seen);
-    if (!fn || fn.async || fn.generator) return null;
+    if (!isFunctionNode(fn) || fn.async || fn.generator) return null;
     if (fn.type === "ArrowFunctionExpression" && fn.body.type !== "BlockStatement")
       return resolveLocalValue(fn.body, parents, seen);
-    const returned = fn.body?.body?.filter(
-      (statement: AnyNode) => statement.type === "ReturnStatement",
-    );
-    if (returned?.length !== 1) return null;
-    return resolveLocalValue(returned[0].argument, parents, seen);
+    if (fn.body?.type !== "BlockStatement") return null;
+    const returned = fn.body.body.filter((statement) => statement.type === "ReturnStatement");
+    const only = returned.at(0);
+    if (returned.length !== 1 || !only) return null;
+    return resolveLocalValue(only.argument, parents, seen);
   }
   if (node.type === "MemberExpression") {
-    const key = node.computed ? node.property?.value : node.property?.name;
+    const key = memberKeyValue(node);
     return key === undefined
       ? null
       : localObjectProperty(
@@ -304,13 +355,12 @@ function computeLocalValue(
   return node;
 }
 
-export function localObjectProperty(value: AnyNode, key: string): AnyNode {
+export function localObjectProperty(value: Node | null | undefined, key: string): Node | null {
   if (value?.type !== "ObjectExpression") return null;
   for (const property of value.properties.toReversed()) {
-    const name = property.computed
-      ? property.key?.value
-      : (property.key?.name ?? property.key?.value);
-    if (property.type === "SpreadElement" || name === undefined) return null;
+    if (property.type === "SpreadElement") return null;
+    const name = propertyKeyValue(property);
+    if (name === undefined) return null;
     if (String(name) === key)
       return property.kind === "get" ? null : unwrapExpression(property.value);
   }

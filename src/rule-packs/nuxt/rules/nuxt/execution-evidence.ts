@@ -1,6 +1,6 @@
 import { isClientOnlyPath } from "./client-only-files.js";
-import { type AnyNode, nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
-import { parentOf } from "../../../../core/ast.js";
+import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
+import { type Node, parentOf } from "../../../../core/ast.js";
 import { unwrapExpression } from "./execution-evidence/values.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
@@ -30,7 +30,7 @@ export type NuxtExecutionEvidence =
 
 export { isClientOnlyPath };
 
-export function isSkippedBySsrFlag(operation: AnyNode): boolean {
+export function isSkippedBySsrFlag(operation: Node): boolean {
   for (
     let child = operation, parent = parentOf(child);
     parent;
@@ -56,32 +56,32 @@ export function isSkippedBySsrFlag(operation: AnyNode): boolean {
   return false;
 }
 
-function ssrFlagValue(expression: AnyNode): boolean | undefined {
+function ssrFlagValue(expression: Node): boolean | undefined {
   const node = unwrapExpression(expression);
-  if (node?.type === "UnaryExpression" && node.operator === "!") {
+  if (node.type === "UnaryExpression" && node.operator === "!") {
     const value = ssrFlagValue(node.argument);
     return value === undefined ? undefined : !value;
   }
-  if (node?.type !== "MemberExpression" || node.computed) return;
+  if (node.type !== "MemberExpression" || node.computed) return;
   const object = unwrapExpression(node.object);
   if (
-    object?.type !== "MetaProperty" ||
+    object.type !== "MetaProperty" ||
     object.meta.name !== "import" ||
     object.property.name !== "meta"
   )
     return;
-  const flag = node.property?.name;
+  const flag = node.property.name;
   if (flag === "client") return false;
   if (flag === "server") return true;
 }
 
 export function classifyExecutionEvidence(
   ctx: RuleContext,
-  node: AnyNode,
-  watcherExecution?: (callback: AnyNode) => boolean | undefined,
+  node: Node,
+  watcherExecution?: (callback: Node) => boolean | undefined,
   { nearbyEventHint = true } = {},
 ): NuxtExecutionEvidence {
-  if (!nearbyEventHint || watcherExecution || !node || typeof node !== "object")
+  if (!nearbyEventHint || watcherExecution)
     return computeExecutionEvidence(ctx, node, watcherExecution, nearbyEventHint);
   const cache = getEvidenceCache(ctx);
   const hit = cache.get(node);
@@ -91,38 +91,38 @@ export function classifyExecutionEvidence(
   return result;
 }
 
-export function isSsrExecutedEvidence(ctx: RuleContext, node: AnyNode) {
+export function isSsrExecutedEvidence(ctx: RuleContext, node: Node) {
   const evidence = classifyExecutionEvidence(ctx, node);
   return evidence === "setup-time" || evidence === "unknown";
 }
 
-export function isClientCallableEvidence(ctx: RuleContext, node: AnyNode) {
+export function isClientCallableEvidence(ctx: RuleContext, node: Node) {
   const evidence = classifyExecutionEvidence(ctx, node);
   return (
     evidence === "client-only" || evidence === "event-handler" || evidence === "returned-command"
   );
 }
 
-export function isPayloadSerializedEvidence(ctx: RuleContext, node: AnyNode) {
+export function isPayloadSerializedEvidence(ctx: RuleContext, node: Node) {
   return (
     !isClientOnlyPath(ctx.file.relativePath) &&
     classifyExecutionEvidence(ctx, node) !== "client-only"
   );
 }
 
-export function isReusableDataComposableContext(ctx: RuleContext, node: AnyNode) {
+export function isReusableDataComposableContext(ctx: RuleContext, node: Node) {
   if (/^app\/composables\/use[A-Z]\w+\.[cm]?[jt]s$/.test(ctx.file.relativePath)) return true;
-  return isInsideExportedFunction(ctx.file.text, node.start ?? 0);
+  return isInsideExportedFunction(ctx.file.text, node.start);
 }
 
-export function isSourceOnlyExecutionEvidence(ctx: RuleContext, node: AnyNode) {
+export function isSourceOnlyExecutionEvidence(ctx: RuleContext, node: Node) {
   return (
     classifyExecutionEvidence(ctx, node) === "unknown" &&
     !ctx.project.nuxt?.manifest?.evidence?.buildManifest
   );
 }
 
-export function isTopLevelVueScriptSetupCall(ctx: RuleContext, node: AnyNode) {
+export function isTopLevelVueScriptSetupCall(ctx: RuleContext, node: Node) {
   if (!ctx.file.relativePath.endsWith(".vue") || !/<script\b[^>]*\bsetup\b/.test(ctx.file.text))
     return false;
   return nearestFunctionOrProgram(node)?.type === "Program";
@@ -135,8 +135,8 @@ export function isInsideExportedFunction(text: string, offset: number) {
 
 function computeExecutionEvidence(
   ctx: RuleContext,
-  node: AnyNode,
-  watcherExecution?: (callback: AnyNode) => boolean | undefined,
+  node: Node,
+  watcherExecution?: (callback: Node) => boolean | undefined,
   nearbyEventHint = true,
 ): NuxtExecutionEvidence {
   if (
@@ -151,16 +151,16 @@ function computeExecutionEvidence(
   if (isReturnedCommandCallback(node)) return "returned-command";
   if (
     isTemplateBoundFunction(ctx, node) ||
-    (nearbyEventHint && ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start ?? 0))
+    (nearbyEventHint && ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start))
   )
     return "event-handler";
   if (isLifecycleOrWatcherCallback(node, watcherExecution)) return "lifecycle-only";
   return nearestFunctionOrProgram(node)?.type === "Program" ? "setup-time" : "unknown";
 }
 
-function getEvidenceCache(ctx: RuleContext): WeakMap<AnyNode, NuxtExecutionEvidence> {
+function getEvidenceCache(ctx: RuleContext): WeakMap<Node, NuxtExecutionEvidence> {
   const key = `nuxt:evidence:${ctx.file.hash}`;
-  let cache = ctx.cache.get<WeakMap<AnyNode, NuxtExecutionEvidence>>(key);
+  let cache = ctx.cache.get<WeakMap<Node, NuxtExecutionEvidence>>(key);
   if (!cache) {
     cache = new WeakMap();
     ctx.cache.set(key, cache);
