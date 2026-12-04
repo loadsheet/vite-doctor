@@ -1,4 +1,5 @@
 import type { ComponentUsageFact, RuleContext } from "../../../../core/index.js";
+import { routeChain } from "../../../../core/internal/route-chain.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { diagnostics } from "../../diagnostics.js";
 import { unwrap } from "./nuxt-config-ast.js";
@@ -182,19 +183,6 @@ async function checkFile(ctx: RuleContext, file: string, kind: "page" | "layout"
   const shape = templateRootShape(sfc.template);
   if (shape.kind === "single" || shape.kind === "unknown") return;
   report(ctx, file, sfc.text, kind, shape, source);
-}
-
-function routeChain(route: PageRoute, byFile: Map<string, PageRoute | null>) {
-  const chain = [route];
-  const seen = new Set([route.file]);
-  while (route.parent) {
-    const parent = byFile.get(route.parent);
-    if (!parent || seen.has(parent.file)) return undefined;
-    seen.add(parent.file);
-    chain.unshift(parent);
-    route = parent;
-  }
-  return chain;
 }
 
 function routeOutlet({ usages, unknown }: ReturnType<typeof reachableOutlets>) {

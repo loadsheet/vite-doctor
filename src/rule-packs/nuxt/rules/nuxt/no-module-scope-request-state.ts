@@ -27,6 +27,7 @@ import {
 } from "./module-scope-state.js";
 import { hasOnlyClientCallers } from "./browser-global-callers.js";
 import { isSkippedBySsrFlag } from "./execution-evidence.js";
+import { isConstant } from "./no-unsafe-use-head-script/values.js";
 import { owningAppRendersOnServer } from "./file-classification.js";
 import {
   isFunctionNode,
@@ -241,7 +242,7 @@ function fetchesPublicUrl(
     const part = unwrapExpression(expression, TYPE_AND_PARENS);
     if (part?.type !== "Identifier") return null;
     const binding = bindingOf(part);
-    if (isConstBinding(binding)) return binding;
+    if (isConstant(binding)) return binding;
     if (binding?.type !== "Identifier") return null;
     const fn = parentOf(binding);
     if (!isFunctionNode(fn) || !fn.params.some((param) => param === binding)) return null;
@@ -304,11 +305,5 @@ function constValue(
   const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "Identifier") return node;
   const binding = bindingOf(node);
-  return isConstBinding(binding) ? unwrapExpression(binding.init, TYPE_AND_PARENS) : node;
-}
-
-function isConstBinding(binding: Node | null): binding is VariableDeclarator {
-  if (binding?.type !== "VariableDeclarator" || binding.id.type !== "Identifier") return false;
-  const declaration = parentOf(binding);
-  return declaration?.type === "VariableDeclaration" && declaration.kind === "const";
+  return isConstant(binding) ? unwrapExpression(binding.init, TYPE_AND_PARENS) : node;
 }

@@ -11,7 +11,7 @@ import {
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
 import { splitByCase } from "../../../core/internal/split-by-case.js";
 import { TemplateNodeType, walkTemplate } from "../../../core/rule-authoring.js";
-import { propertyIdentifier, propertyName, type Node } from "../../../core/ast.js";
+import { propertyIdentifier, propertyName, staticString, type Node } from "../../../core/ast.js";
 import { diagnostics } from "../diagnostics.js";
 
 export const requireUAppRoot = createRule({
@@ -278,13 +278,13 @@ function readLayerConfig(fs: RuleFileSystem, root: string): LayerConfig | null {
       extended === undefined
         ? []
         : extended?.type === "ArrayExpression"
-          ? extended.elements.map(stringValue)
-          : [stringValue(extended)];
+          ? extended.elements.map((element) => staticString(element) ?? null)
+          : [staticString(extended) ?? null];
     const hasEnvironmentOverrides = ["$env", "$development", "$production", "$test"].some(
       (key) => configOption(config, key) !== undefined,
     );
     return {
-      srcDir: srcDir === undefined ? undefined : stringValue(srcDir),
+      srcDir: srcDir === undefined ? undefined : (staticString(srcDir) ?? null),
       extends: entries.every((entry): entry is string => entry !== null) ? entries : null,
       uiPrefix: hasEnvironmentOverrides ? null : prefixOption(configOption(config, "ui")),
       inlineUi: hasEnvironmentOverrides ? null : inlineUiOptions(configOption(config, "modules")),
@@ -299,7 +299,7 @@ function prefixOption(ui: Node | null | undefined): string | undefined | null {
   const prefix = configOption(ui, "prefix");
   if (prefix === undefined || (prefix?.type === "Literal" && prefix.value === null))
     return undefined;
-  return stringValue(prefix);
+  return staticString(prefix) ?? null;
 }
 
 function inlineUiOptions(modules: Expression | null | undefined): LayerConfig["inlineUi"] {
@@ -308,7 +308,7 @@ function inlineUiOptions(modules: Expression | null | undefined): LayerConfig["i
   for (const entry of modules.elements) {
     if (!entry || (entry.type === "Literal" && !entry.value)) continue;
     const tuple = entry.type === "ArrayExpression";
-    const name = stringValue(tuple ? entry.elements[0] : entry);
+    const name = staticString(tuple ? entry.elements[0] : entry) ?? null;
     if (name === null) return null;
     if (name === "@nuxt/ui") return { prefix: prefixOption(tuple ? entry.elements[1] : undefined) };
   }
@@ -372,13 +372,6 @@ function configOption(config: ObjectExpression, key: string): Expression | null 
     }
   }
   return value ?? (dynamic ? null : undefined);
-}
-
-function stringValue(node: Node | null | undefined): string | null {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && !node.expressions.length)
-    return node.quasis.at(0)?.value.cooked ?? null;
-  return null;
 }
 
 function resolveLayer(

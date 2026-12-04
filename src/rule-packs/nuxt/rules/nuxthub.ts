@@ -43,6 +43,7 @@ import {
   isFunctionNode,
   isNode,
   parentOf,
+  propertyName,
   unwrapExpression,
   TYPE_AND_PARENS,
   type FunctionNode,
@@ -52,13 +53,6 @@ import {
 
 type MaybeNode = Node | null | undefined;
 type PersonalRead = EventRequestRead & { label: string };
-
-function propertyName(property: ObjectProperty) {
-  if (!property.computed && property.key.type === "Identifier") return property.key.name;
-  if (property.key.type === "Literal" && typeof property.key.value === "string")
-    return property.key.value;
-  return undefined;
-}
 
 function isFunctionValue(
   node: MaybeNode,

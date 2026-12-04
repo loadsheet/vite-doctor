@@ -1,6 +1,6 @@
 import { diagnostics } from "../../diagnostics.js";
 import { createRule, report } from "./shared.js";
-import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { parentOf, propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const SECRET_NAME = /(?:secret|password|passwd|private)$/i;
 const SECRET_KEY_NAME =
@@ -29,7 +29,7 @@ export const noSecretInPublicConfig = createRule({
     if (!/nuxt\.config\.[cm]?[jt]s$/.test(ctx.file.relativePath)) return;
     return {
       Property(node) {
-        const key = staticKey(node);
+        const key = propertyName(node);
         if (typeof key !== "string") return;
         const kind = secretKind(key, node);
         if (!kind) return;
@@ -73,11 +73,11 @@ function publicConfigPath(node: Node): string | undefined {
   let current: Node | undefined = node;
   while (current) {
     if (current.type === "Property") {
-      const key = staticKey(current);
+      const key = propertyName(current);
       if (key === "public") {
         let owner = parentOf(parentOf(current));
         while (isTypeWrapper(owner)) owner = parentOf(owner);
-        if (owner?.type === "Property" && staticKey(owner) === "runtimeConfig")
+        if (owner?.type === "Property" && propertyName(owner) === "runtimeConfig")
           return path.join("");
       }
       path.unshift(formatPathSegment(current, key));
@@ -101,16 +101,6 @@ function formatPathSegment(property: NodeOf<"Property">, key: string | undefined
   return literal.type === "Literal" && typeof literal.value === "number"
     ? `[${literal.value}]`
     : "[?]";
-}
-
-// Same shapes as core propertyKey(property.key, property.computed); V15a swaps it.
-function staticKey(property: Node): string | undefined {
-  if (property.type !== "Property") return undefined;
-  const key = property.key;
-  if (!property.computed && key.type === "Identifier") return key.name;
-  if (key.type === "Literal" && typeof key.value === "string") return key.value;
-  if (key.type === "TemplateLiteral" && key.expressions.length === 0)
-    return key.quasis[0]?.value.cooked ?? undefined;
 }
 
 const TYPE_WRAPPERS = new Set([
@@ -151,6 +141,6 @@ function hasSiblingKeys(property: Node, keys: string[]): boolean {
     parent?.type === "ObjectExpression" || parent?.type === "ObjectPattern"
       ? parent.properties
       : [];
-  const siblings = new Set(properties.map(staticKey));
+  const siblings = new Set(properties.map((property) => propertyName(property)));
   return keys.every((key) => siblings.has(key));
 }

@@ -7,6 +7,7 @@ import { createRule, sourceForNode, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   isFunctionNode,
+  memberName,
   parentOf,
   staticString,
   unwrapExpression,
@@ -204,7 +205,7 @@ function factoryCall(ctx: RuleContext, node: CallNode) {
     declarator?.type === "VariableDeclarator" && declarator.id.type === "Identifier"
       ? { declarator, name: declarator.id.name }
       : undefined;
-  const argument = unwrap(node.arguments.at(0));
+  const argument = unwrapExpression(node.arguments.at(0), WRAPPER_TYPES);
   // A function argument is override mode: its options win over the caller's.
   if (isFunctionNode(argument)) {
     return { callee, binding, family, options: returnedObject(argument), overrides: true };
@@ -219,12 +220,13 @@ function factoryCall(ctx: RuleContext, node: CallNode) {
 }
 
 function returnedObject(fn: FunctionNode): ObjectNode | null {
-  const body = unwrap(fn.body);
+  const body = unwrapExpression(fn.body, WRAPPER_TYPES);
   if (body?.type === "ObjectExpression") return body;
   if (body?.type !== "BlockStatement") return null;
   const returns = body.body.filter((statement) => statement.type === "ReturnStatement");
   const only = returns.length === 1 ? returns.at(0) : undefined;
-  const value = only?.type === "ReturnStatement" ? unwrap(only.argument) : null;
+  const value =
+    only?.type === "ReturnStatement" ? unwrapExpression(only.argument, WRAPPER_TYPES) : null;
   return value?.type === "ObjectExpression" ? value : null;
 }
 
@@ -245,7 +247,7 @@ function factoryCalls(
 
 function dataCallOptions(family: DataCall["family"], call: CallNode): ObjectNode | null {
   const args = call.arguments;
-  const second = unwrap(args.at(1));
+  const second = unwrapExpression(args.at(1), WRAPPER_TYPES);
   const index =
     family === "useFetch"
       ? second?.type === "Literal" && typeof second.value === "string"
@@ -255,7 +257,7 @@ function dataCallOptions(family: DataCall["family"], call: CallNode): ObjectNode
           (resolveFunction(args.at(0), call) || second?.type === "ObjectExpression")
         ? 1
         : 2;
-  const options = unwrap(args.at(index));
+  const options = unwrapExpression(args.at(index), WRAPPER_TYPES);
   return options?.type === "ObjectExpression" ? options : null;
 }
 
@@ -302,7 +304,7 @@ function cachedRead(ctx: RuleContext, option: PropertyNode): CachedRead | null {
 }
 
 function resolveFunction(value: Node | null | undefined, from: Node): FunctionNode | null {
-  const node = unwrap(value);
+  const node = unwrapExpression(value, WRAPPER_TYPES);
   if (isFunctionNode(node)) return node;
   if (node?.type !== "Identifier") return null;
   const binding = resolveBinding(node, from);
@@ -314,7 +316,7 @@ function resolveFunction(value: Node | null | undefined, from: Node): FunctionNo
     declaration.kind !== "const"
   )
     return null;
-  const init = unwrap(binding.init);
+  const init = unwrapExpression(binding.init, WRAPPER_TYPES);
   return isFunctionNode(init) ? init : null;
 }
 
@@ -370,7 +372,7 @@ function possibleValues(
   locals: Map<string, Node | null>,
   visited: Set<Node>,
 ): Node[] {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, WRAPPER_TYPES);
   if (!value || visited.has(value)) return [];
   visited.add(value);
   if (value.type === "LogicalExpression") {
@@ -401,12 +403,12 @@ function isCachedDataRead(
   locals: Map<string, Node | null>,
 ): boolean {
   if (node.type !== "MemberExpression") return false;
-  const data = unwrap(node.object);
-  if (data?.type !== "MemberExpression" || memberName(data) !== "data") return false;
-  const store = unwrap(data.object);
-  if (store?.type !== "MemberExpression") return false;
+  const data = unwrapExpression(node.object, WRAPPER_TYPES);
+  if (data.type !== "MemberExpression" || memberName(data) !== "data") return false;
+  const store = unwrapExpression(data.object, WRAPPER_TYPES);
+  if (store.type !== "MemberExpression") return false;
   if (memberName(store) !== "payload" && memberName(store) !== "static") return false;
-  return isNuxtApp(unwrap(store.object), nuxtApp, locals);
+  return isNuxtApp(unwrapExpression(store.object, WRAPPER_TYPES), nuxtApp, locals);
 }
 
 function isNuxtApp(
@@ -419,13 +421,8 @@ function isNuxtApp(
   }
   if (node?.type !== "Identifier") return false;
   if (node.name === nuxtApp) return true;
-  const local = unwrap(locals.get(node.name));
+  const local = unwrapExpression(locals.get(node.name), WRAPPER_TYPES);
   return local?.type === "CallExpression" && isNuxtApp(local, undefined, new Map());
-}
-
-function memberName(node: NodeOf<"MemberExpression">): string | null {
-  if (!node.computed && node.property.type === "Identifier") return node.property.name;
-  return null;
 }
 
 function refreshEvidence(
@@ -440,9 +437,9 @@ function refreshEvidence(
       node: command.node,
     };
   }
-  const key = staticKey(call);
+  const key = fixedDataKey(call);
   const watch = getObjectPropertyValue(call.options, "watch");
-  const watched = unwrap(watch);
+  const watched = unwrapExpression(watch, WRAPPER_TYPES);
   if (
     watch &&
     !isFalseLiteral(watch) &&
@@ -483,8 +480,8 @@ function refreshCommand(ctx: RuleContext, call: CallNode): { name: string; node:
   let found: { name: string; node: Node } | null = null;
   walkScriptLocal(ctx.file.scriptAst, (node) => {
     if (found || node.type !== "MemberExpression") return;
-    const object = unwrap(node.object);
-    if (object?.type !== "Identifier" || object.name !== result) return;
+    const object = unwrapExpression(node.object, WRAPPER_TYPES);
+    if (object.type !== "Identifier" || object.name !== result) return;
     if (resolveBinding(object) !== declarator) return;
     const name = memberName(node);
     if (name === "refresh" || name === "execute") found = { name, node };
@@ -493,10 +490,10 @@ function refreshCommand(ctx: RuleContext, call: CallNode): { name: string; node:
 }
 
 /** The call's key when Doctor can prove it never changes; `null` for a static but unknown key. */
-function staticKey(call: DataCall): string | null | undefined {
+function fixedDataKey(call: DataCall): string | null | undefined {
   const args = call.node.arguments;
   if (call.family === "useAsyncData") {
-    const first = unwrap(args.at(0));
+    const first = unwrapExpression(args.at(0), WRAPPER_TYPES);
     // Nuxt injects a fixed key for the call site when the handler comes first.
     if (isFunctionNode(first)) return null;
     return staticString(first, WRAPPER_TYPES);
@@ -525,8 +522,7 @@ function staticOptions(options: ObjectNode, names: string[]): boolean {
 }
 
 function isStaticValue(node: Node): boolean {
-  const value = unwrap(node);
-  if (!value) return false;
+  const value = unwrapExpression(node, WRAPPER_TYPES);
   if (value.type === "Literal") return true;
   if (value.type === "TemplateLiteral") return value.expressions.length === 0;
   if (value.type === "UnaryExpression") return isStaticValue(value.argument);
@@ -547,7 +543,7 @@ function refreshNuxtDataCall(ctx: RuleContext, key: string | undefined): Node | 
   walkScriptLocal(ctx.file.scriptAst, (node) => {
     if (found || node.type !== "CallExpression" || !ctx.helpers.isCall(node, "refreshNuxtData"))
       return;
-    const first = unwrap(node.arguments.at(0));
+    const first = unwrapExpression(node.arguments.at(0), WRAPPER_TYPES);
     if (!first) found = node;
     else if (key === undefined) return;
     else if (staticString(first, WRAPPER_TYPES) === key) found = node;
@@ -565,10 +561,6 @@ function parentSkipping(node: Node, ...types: string[]): Node | undefined {
   while (parent && (SKIPPED_PARENTS.has(parent.type) || types.includes(parent.type)))
     parent = parentOf(parent);
   return parent;
-}
-
-function unwrap(node: Node | null | undefined): Node | null {
-  return unwrapExpression(node, WRAPPER_TYPES) ?? null;
 }
 
 function compact(source: string): string {

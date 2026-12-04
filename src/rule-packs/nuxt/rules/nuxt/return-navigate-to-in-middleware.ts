@@ -97,7 +97,7 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   const program = fileScriptScope(ctx)?.ast;
   if (!program) return handlers;
   const references = routingReferences(ctx);
-  const calleeName = (node: NodeOf<"CallExpression">) =>
+  const nuxtCallee = (node: NodeOf<"CallExpression">) =>
     routingCalleeName(ctx, node.callee, NUXT_IMPORT_SOURCES);
 
   function resolve(input: Node | null | undefined, seen = new Set<Node>()): Node | undefined {
@@ -122,7 +122,7 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
         return resolve(scopeNode(definition.node.init), seen);
       return;
     }
-    if (node.type === "CallExpression" && calleeName(node) === "defineNuxtRouteMiddleware")
+    if (node.type === "CallExpression" && nuxtCallee(node) === "defineNuxtRouteMiddleware")
       return resolve(node.arguments.at(0), seen);
     return node;
   }
@@ -135,7 +135,7 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
     if (statement.type === "ExportDefaultDeclaration") add(resolve(statement.declaration));
   }
   walkScriptLocal(program, (node) => {
-    if (node.type !== "CallExpression" || calleeName(node) !== "addRouteMiddleware") return;
+    if (node.type !== "CallExpression" || nuxtCallee(node) !== "addRouteMiddleware") return;
     const firstArgument = node.arguments.at(0);
     const secondArgument = node.arguments.at(1);
     if (firstArgument?.type === "SpreadElement") return;

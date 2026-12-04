@@ -8,7 +8,7 @@ import {
   normalizeRoute,
   otherRouteOwners,
 } from "./docus-links.js";
-import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
+import { parentOf, propertyName, type Node } from "../../../core/ast.js";
 
 const ALLOWED_DOCUS_APP_CONFIG_KEYS = new Set([
   "docus",
@@ -121,7 +121,7 @@ const noUnknownAppConfigKey = createRule({
       Property(node) {
         if (node.computed) return;
         if (!isTopLevelDefineAppConfigProperty(node)) return;
-        const key = staticPropertyKey(node);
+        const key = propertyName(node);
         if (!key || ALLOWED_DOCUS_APP_CONFIG_KEYS.has(key)) return;
         ctx.helpers.report(
           ctx,
@@ -181,10 +181,4 @@ function isTopLevelDefineAppConfigProperty(node: Node): boolean {
     grandparent.callee.type === "Identifier" &&
     grandparent.callee.name === "defineAppConfig"
   );
-}
-
-function staticPropertyKey(node: NodeOf<"Property">): string | null {
-  if (node.key.type === "Identifier") return node.key.name;
-  if (node.key.type === "Literal" && typeof node.key.value === "string") return node.key.value;
-  return null;
 }

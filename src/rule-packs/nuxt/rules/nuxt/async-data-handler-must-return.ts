@@ -1,5 +1,6 @@
 import {
   isFunctionNode,
+  isUndefined,
   walk,
   type FunctionNode,
   type Node,
@@ -143,7 +144,9 @@ function returnsValue(body: NonNullable<FunctionNode["body"]>): boolean {
       if (NESTED_SCOPES.has(node.type)) return false;
       if (node.type === "ReturnStatement") returns.push(node);
     });
-  if (returns.some((statement) => statement.argument && !isUndefined(statement.argument)))
+  if (
+    returns.some((statement) => statement.argument && !isUndefined(statement.argument, () => true))
+  )
     return true;
   return !returns.length && alwaysThrows(body);
 }
@@ -160,12 +163,5 @@ function alwaysThrows(statement: Node): boolean {
     !!statement.alternate &&
     alwaysThrows(statement.consequent) &&
     alwaysThrows(statement.alternate)
-  );
-}
-
-function isUndefined(node: Node): boolean {
-  return (
-    (node.type === "Identifier" && node.name === "undefined") ||
-    (node.type === "UnaryExpression" && node.operator === "void")
   );
 }

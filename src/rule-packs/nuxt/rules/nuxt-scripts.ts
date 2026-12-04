@@ -1,7 +1,13 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
 import { propertyName, walkWhileLoading } from "./nuxt/nuxt-config-ast.js";
-import { isFunctionNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
+import {
+  isFunctionNode,
+  staticString,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 const noRawThirdPartyScriptTag = createRule({
   meta: {
@@ -156,12 +162,12 @@ function isThirdPartyScriptEntry(entry: Value, text: string): boolean {
   if (type === UNKNOWN_PROPERTY) return false;
   const mayBeExecutable = someValue(
     type,
-    (value) => !NON_EXECUTABLE_SCRIPT_TYPES.has(staticString(value)?.toLowerCase() ?? ""),
+    (value) => !NON_EXECUTABLE_SCRIPT_TYPES.has(foldedString(value)?.toLowerCase() ?? ""),
   );
   if (!mayBeExecutable) return false;
   const src = entryProperty(entry, "src");
   if (src === UNKNOWN_PROPERTY) return false;
-  if (src) return someValue(src, (value) => REMOTE_URL.test(staticString(value, true) ?? ""));
+  if (src) return someValue(src, (value) => REMOTE_URL.test(foldedString(value, true) ?? ""));
   return ["innerHTML", "textContent", "children"].some((name) => {
     const value = entryProperty(entry, name);
     return (
@@ -182,7 +188,7 @@ function entryProperty(entry: Value, name: string): Node | undefined | typeof UN
       const value = entryProperty(spread, name);
       if (value !== undefined) return value;
     } else {
-      const key = propertyName(property) ?? (property.computed ? staticString(property.key) : null);
+      const key = propertyName(property) ?? (property.computed ? foldedString(property.key) : null);
       if (key === name) return property.value;
       if (key === null && property.computed && property.key.type !== "Literal") {
         return UNKNOWN_PROPERTY;
@@ -192,23 +198,25 @@ function entryProperty(entry: Value, name: string): Node | undefined | typeof UN
   return undefined;
 }
 
-function staticString(node: Value, allowPrefix = false): string | null {
+/** `staticString` that also folds `+` and template parts; `allowPrefix` keeps the known prefix. */
+function foldedString(node: Value, allowPrefix = false): string | null {
   const value = unwrapExpression(node, TYPE_AND_PARENS);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+  const literal = staticString(value);
+  if (literal !== undefined) return literal;
   if (value?.type === "TemplateLiteral") {
     // `cooked` is null only for an invalid escape, which an untagged template cannot parse with.
     let result = value.quasis[0].value.cooked ?? "";
     for (const [index, expression] of value.expressions.entries()) {
-      const part = staticString(expression);
+      const part = foldedString(expression);
       if (part === null) return allowPrefix ? result : null;
       result += part + (value.quasis[index + 1].value.cooked ?? "");
     }
     return result;
   }
   if (value?.type === "BinaryExpression" && value.operator === "+") {
-    const left = staticString(value.left);
-    if (left === null) return allowPrefix ? staticString(value.left, true) : null;
-    const right = staticString(value.right, allowPrefix);
+    const left = foldedString(value.left);
+    if (left === null) return allowPrefix ? foldedString(value.left, true) : null;
+    const right = foldedString(value.right, allowPrefix);
     return right === null ? (allowPrefix ? left : null) : left + right;
   }
   return null;

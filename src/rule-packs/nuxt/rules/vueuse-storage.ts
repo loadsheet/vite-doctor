@@ -5,10 +5,20 @@ import { fileScriptScope, type ScopeReference } from "../../../core/internal/scr
 import { nuxtForFile, resolvedCalleeImport } from "../../pinia/rules/shared.js";
 import { diagnostics } from "../diagnostics.js";
 import { provenBrowserGlobalSsrCaller } from "./nuxt/browser-global-callers.js";
-import { moduleExportName } from "./nuxt/browser-global-callers/syntax.js";
 import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
 import { isClientOnlyPath, isRuntimeAppFile } from "./nuxt/shared.js";
-import { isFunctionNode, parentOf, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  isFunctionNode,
+  isUndefined,
+  moduleExportName,
+  parentOf,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type IsGlobal,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import {
   piniaCallResolver,
   returnedStorage,
@@ -23,12 +33,9 @@ import {
   isInsideCallback,
   isInsideDeferredFunction,
   isShadowedAtCall,
-  isUndefined,
   type KeyValue,
   ownerFunction,
-  propertyName,
   type Shadow,
-  unwrap,
 } from "./vueuse-storage/syntax.js";
 
 type Pending = { call: Call; composable: StorageComposable; store: Call; keys: KeyValue[] };
@@ -50,6 +57,9 @@ const BROWSER_STORAGES = new Set([
   "window.localStorage",
   "window.sessionStorage",
 ]);
+
+// No app shadows `undefined`, so an argument named `undefined` is taken as the global.
+const GLOBAL_UNDEFINED: IsGlobal = () => true;
 
 export const requireInitOnMountedStorage = createRule({
   meta: {
@@ -257,7 +267,7 @@ function usesBrowserStorage(ctx: RuleContext, call: Call, composable: StorageCom
     const storage = call.arguments.at(shape.storage);
     // With ssrHandlers enabled, @vueuse/nuxt backs the default storage of useStorage() with
     // cookies. Doctor cannot see that module option, so it skips the default storage there.
-    if (!storage || isUndefined(storage)) {
+    if (!storage || isUndefined(storage, GLOBAL_UNDEFINED)) {
       if (hasVueUseNuxt(ctx)) return false;
     } else if (!BROWSER_STORAGES.has(ctx.helpers.getNodeName(storage) ?? "")) return false;
   }
@@ -265,13 +275,17 @@ function usesBrowserStorage(ctx: RuleContext, call: Call, composable: StorageCom
 }
 
 function readsOnSetup(call: Call, composable: StorageComposable) {
-  const options = unwrap(call.arguments.at(STORAGE_COMPOSABLES[composable].options));
-  if (!options || isUndefined(options)) return true;
+  const options = unwrapExpression(
+    call.arguments.at(STORAGE_COMPOSABLES[composable].options),
+    TYPE_AND_PARENS,
+  );
+  if (!options || isUndefined(options, GLOBAL_UNDEFINED)) return true;
   if (options.type !== "ObjectExpression") return false;
   let initOnMounted: Node | undefined;
   for (const property of options.properties) {
     if (property.type !== "Property") return false;
-    if (propertyName(property) === "initOnMounted") initOnMounted = unwrap(property.value);
+    if (propertyName(property) === "initOnMounted")
+      initOnMounted = unwrapExpression(property.value, TYPE_AND_PARENS);
   }
   if (!initOnMounted) return true;
   return initOnMounted.type === "Literal" && initOnMounted.value === false;

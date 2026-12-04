@@ -1,6 +1,6 @@
 import type { Program, TSImportType, TSImportTypeQualifier, TSTypeName } from "oxc-parser";
 import type { RuleContext } from "../../../../core/index.js";
-import { isNode, type Node } from "../../../../core/ast.js";
+import { hasNode, type Node } from "../../../../core/ast.js";
 import {
   analyzeScript,
   scopeDialect,
@@ -24,7 +24,6 @@ const VALUE_DECLARATIONS = new Set([
   "TSDeclareFunction",
   "ClassDeclaration",
 ]);
-const AST_SKIPPED_KEYS = new Set(["loc", "range", "parent", "__doctorParent"]);
 const TS_EXTENSIONS: Record<string, string[]> = {
   ".js": [".ts", ".tsx", ".d.ts"],
   ".jsx": [".tsx", ".ts", ".d.ts"],
@@ -243,7 +242,7 @@ function declarationOrigin(lookup: Lookup, module: TypeModule, declaration: Node
     declaration.type !== "TSInterfaceDeclaration"
   )
     return "other";
-  return walk(declaration, (node) => {
+  return hasNode(declaration, (node) => {
     if (node.type === "TSTypeQuery") return queryOrigin(lookup, module, node.exprName) === "value";
     if (node.type === "TSTypeReference")
       return isInferred(bindingOrigin(lookup, module, node.typeName, "type"));
@@ -316,15 +315,4 @@ function resolveFrom(lookup: Lookup, file: string, specifier: string) {
 function leftmost(node: TSImportTypeQualifier): string {
   while (node.type === "TSQualifiedName") node = node.left;
   return node.name;
-}
-
-/** Whether `visit` holds for `node` or a node below it. */
-function walk(node: Node, visit: (node: Node) => boolean): boolean {
-  if (visit(node)) return true;
-  for (const [key, value] of Object.entries(node)) {
-    if (AST_SKIPPED_KEYS.has(key)) continue;
-    const children: unknown[] = Array.isArray(value) ? value : [value];
-    if (children.some((child) => isNode(child) && walk(child, visit))) return true;
-  }
-  return false;
 }

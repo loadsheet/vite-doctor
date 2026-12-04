@@ -11,7 +11,7 @@ import {
   readStaticConfigOptions,
   type StaticConfigOption,
 } from "../../../nitro/rules/nitro-static-config.js";
-import { isNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import { walk, type Node, type NodeOf } from "../../../../core/ast.js";
 import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
 import { moduleExportName } from "./composable-analysis/syntax.js";
 import {
@@ -115,13 +115,7 @@ const APP_ONLY_CALLS = new Set([
 // Nuxt auto-imports these in the app, and Nitro auto-imports its own versions on the server.
 const BOTH_SIDES = new Set(["useRuntimeConfig", "useAppConfig"]);
 const EXTENSIONS = [".ts", ".js", ".mts", ".mjs", ".tsx", ".jsx", ".vue"];
-const SKIPPED_KEYS = new Set([
-  "__doctorParent",
-  "typeAnnotation",
-  "typeArguments",
-  "typeParameters",
-  "returnType",
-]);
+const TYPE_KEYS = ["typeAnnotation", "typeArguments", "typeParameters", "returnType"];
 const TYPE_DECLARATIONS = new Set([
   "TSInterfaceDeclaration",
   "TSTypeAliasDeclaration",
@@ -225,7 +219,7 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
   };
   let reason: string | undefined;
   let use: string | undefined;
-  walk(scope.ast, [], (node, ancestors) => {
+  walkValues(scope.ast, (node, ancestors) => {
     if (reason) return;
     switch (node.type) {
       case "ImportDeclaration":
@@ -471,14 +465,14 @@ function testsGlobalPresence(
 }
 
 /** Visits `node` and every node below it except type declarations, with the nodes above it. */
-function walk(node: Node, ancestors: Node[], visit: (node: Node, ancestors: Node[]) => void) {
-  if (TYPE_DECLARATIONS.has(node.type)) return;
-  visit(node, ancestors);
-  ancestors.push(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (SKIPPED_KEYS.has(key)) continue;
-    const children: unknown[] = Array.isArray(value) ? value : [value];
-    for (const child of children) if (isNode(child)) walk(child, ancestors, visit);
-  }
-  ancestors.pop();
+/** `walk` over value code only, passing each node's ancestors, nearest last. */
+function walkValues(root: Node, visit: (node: Node, ancestors: Node[]) => void) {
+  const ancestors: Node[] = [];
+  walk(root, (node, parent) => {
+    while (ancestors.length && ancestors.at(-1) !== parent) ancestors.pop();
+    if (TYPE_DECLARATIONS.has(node.type)) return false;
+    if (parent && TYPE_KEYS.some((key) => Reflect.get(parent, key) === node)) return false;
+    visit(node, ancestors);
+    ancestors.push(node);
+  });
 }

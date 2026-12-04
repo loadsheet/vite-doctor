@@ -291,10 +291,13 @@ export function isSkippedNuxtVueUsePath(ctx: RuleContext, path: string) {
   return false;
 }
 
-export function isWithinVueUseComposable(node: Node) {
+export function isWithinVueUseComposable(ctx: RuleContext, node: Node) {
   let current: Node | null | undefined = node;
   while (current) {
-    if (current.type === "CallExpression" && VUEUSE_BROWSER_COMPOSABLES.has(getCalleeName(current)))
+    if (
+      current.type === "CallExpression" &&
+      VUEUSE_BROWSER_COMPOSABLES.has(ctx.helpers.getCalleeName(current) ?? "")
+    )
       return true;
     current = parentOf(current) ?? current.parent;
   }
@@ -303,29 +306,12 @@ export function isWithinVueUseComposable(node: Node) {
 
 // A string only names a browser API as a computed key, as in window['localStorage']. Elsewhere it
 // is data, such as a list of global names.
-export function memberKey(visit: (node: NodeOf<"Literal">) => void) {
+export function onComputedMemberKey(visit: (node: NodeOf<"Literal">) => void) {
   return (node: NodeOf<"Literal">) => {
     const parent = parentOf(node) ?? node.parent;
     if (parent?.type === "MemberExpression" && parent.computed && parent.property === node)
       visit(node);
   };
-}
-
-export function getCalleeName(node: Node): string {
-  return node.type === "CallExpression" || node.type === "NewExpression"
-    ? getNodeName(node.callee)
-    : "";
-}
-
-export function getNodeName(node: Node): string {
-  if (node.type === "Identifier") return node.name;
-  if (node.type === "Literal") return String(node.value);
-  if (node.type === "MemberExpression") {
-    const object = getNodeName(node.object);
-    const property = getNodeName(node.property);
-    return object && property ? `${object}.${property}` : object || property;
-  }
-  return "";
 }
 
 export function isEventListenerCalleeNode(name: string, node: Node) {

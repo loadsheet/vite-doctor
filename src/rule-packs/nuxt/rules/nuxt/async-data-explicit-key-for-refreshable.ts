@@ -11,7 +11,14 @@ import {
   type ScopeReference,
 } from "../../../../core/internal/script-scope.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
-import { scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  memberName,
+  scopeNode,
+  staticString,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { createRule, report } from "./shared.js";
 import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
 import { isNuxtAppExport, isNuxtAppSource } from "./nuxt-app-binding.js";
@@ -133,8 +140,8 @@ function consumerKeys(node: CallNode): string[] {
   const elements = first?.type === "ArrayExpression" ? first.elements : [first];
   const keys = new Set<string>();
   for (const element of elements) {
-    const key = literalString(element);
-    if (key !== null) keys.add(key);
+    const key = staticString(element, TYPE_PARENS_CHAIN);
+    if (key !== undefined) keys.add(key);
   }
   return [...keys];
 }
@@ -222,7 +229,10 @@ function collectProducers(
   for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
     const callee = unwrapExpression(call.callee);
     if (callee?.type === "Identifier") calls.set(callee, call);
-    if (callee?.type === "MemberExpression" && PRODUCERS.has(memberName(callee) ?? "")) {
+    if (
+      callee?.type === "MemberExpression" &&
+      PRODUCERS.has(memberName(callee, TYPE_PARENS_CHAIN) ?? "")
+    ) {
       index.incomplete = true;
       return;
     }
@@ -236,7 +246,7 @@ function collectProducers(
     const local = reference.identifier;
     if (isNuxtProducerNamespace(reference)) {
       const member = members.get(scopeNode(local));
-      const name = member && memberName(member);
+      const name = member && memberName(member, TYPE_PARENS_CHAIN);
       if (!name || PRODUCERS.has(name)) {
         index.incomplete = true;
         return;
@@ -331,19 +341,16 @@ function collectProducerCall(
     collectKey(index, key);
     return;
   }
-  const url = literalString(node.arguments.at(0));
-  if (url === null || NOT_CANDIDATE_OPTIONS.some((name) => getObjectPropertyValue(options, name)))
+  const url = staticString(node.arguments.at(0), TYPE_PARENS_CHAIN);
+  if (
+    url === undefined ||
+    NOT_CANDIDATE_OPTIONS.some((name) => getObjectPropertyValue(options, name))
+  )
     return;
   const { line } = ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
   const list = index.candidates.get(url) ?? [];
   list.push({ file, line });
   index.candidates.set(url, list);
-}
-
-function memberName(node: NodeOf<"MemberExpression">): string | null {
-  const property = node.property;
-  if (property.type === "Identifier" && !node.computed) return property.name;
-  return literalString(property);
 }
 
 function localArgumentValue(scope: ScriptScope, node: Node | null): Node | null {
@@ -367,8 +374,8 @@ function mayHaveKey(evidence: KeyEvidence, key: string): boolean {
 }
 
 function collectKey(index: KeyEvidence, value: Node) {
-  const key = literalString(value);
-  if (key !== null) {
+  const key = staticString(value, TYPE_PARENS_CHAIN);
+  if (key !== undefined) {
     index.declared.add(key);
     return;
   }
@@ -387,14 +394,6 @@ async function parseProducerScope(file: string, text: string): Promise<ScriptSco
     // An unparsable producer file makes the index incomplete, which the caller reports as unknown.
     return null;
   }
-}
-
-function literalString(node: Node | null | undefined): string | null {
-  const value = unwrapExpression(node);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && !value.expressions.length)
-    return value.quasis.at(0)?.value.cooked ?? null;
-  return null;
 }
 
 /** A template key can produce any value its fixed parts allow, so it covers consumers that fit. */

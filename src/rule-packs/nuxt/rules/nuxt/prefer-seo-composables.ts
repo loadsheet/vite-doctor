@@ -1,4 +1,4 @@
-import { isFunctionNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import { isFunctionNode, propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
 import { createRule, report } from "./shared.js";
 import { unwrapExpression } from "./async-data.js";
 
@@ -52,7 +52,7 @@ function hasSeoHeadMetadata(input: Node | null | undefined): boolean {
       node.properties.some(
         (property) =>
           property.type === "Property" &&
-          staticPropertyKey(property) === "meta" &&
+          propertyName(property) === "meta" &&
           metaEntries(property.value).some(isSeoMetaEntry),
       )
     ) {
@@ -165,16 +165,10 @@ function isSeoMetaEntry(entry: ArrayElement): boolean {
 function getStaticMetaName(node: NodeOf<"ObjectExpression">): string | undefined {
   for (const property of node.properties) {
     if (property.type !== "Property") continue;
-    const key = staticPropertyKey(property);
+    const key = propertyName(property);
     if (key !== "name" && key !== "property" && key !== "charset") continue;
     if (key === "charset") return "charset";
     const value = property.value;
     if (value.type === "Literal") return String(value.value);
   }
-}
-
-function staticPropertyKey(property: NodeOf<"Property">): string | undefined {
-  const key = property.key;
-  if (key.type === "Identifier") return key.name;
-  if (key.type === "Literal") return String(key.value);
 }

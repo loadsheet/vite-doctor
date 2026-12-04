@@ -79,10 +79,9 @@ export function isUnoptimizedRemoteImage(ctx: RuleContext, element: TemplateElem
 function hasDynamicBinding(element: TemplateElementNode, name: string) {
   return element.props.some(
     (prop) =>
+      prop.type === TemplateNodeType.DIRECTIVE &&
       prop.name === "bind" &&
-      (prop.type === TemplateNodeType.ATTRIBUTE ||
-        !prop.arg?.isStatic ||
-        (prop.arg.content === name && !prop.exp)),
+      (!prop.arg?.isStatic || (prop.arg.content === name && !prop.exp)),
   );
 }
 
