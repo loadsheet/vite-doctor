@@ -97,6 +97,8 @@ export default defineConfig({
           "src/rule-packs/vue/rules/vue/{list-item-state,no-dupe-v-else-if,no-external-shared-state-mutation}/*.ts",
           "src/rule-packs/nuxt/rules/nuxt/{execution-evidence,vueuse-callback-evidence}.ts",
           "src/rule-packs/nuxt/rules/nuxt/execution-evidence/*.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{browser-global-callers,evidence,storage-render-context}.ts",
+          "src/rule-packs/nuxt/rules/nuxt/browser-global-callers/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",
