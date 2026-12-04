@@ -109,6 +109,7 @@ export type NuxtDoctorEvidence = {
   nitroAutoImports?: NitroAutoImportEvidence;
   composableScan?: { dirs: string; entries: Promise<Import[]> };
   moduleSources?: NuxtModuleSource[];
+  cssRegistrationInputs?: NuxtDoctorManifest["cssRegistrationInputs"];
   extensions?: string[];
   app?: { middleware?: NuxtMiddleware[] };
   routes?: NuxtResolvedRoute[];

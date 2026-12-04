@@ -413,6 +413,7 @@ export interface NuxtDoctorManifest {
   sharedScanRoots?: string[];
   /** Stylesheets Nuxt loads: `nuxt.options.css` after modules and layers added theirs. */
   cssFiles?: string[];
+  cssRegistrationInputs?: NuxtAppInventoryInputs;
 }
 
 export interface ProjectInfo {

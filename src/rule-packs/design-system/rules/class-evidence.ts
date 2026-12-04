@@ -11,7 +11,11 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
 import { parseScriptSync } from "../../../core/internal/script.js";
 import { analyzeScriptProgram } from "../../../core/internal/script-scope.js";
-import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
+import { isRecord } from "../../../core/internal/utils.js";
+import {
+  nuxtInventoryOwner,
+  owningWorkspacePackage,
+} from "../../../core/internal/workspace-packages.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import { readNuxtAppSourceDirectory } from "../../nuxt/rules/nuxt/app-source-directory.js";
 import { ownerRoot } from "./inventory.js";
@@ -67,12 +71,14 @@ async function collectProjectClasses(
     const local = alias
       ? aliasRoot && resolve(aliasRoot, alias[2])
       : source.startsWith("/")
-        ? (cssFile(ctx.fs, source) ?? resolve(cwd, `.${source}`))
+        ? resolve(cwd, `.${source}`)
         : source.startsWith(".") || inCss
           ? resolve(dirname(from), source)
           : undefined;
     const target =
-      (local && cssFile(ctx.fs, local)) ?? resolvePackageCss(ctx.fs, from, source, inCss);
+      (local && cssFile(ctx.fs, local)) ??
+      (isAbsolute(source) ? cssFile(ctx.fs, source) : undefined) ??
+      resolvePackageCss(ctx.fs, from, source, inCss);
     if (target) visitCss(target);
   };
   const visitCss = (file: string) => {
@@ -124,14 +130,21 @@ async function collectProjectClasses(
     if (selectorCall.test(source)) collectScriptClasses(parser, program, classes);
   };
   // What Nuxt loads, including the sheets modules and layers add; a stale manifest withholds them.
-  const configFile = join(cwd, "nuxt.config.ts");
-  for (const entry of isNuxt ? (ctx.project.nuxt?.manifest?.cssFiles ?? []) : [])
-    if (isAbsolute(entry)) visitCss(entry);
-    else visitImport(configFile, entry, false);
-  // Slidev loads these without an import.
-  for (const slides of files("**/slides.md")) {
-    const dir = dirname(slides);
-    for (const sheet of ["style.css", "styles/index.css"]) visitCss(join(dir, sheet));
+  const nuxt =
+    ctx.project.workspaceNuxt?.find(({ root }) => root === owner)?.nuxt ??
+    (owner === nuxtInventoryOwner(packages)?.root ? ctx.project.nuxt : undefined);
+  const cssImporter = join(
+    dirname(nuxt?.manifestPath ?? join(cwd, ".nuxt/doctor.manifest.json")),
+    "css.mjs",
+  );
+  for (const entry of isNuxt ? (nuxt?.manifest?.cssFiles ?? []) : []) {
+    const target = isAbsolute(entry) ? entry : resolvePackageCss(ctx.fs, cssImporter, entry, false);
+    if (target) visitCss(target);
+  }
+  for (const entry of slidevEntries(ctx.fs, cwd)) {
+    if (owningWorkspacePackage(packages, relative(ctx.project.root, entry)) !== owner) continue;
+    for (const sheet of ["style.css", "styles.css", "styles/index.css"])
+      visitCss(join(dirname(entry), sheet));
   }
   for (const file of files("{README.md,docs/**/*.md}")) {
     const markdown = ctx.fs.readText(file);
@@ -159,6 +172,39 @@ async function collectProjectClasses(
     } else collectScript(file, source);
   }
   return classes;
+}
+
+const slidevCommand = /^(?:(?:pnpm|npm) exec )?slidev(?:\s+(?:dev|build|export)\b)?(?=\s|$)/;
+const slidevArguments =
+  /^(?:(?:"([^"$`]+\.md)"|'([^']+\.md)'|([\w./-]+\.md))(?=\s|$))?(?:\s*--[\w-]+(?:[= ][\w./-]+)?)*\s*$/;
+
+function slidevEntries(fs: RuleFileSystem, cwd: string): string[] {
+  const manifest = fs.readJson(join(cwd, "package.json"));
+  if (!isRecord(manifest)) return [];
+  const scripts = isRecord(manifest.scripts) ? Object.values(manifest.scripts) : [];
+  const entries = new Set<string>();
+  let hasSlidevCommand = false;
+  for (const script of scripts) {
+    if (typeof script !== "string") continue;
+    const command = slidevCommand.exec(script.trim());
+    if (!command) continue;
+    hasSlidevCommand = true;
+    const args = slidevArguments.exec(script.trim().slice(command[0].length).trimStart());
+    if (args) entries.add(args.slice(1).find(Boolean) ?? "slides.md");
+  }
+  if (
+    !hasSlidevCommand &&
+    [manifest.dependencies, manifest.devDependencies].some(
+      (deps) => isRecord(deps) && typeof deps["@slidev/cli"] === "string",
+    )
+  )
+    entries.add("slides.md");
+  return [...entries]
+    .map((entry) => resolve(cwd, entry))
+    .filter((entry) => {
+      const name = relative(cwd, entry);
+      return !name.startsWith("../") && !isAbsolute(name) && fs.stat(entry)?.isFile();
+    });
 }
 
 function collectSelectorClasses(

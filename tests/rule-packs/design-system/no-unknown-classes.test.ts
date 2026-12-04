@@ -1,10 +1,11 @@
-import { symlink } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import { runViteDoctor } from "../../../src/doctor.ts";
 import { noUnknownClasses } from "../../../src/rule-packs/design-system/index.ts";
+import { writeManifest } from "../../../src/rule-packs/nuxt/module.ts";
 import { withFixture } from "../nuxt/nuxt-modern-rules-fixture.ts";
 
 const theme = '@import "tailwindcss";\n@theme { --color-background: #fff; }';
@@ -295,40 +296,126 @@ test("hslr-s/sun-panel src/views/home/components/AppIcon/index.vue:38", async ()
   ]);
 });
 
-test("counts the stylesheets Nuxt loads after modules added theirs", async () => {
-  const files = {
-    "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['docs-module'] })",
-    ".nuxt/docs/docs.css": '@import "./design.css";',
-    ".nuxt/docs/design.css": ".docs-content { max-width: 60ch }",
-    "app/components/Hero.vue": '<template><div class="docs-content" /></template>',
-  };
-  const manifest = (cssFiles: string[]) =>
-    JSON.stringify({
-      generatedAt: new Date(Date.now() + 60_000).toISOString(),
-      nuxtVersion: "4",
-      vueVersion: "3.5",
-      appDir: "app",
-      cssFiles,
-    });
-  const without = await diagnose({ ...files, ".nuxt/doctor.manifest.json": manifest([]) });
-  expect(without.diagnostics.map(({ why }) => why)).toEqual([
-    expect.stringContaining('"docs-content"'),
-  ]);
-  const loaded = await diagnose({
-    ...files,
-    ".nuxt/doctor.manifest.json": manifest(["./.nuxt/docs/docs.css"]),
-  });
-  expect(loaded.diagnostics).toEqual([]);
+test.each([
+  "assets/site.css",
+  "../app/assets/site.css",
+  "./docs/docs.css",
+  "~/assets/site",
+  "~/assets/site.css",
+])("reads module CSS %s and invalidates it when the module changes", async (entry) => {
+  await withFixture(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'app' })",
+      "app/modules/site.ts": `export default (opts, nuxt) => nuxt.options.css.push(${JSON.stringify(entry)})`,
+      ".nuxt/docs/docs.css": '@import "../../app/assets/site.css";',
+      "app/assets/site.css": ".docs-content { max-width: 60ch }",
+      "app/components/Hero.vue": '<template><div class="docs-content" /></template>',
+    },
+    { tailwindcss: "^4.0.0" },
+    async (root) => {
+      const diagnose = async () =>
+        (
+          await runViteDoctor({
+            root,
+            extends: "strict",
+            rules: noUnknownClasses.meta.id,
+            cache: false,
+          })
+        ).diagnostics;
+      expect((await diagnose()).map(({ why }) => why)).toEqual([
+        expect.stringContaining('"docs-content"'),
+      ]);
+      const srcDir = join(root, "app");
+      const modulePath = join(srcDir, "modules/site.ts");
+      await writeManifest({
+        options: {
+          rootDir: root,
+          srcDir,
+          dir: { assets: "assets" },
+          alias: { "~": srcDir },
+          vite: { resolve: { extensions: [".css"] } },
+          css: [entry],
+          _installedModules: [{ entryPath: modulePath }],
+        },
+      });
+      expect(await diagnose()).toEqual([]);
+      await writeFile(modulePath, "export default () => {}\n");
+      expect((await diagnose()).map(({ why }) => why)).toEqual([
+        expect.stringContaining('"docs-content"'),
+      ]);
+    },
+  );
 });
 
-test("counts the stylesheets Slidev loads from the slides folder", async () => {
+test.each(["slidev talks/keynote.md", "slidev build 'talks/keynote.md' --out dist"])(
+  "counts Slidev styles from the entrypoint in %s, not an imported chapter",
+  async (script) => {
+    const { diagnostics } = await diagnose(
+      {
+        "package.json": JSON.stringify({
+          dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+          scripts: { slides: script },
+        }),
+        "talks/keynote.md": "---\nsrc: ./chapters/slides.md\n---\n",
+        "talks/styles.css": ".slide-title { font-size: 3rem }",
+        "talks/chapters/slides.md": "# Hello",
+        "talks/chapters/style.css": ".chapter-title { font-size: 3rem }",
+        "talks/components/Title.vue":
+          '<template><h1 class="slide-title chapter-title" /></template>',
+      },
+      "vite",
+    );
+    expect(diagnostics.map(({ why }) => why)).toEqual([expect.stringContaining('"chapter-title"')]);
+  },
+);
+
+test("counts styles for Slidev's default entrypoint", async () => {
   const { diagnostics } = await diagnose(
     {
-      "slides/slides.md": "# Hello",
-      "slides/styles/index.css": ".slide-title { font-size: 3rem }",
-      "slides/components/Title.vue": '<template><h1 class="slide-title" /></template>',
+      "package.json": JSON.stringify({
+        dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+      }),
+      "slides.md": "# Hello",
+      "styles/index.css": ".slide-title { font-size: 3rem }",
+      "components/Title.vue": '<template><h1 class="slide-title" /></template>',
     },
     "vite",
   );
   expect(diagnostics).toEqual([]);
+});
+
+test("prefers a root-relative CSS import to a filesystem path, with an absolute fallback", async () => {
+  await withFixture(
+    {
+      "app/assets/root.css": "",
+      "app/assets/disk.css": ".filesystem-only {}",
+      "app/assets/fallback.css": ".absolute-fallback {}",
+      "app/components/Hero.vue":
+        '<template><div class="project-only filesystem-only absolute-fallback" /></template>',
+    },
+    { tailwindcss: "^4.0.0" },
+    async (root) => {
+      const disk = join(root, "app/assets/disk.css");
+      const project = join(root, `.${disk}`);
+      await mkdir(dirname(project), { recursive: true });
+      await writeFile(project, ".project-only {}");
+      await writeFile(
+        join(root, "app/assets/root.css"),
+        `@import ${JSON.stringify(disk)};\n@import ${JSON.stringify(join(root, "app/assets/fallback.css"))};`,
+      );
+      await writeFile(
+        join(root, "nuxt.config.ts"),
+        `export default { css: ['~/assets/root.css'] }`,
+      );
+      const { diagnostics } = await runViteDoctor({
+        root,
+        extends: "strict",
+        rules: noUnknownClasses.meta.id,
+        cache: false,
+      });
+      expect(diagnostics.map(({ why }) => why)).toEqual([
+        expect.stringContaining('"filesystem-only"'),
+      ]);
+    },
+  );
 });

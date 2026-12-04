@@ -94,6 +94,7 @@ export function createNuxtProjectInventory(
   const current = (kind: keyof NonNullable<NuxtDoctorManifest["appRegistration"]>) =>
     discovery && registrationIsCurrent(root, discovery, manifest?.appRegistration?.[kind]);
   const componentRegistration = manifest?.appRegistration?.components;
+  const cssInputs = manifest?.cssRegistrationInputs;
   const moduleInputs = componentRegistration?.moduleInputs;
   const componentRegistrationModuleInputsCurrent = Boolean(
     isCurrent &&
@@ -141,7 +142,12 @@ export function createNuxtProjectInventory(
     sharedScanRoots: (manifest?.sharedScanRoots ?? ["shared/utils", "shared/types"]).map((dir) =>
       resolve(root, dir),
     ),
-    cssFiles: isCurrent ? manifest?.cssFiles : undefined,
+    cssFiles:
+      isCurrent &&
+      cssInputs?.signature &&
+      cssInputs.signature === nuxtAppInputSignature(root, cssInputs)
+        ? manifest?.cssFiles
+        : undefined,
     hasManifest: Boolean(manifestPath),
     isCurrent,
     nitroRegistrationResolutionIncomplete: manifest?.nitroRegistrationResolutionIncomplete,
