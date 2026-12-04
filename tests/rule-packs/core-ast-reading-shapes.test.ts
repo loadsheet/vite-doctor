@@ -15,11 +15,19 @@ import { noConfigHookArrayEcho, pluginPackageNamingConventions } from "../../src
 
 // The core AST helpers read code the way the JS program does: a template literal without
 // expressions is its string, `x?.()`, `x!` and `<T>x` are `x`, and a computed identifier key is
-// unknown (the identifier keys below are imported, so no reading of them is provable). Each row pins one diagnostic that changed when the rules adopted them (S1-S18).
+// unknown (the identifier keys below are imported, so no reading of them is provable). The rows
+// pin the diagnostics that changed when the rules adopted them (S1-S18), plus four controls that
+// report the same on both readings.
 type Setup = Pick<ProjectFixtureOptions, "files" | "framework" | "dependencies"> & {
   rule: DoctorRule;
 };
-type Row = [label: string, setup: Setup, codes: string[]];
+type Files = Setup["files"];
+type Row = [label: string, setup: Setup, codes: string[], severity?: string];
+
+/** Strings built at runtime, so an imported key resolves but its value stays unknown. */
+const keys = ["deep", "meta", "name"]
+  .map((k) => `export const ${k} = ['${k}'].join('')\n`)
+  .join("");
 
 const sfc = (script: string, template = "") =>
   `<script setup lang="ts">\n${script}\n</script>\n<template>${template}</template>`;
@@ -27,11 +35,7 @@ const vue = (rule: DoctorRule, script: string, template = ""): Setup => ({
   rule,
   files: { "app.vue": sfc(script, template) },
 });
-const nuxt = (rule: DoctorRule, files: Setup["files"]): Setup => ({
-  rule,
-  files,
-  framework: "nuxt",
-});
+const nuxt = (rule: DoctorRule, files: Files): Setup => ({ rule, files, framework: "nuxt" });
 const app = (script: string) => ({ "app/app.vue": sfc(script) });
 const h3 = (rule: DoctorRule, source: string): Setup => ({
   rule,
@@ -39,11 +43,7 @@ const h3 = (rule: DoctorRule, source: string): Setup => ({
   framework: "nitro",
   dependencies: { h3: "^2.0.8" },
 });
-const vite = (rule: DoctorRule, files: Setup["files"]): Setup => ({
-  rule,
-  files,
-  framework: "vite",
-});
+const vite = (rule: DoctorRule, files: Files): Setup => ({ rule, files, framework: "vite" });
 const plugin = (source: string) =>
   vite(pluginPackageNamingConventions, {
     "package.json": JSON.stringify({
@@ -52,6 +52,7 @@ const plugin = (source: string) =>
       exports: { ".": "./dist/index.mjs" },
       peerDependencies: { vite: "^8.0.0" },
     }),
+    "src/keys.ts": keys,
     "src/index.ts": source,
   });
 
@@ -72,18 +73,20 @@ const cachedData = nuxt(cachedDataRespectsRefresh, {
   getCachedData: (key, app) => app.payload['data'][key],
 })`),
 });
-const attrs = (options: string) =>
-  vue(
+const attrs = (options: string) => {
+  const setup = vue(
     v.noWatchUseAttrs,
     `import { deep } from './keys'\nconst a = useAttrs()\nwatch(() => a, () => {}, ${options})`,
   );
+  return { ...setup, files: { ...setup.files, "keys.ts": keys } };
+};
 const head = (key: string) =>
-  nuxt(
-    preferSeoComposables,
-    app(
+  nuxt(preferSeoComposables, {
+    "app/keys.ts": keys,
+    ...app(
       `import { meta } from './keys'\nuseHead({ ${key}: [{ name: 'description', content: 'Docs' }] })`,
     ),
-  );
+  });
 const status = (returned: string, assign = "event.res.status = 201") =>
   h3(
     noPreparedStatusWithResponse,
@@ -95,7 +98,7 @@ const routeRules = (argument: string) =>
       "export default defineNuxtConfig({ experimental: { inlineRouteRules: true } })",
     "app/components/Card.vue": "<template><div /></template>",
     "app/pages/index.vue": `<script setup>import Card from '../components/Card.vue'</script>\n<template><p><Card /></p></template>`,
-    "app/pages/about.vue": `<script setup>defineRouteRules(${argument})</script><template><div /></template>`,
+    "app/pages/about.vue": `<script setup lang="ts">defineRouteRules(${argument})</script><template><div /></template>`,
   });
 const watchOf = (rule: DoctorRule, script: string) =>
   vue(rule, `import * as Vue from 'vue'\nconst count = ref(0)\n${script}`);
@@ -126,6 +129,7 @@ const rows: Row[] = [
     "S1 import(`template`) reaches the browser entry",
     nuxt(noVueOrNitroContextInShared, { ...shared, ...app("await import(`../shared/clock`)") }),
     ["NUXT0059"],
+    "error",
   ],
   [
     "S1 import(`template ${x}`) is no edge",
@@ -134,6 +138,7 @@ const rows: Row[] = [
       ...app("const x = 'clock'\nawait import(`../shared/${x}`)"),
     }),
     ["NUXT0059"],
+    "warn",
   ],
   [
     "S1 defineAsyncComponent(import(`template`))",
@@ -145,8 +150,13 @@ const rows: Row[] = [
   ["S3 watch option [`deep`] is deep", attrs("{ [`deep`]: true }"), []],
   [
     "S4 plugin key [name] is not name",
-    plugin(`import { name } from './keys'\nexport default () => ({ [name]: 'x' })`),
+    plugin(`import { name } from './keys'\nexport default () => ({ [name]: 'x', transform() {} })`),
     [],
+  ],
+  [
+    "S4 plugin key name is name",
+    plugin(`export default () => ({ name: 'x', transform() {} })`),
+    ["VITE0024", "VITE0024"],
   ],
   [
     "S5 export default <T>factory",
@@ -192,10 +202,15 @@ const rows: Row[] = [
   ],
   [
     "S9 Vue[`defineComponent`] destructuring props",
-    watchOf(
-      v.noSetupPropsDestructure,
-      "export default Vue[`defineComponent`]({ setup(props) { const { a } = props; return a } })",
-    ),
+    {
+      rule: v.noSetupPropsDestructure,
+      files: {
+        "app.vue": `<script lang="ts">
+import * as Vue from 'vue'
+export default Vue[\`defineComponent\`]({ setup(props) { const { a } = props; return a } })
+</script>`,
+      },
+    },
     ["VUE0007"],
   ],
   [
@@ -275,8 +290,9 @@ export default (): Plugin => ({ name: 'x', config: (c) => ({ 1: [...c[1], 'extra
   ],
 ];
 
-test.each(rows)("%s", { timeout: 30_000 }, async (_, { rule, ...fixture }, codes) => {
+test.each(rows)("%s", { timeout: 30_000 }, async (_, { rule, ...fixture }, codes, severity) => {
   const result = await runProjectFixture({ ...fixture, rules: [rule] });
   const reported = result.diagnostics.filter((item) => item.ruleId === rule.meta.id);
   expect(reported.map((item) => item.code)).toEqual(codes);
+  if (severity) expect(reported.map((item) => item.severity)).toEqual(codes.map(() => severity));
 });
