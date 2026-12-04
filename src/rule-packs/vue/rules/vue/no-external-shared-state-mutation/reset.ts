@@ -5,7 +5,10 @@ import {
   ownPropertyName,
   type LocalStateWrite,
 } from "../../../../../core/internal/shared-state-writes.js";
-import { parentIndex } from "../../../../../core/internal/shared-state-sources.js";
+import {
+  parentIndex,
+  type ParentLookup,
+} from "../../../../../core/internal/shared-state-sources.js";
 import {
   isNode,
   scopeNode,
@@ -14,8 +17,6 @@ import {
   type Node,
 } from "../../../../../core/ast.js";
 import { scopeAstNode } from "../vue-api.js";
-
-type ParentOf = (node: Node) => Node | undefined;
 
 const NON_REPLAYABLE_RESET_NODES = new Set<string>([
   "AssignmentExpression",
@@ -52,10 +53,7 @@ export function restoresInitialValue(
     written = literalValueAt(written, key);
   }
   const target = written;
-  // shared-state-writes types its nodes as any.
-  const assignment: Node | undefined = write.assignment;
-  const targetNode: Node = write.targetNode;
-  const node: Node = write.node;
+  const { assignment, targetNode, node } = write;
   if (assignment) {
     return (
       assignment.type === "AssignmentExpression" &&
@@ -117,7 +115,7 @@ function assignedValue(
   pattern: Node,
   source: Node | undefined,
   target: Node,
-  parentOf: ParentOf,
+  parentOf: ParentLookup,
 ): Node | undefined {
   const path: Array<{ key: string; array?: true }> = [];
   for (let child = target; child !== pattern;) {
@@ -225,7 +223,7 @@ function isStaticPrimitive(node: Node | undefined): boolean {
 function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable): boolean {
   const initial = constInitializer(variable);
   if (!initial) return false;
-  const parentOf: ParentOf = parentIndex(scope);
+  const parentOf = parentIndex(scope);
   const declaration = scopeNode(variable.defs.at(0)?.parent);
   if (declaration && parentOf(declaration)?.type === "ExportNamedDeclaration") return false;
   return variable.references.every((reference) => {
