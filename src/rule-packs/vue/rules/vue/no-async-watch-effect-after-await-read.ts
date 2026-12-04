@@ -1,11 +1,19 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import {
   fileScriptScope,
   scriptMayName,
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
+import {
+  isFunctionNode,
+  isNode,
+  scopeNode,
+  scopeProgram,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { createRule, namePattern, report } from "./shared.js";
+import { memberName } from "./vue-api.js";
 
 const WATCH_EFFECT_NAMES = namePattern(["watchEffect"]);
 
@@ -24,7 +32,7 @@ export const noAsyncWatchEffectAfterAwaitRead = createRule({
     if (!scriptMayName(ctx, WATCH_EFFECT_NAMES)) return;
     let effects: Set<number> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!(effects ??= effectsWithUntrackedReads(ctx)).has(node.start)) return;
         report(
           ctx,
@@ -45,7 +53,7 @@ interface ScanState {
   visitorKeys: ScriptScope["visitorKeys"];
   references: ScriptScope["references"];
   /** Member reads that only read back what the same block just wrote, so they are not untracked. */
-  readbacks: WeakSet<object>;
+  readbacks: WeakSet<Node>;
   /** Start offsets of the watchEffect calls that read reactive state after an await. */
   result: Set<number>;
 }
@@ -54,80 +62,91 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
   const scope = fileScriptScope(ctx);
   if (!scope) return new Set();
   try {
-    const { ast, visitorKeys, references } = scope;
+    const { visitorKeys, references } = scope;
     const state: ScanState = {
       ctx,
       visitorKeys,
       references,
-      readbacks: new WeakSet<object>(),
+      readbacks: new WeakSet<Node>(),
       result: new Set<number>(),
     };
-    visit(state, ast);
+    visit(state, scopeProgram(scope));
     return state.result;
   } catch {
+    // Scope analysis can throw on a script it cannot analyze; nothing is reported for the file.
     return new Set();
   }
 }
 
-function vueFunction(state: ScanState, node: AnyNode, names: string[]): boolean {
+// Kept apart from vue-api's vueApiCall: it does not see through TypeScript wrappers, accepts
+// only `vue` (and `#imports` in Nuxt), and an unbound name matches only as a bare identifier.
+function vueFunction(state: ScanState, node: Node | undefined, names: readonly string[]): boolean {
   const namespace = node?.type === "MemberExpression";
-  const name = namespace ? (node.computed ? node.property.value : node.property.name) : node?.name;
+  const name = namespace ? memberName(node) : node?.type === "Identifier" ? node.name : undefined;
   const target = namespace ? node.object : node;
   if (target?.type !== "Identifier") return false;
   const variable = state.references.get(target)?.resolved;
-  if (!variable) return !namespace && names.includes(name);
+  if (!variable) return !namespace && name !== undefined && names.includes(name);
   return variable.defs.some((definition) => {
+    if (definition.type !== "ImportBinding") return false;
+    const declaration = scopeNode(definition.parent);
     if (
-      definition.type !== "ImportBinding" ||
-      definition.parent.type !== "ImportDeclaration" ||
-      definition.parent.importKind === "type" ||
-      (definition.parent.source.value !== "vue" &&
-        !(state.ctx.project.framework === "nuxt" && definition.parent.source.value === "#imports"))
+      declaration.type !== "ImportDeclaration" ||
+      declaration.importKind === "type" ||
+      (declaration.source.value !== "vue" &&
+        !(state.ctx.project.framework === "nuxt" && declaration.source.value === "#imports"))
     )
       return false;
-    return namespace
-      ? definition.node.type === "ImportNamespaceSpecifier" && names.includes(name)
-      : definition.node.type === "ImportSpecifier" &&
-          definition.node.importKind !== "type" &&
-          names.includes(
-            definition.node.imported.type === "Identifier"
-              ? definition.node.imported.name
-              : String(definition.node.imported.value),
-          );
+    const specifier = scopeNode(definition.node);
+    if (namespace)
+      return (
+        specifier.type === "ImportNamespaceSpecifier" && name !== undefined && names.includes(name)
+      );
+    return (
+      specifier.type === "ImportSpecifier" &&
+      specifier.importKind !== "type" &&
+      names.includes(
+        specifier.imported.type === "Identifier"
+          ? specifier.imported.name
+          : specifier.imported.value,
+      )
+    );
   });
 }
 
-function reactiveRead(state: ScanState, node: AnyNode, parent: AnyNode): boolean {
+const PLAIN_VALUE_TYPES = new Set([
+  "ObjectExpression",
+  "ArrayExpression",
+  "Literal",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+]);
+
+function reactiveRead(state: ScanState, node: Node, parent: Node | undefined): boolean {
   if (node.type !== "MemberExpression" || node.object.type !== "Identifier") return false;
   if (
     (parent?.type === "AssignmentExpression" && parent.left === node && parent.operator === "=") ||
     (parent?.type === "UnaryExpression" && parent.operator === "delete")
   )
     return false;
-  const property = node.computed ? node.property.value : node.property.name;
+  const property = memberName(node);
   const variable = state.references.get(node.object)?.resolved;
   if (!variable) return property === "value";
   if (variable.references.some((reference) => reference.isWrite() && !reference.init)) return false;
   let plainValue = false;
   for (const definition of variable.defs) {
-    if (definition.type !== "Variable" || definition.node.id.type !== "Identifier") continue;
-    const initializer = definition.node.init;
-    if (
-      [
-        "ObjectExpression",
-        "ArrayExpression",
-        "Literal",
-        "FunctionExpression",
-        "ArrowFunctionExpression",
-      ].includes(initializer?.type ?? "")
-    )
-      plainValue = true;
+    if (definition.type !== "Variable") continue;
+    const declarator = scopeNode(definition.node);
+    if (declarator.type !== "VariableDeclarator" || declarator.id.type !== "Identifier") continue;
+    const initializer = declarator.init;
+    if (initializer && PLAIN_VALUE_TYPES.has(initializer.type)) plainValue = true;
     if (initializer?.type !== "CallExpression") continue;
+    const firstArgument = initializer.arguments.at(0);
     if (
       vueFunction(state, initializer.callee, ["reactive", "shallowReactive", "defineProps"]) ||
       (vueFunction(state, initializer.callee, ["withDefaults"]) &&
-        initializer.arguments[0]?.type === "CallExpression" &&
-        vueFunction(state, initializer.arguments[0].callee, ["defineProps"])) ||
+        firstArgument?.type === "CallExpression" &&
+        vueFunction(state, firstArgument.callee, ["defineProps"])) ||
       (property === "value" &&
         vueFunction(state, initializer.callee, [
           "ref",
@@ -150,7 +169,7 @@ type ReadState = {
   continueAfter?: Map<string | null, boolean>;
 };
 
-function mergeContinuations(...transferSets: ReadState["continueAfter"][]) {
+function mergeContinuations(...transferSets: (Map<string | null, boolean> | undefined)[]) {
   const transfers = new Map<string | null, boolean>();
   for (const transfer of transferSets)
     for (const [label, after] of transfer ?? [])
@@ -162,25 +181,31 @@ function loopContinuations(body: ReadState, labels: string[]) {
   const remaining = mergeContinuations(body.continueAfter);
   let after: boolean | undefined;
   for (const label of [null, ...labels]) {
-    if (remaining.has(label)) after = (after ?? false) || remaining.get(label)!;
+    const transfer = remaining.get(label);
+    if (transfer !== undefined) after = (after ?? false) || transfer;
     remaining.delete(label);
   }
   return { after, remaining };
 }
 
+/** Folds the scan of the next node into the scan of the sequence it belongs to. */
+function absorb(current: ReadState, next: ReadState) {
+  current.after = next.after;
+  current.found ||= next.found;
+  current.continues = next.continues;
+  current.breakAfter ||= next.breakAfter;
+  current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
+}
+
 function scan(
   state: ScanState,
-  node: AnyNode,
+  node: Node | null | undefined,
   after = false,
-  parent?: AnyNode,
+  parent?: Node,
   labels: string[] = [],
 ): ReadState {
   const current: ReadState = { after, found: false, continues: true };
-  if (
-    !node?.type ||
-    ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
-  )
-    return current;
+  if (!node || isFunctionNode(node)) return current;
   if (node.type === "BlockStatement") return scanBlock(state, node, after);
   if (node.type === "LabeledStatement")
     return scan(state, node.body, after, node, [...labels, node.label.name]);
@@ -198,21 +223,20 @@ function scan(
   if (node.type === "IfStatement" || node.type === "ConditionalExpression")
     return scanBranch(state, node, after);
   for (const key of state.visitorKeys[node.type] ?? []) {
-    const children = Array.isArray(node[key]) ? node[key] : [node[key]];
+    const value: unknown = Reflect.get(node, key);
+    const children: unknown[] = Array.isArray(value) ? value : [value];
     for (const child of children) {
       if (!current.continues) break;
-      const next = scan(state, child, current.after, node);
-      current.after = next.after;
-      current.found ||= next.found;
-      current.continues = next.continues;
-      current.breakAfter ||= next.breakAfter;
-      current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
+      if (isNode(child)) absorb(current, scan(state, child, current.after, node));
     }
   }
   if (current.after && reactiveRead(state, node, parent) && !state.readbacks.has(node))
     current.found = true;
   if (
-    ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(node.type)
+    node.type === "ReturnStatement" ||
+    node.type === "ThrowStatement" ||
+    node.type === "BreakStatement" ||
+    node.type === "ContinueStatement"
   )
     current.continues = false;
   if (node.type === "BreakStatement") current.breakAfter = current.after;
@@ -221,46 +245,47 @@ function scan(
   return current;
 }
 
-function scanBlock(state: ScanState, node: AnyNode, after: boolean): ReadState {
+function scanBlock(state: ScanState, node: NodeOf<"BlockStatement">, after: boolean): ReadState {
   const current: ReadState = { after, found: false, continues: true };
-  let previous: AnyNode;
+  let previous: Node | undefined;
   for (const statement of node.body) {
     if (!current.continues) break;
-    const write = previous?.expression;
+    const write = previous?.type === "ExpressionStatement" ? previous.expression : undefined;
     if (current.after && write?.type === "AssignmentExpression" && write.operator === "=") {
       const read = immediateReadback(statement);
       if (read?.type === "MemberExpression" && write.left.type === "MemberExpression") {
         const binding = state.references.get(read.object)?.resolved;
-        const property = staticProperty(read);
+        const property = memberName(read);
         if (
           binding &&
           binding === state.references.get(write.left.object)?.resolved &&
           property !== undefined &&
-          property === staticProperty(write.left)
+          property === memberName(write.left)
         )
           state.readbacks.add(read);
       }
     }
-    const next = scan(state, statement, current.after, node);
-    current.after = next.after;
-    current.found ||= next.found;
-    current.continues = next.continues;
-    current.breakAfter ||= next.breakAfter;
-    current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
+    absorb(current, scan(state, statement, current.after, node));
     previous = statement;
   }
   return current;
 }
 
-function scanFor(state: ScanState, node: AnyNode, after: boolean, labels: string[]): ReadState {
-  const initializer = scan(state, node.init, after, node);
+function scanFor(
+  state: ScanState,
+  node: NodeOf<"ForStatement" | "WhileStatement">,
+  after: boolean,
+  labels: string[],
+): ReadState {
+  // `while` has neither an initializer nor an update.
+  const initializer = scan(state, node.type === "ForStatement" ? node.init : null, after, node);
   const condition = scan(state, node.test, initializer.after, node);
   const body = scan(state, node.body, condition.after, node);
   const continuation = loopContinuations(body, labels);
   const updateAfter = (body.continues && body.after) || (continuation.after ?? false);
   const update =
     body.continues || continuation.after !== undefined
-      ? scan(state, node.update, updateAfter, node)
+      ? scan(state, node.type === "ForStatement" ? node.update : null, updateAfter, node)
       : body;
   return {
     after: condition.after || body.after || update.after,
@@ -270,7 +295,12 @@ function scanFor(state: ScanState, node: AnyNode, after: boolean, labels: string
   };
 }
 
-function scanDoWhile(state: ScanState, node: AnyNode, after: boolean, labels: string[]): ReadState {
+function scanDoWhile(
+  state: ScanState,
+  node: NodeOf<"DoWhileStatement">,
+  after: boolean,
+  labels: string[],
+): ReadState {
   const body = scan(state, node.body, after, node);
   const continuation = loopContinuations(body, labels);
   const condition =
@@ -290,7 +320,12 @@ function scanDoWhile(state: ScanState, node: AnyNode, after: boolean, labels: st
   };
 }
 
-function scanForEach(state: ScanState, node: AnyNode, after: boolean, labels: string[]): ReadState {
+function scanForEach(
+  state: ScanState,
+  node: NodeOf<"ForOfStatement" | "ForInStatement">,
+  after: boolean,
+  labels: string[],
+): ReadState {
   const iterable = scan(state, node.right, after, node);
   const binding = scan(state, node.left, iterable.after, node);
   const body = scan(state, node.body, binding.after, node);
@@ -302,7 +337,7 @@ function scanForEach(state: ScanState, node: AnyNode, after: boolean, labels: st
   };
 }
 
-function scanSwitch(state: ScanState, node: AnyNode, after: boolean): ReadState {
+function scanSwitch(state: ScanState, node: NodeOf<"SwitchStatement">, after: boolean): ReadState {
   const discriminant = scan(state, node.discriminant, after, node);
   let fallthrough = false;
   let afterSwitch = discriminant.after;
@@ -318,7 +353,11 @@ function scanSwitch(state: ScanState, node: AnyNode, after: boolean): ReadState 
   return { after: afterSwitch || fallthrough, found, continues: true, continueAfter };
 }
 
-function scanLogical(state: ScanState, node: AnyNode, after: boolean): ReadState {
+function scanLogical(
+  state: ScanState,
+  node: NodeOf<"LogicalExpression">,
+  after: boolean,
+): ReadState {
   const left = scan(state, node.left, after, node);
   if (node.left.type === "Literal") {
     const value = node.left.value;
@@ -330,7 +369,11 @@ function scanLogical(state: ScanState, node: AnyNode, after: boolean): ReadState
   return { ...right, after: left.after || right.after, found: left.found || right.found };
 }
 
-function scanBranch(state: ScanState, node: AnyNode, after: boolean): ReadState {
+function scanBranch(
+  state: ScanState,
+  node: NodeOf<"IfStatement" | "ConditionalExpression">,
+  after: boolean,
+): ReadState {
   const condition = scan(state, node.test, after, node);
   if (node.test.type === "Literal" && typeof node.test.value === "boolean") {
     const branch = scan(
@@ -352,37 +395,34 @@ function scanBranch(state: ScanState, node: AnyNode, after: boolean): ReadState 
   };
 }
 
-function visit(state: ScanState, node: AnyNode) {
-  if (!node?.type) return;
+function visit(state: ScanState, node: Node) {
   if (node.type === "CallExpression" && vueFunction(state, node.callee, ["watchEffect"])) {
-    const callback = node.arguments[0];
-    if (callback?.async && callback.body && scan(state, callback.body).found)
-      state.result.add(node.range[0]);
+    const callback = node.arguments.at(0);
+    if (isFunctionNode(callback) && callback.async && scan(state, callback.body).found)
+      state.result.add(node.start);
   }
   for (const key of state.visitorKeys[node.type] ?? []) {
-    const value = node[key];
-    if (Array.isArray(value)) for (const child of value) visit(state, child);
-    else visit(state, value);
+    const value: unknown = Reflect.get(node, key);
+    if (Array.isArray(value)) {
+      for (const child of value) if (isNode(child)) visit(state, child);
+    } else if (isNode(value)) visit(state, value);
   }
 }
 
-function staticProperty(node: AnyNode): string | undefined {
-  const property = node.computed ? node.property.value : node.property.name;
-  return typeof property === "string" ? property : undefined;
-}
-
-function immediateReadback(statement: AnyNode): AnyNode {
+function immediateReadback(statement: Node): Node | null | undefined {
   let expression =
     statement.type === "VariableDeclaration"
-      ? statement.declarations[0]?.init
-      : statement.expression;
+      ? statement.declarations.at(0)?.init
+      : statement.type === "ExpressionStatement"
+        ? statement.expression
+        : undefined;
   if (
     expression?.type === "AssignmentExpression" &&
     expression.operator === "=" &&
     (expression.left.type === "Identifier" ||
       (expression.left.type === "MemberExpression" &&
         expression.left.object.type === "Identifier" &&
-        staticProperty(expression.left) !== undefined))
+        memberName(expression.left) !== undefined))
   )
     expression = expression.right;
   if (expression?.type !== "CallExpression") return expression;
@@ -391,7 +431,8 @@ function immediateReadback(statement: AnyNode): AnyNode {
     callee.type === "Identifier" ||
     (callee.type === "MemberExpression" &&
       callee.object.type === "Identifier" &&
-      staticProperty(callee) !== undefined)
+      memberName(callee) !== undefined)
   )
-    return expression.arguments[0];
+    return expression.arguments.at(0);
+  return undefined;
 }
