@@ -101,14 +101,15 @@ const audiences: Audience[] = [
 type AudienceId = Audience["id"];
 
 const audienceId = ref<AudienceId>("humans");
+const [defaultAudience] = audiences;
 const audience = computed(
-  () => audiences.find((item) => item.id === audienceId.value) ?? audiences[0]!,
+  () => audiences.find((item) => item.id === audienceId.value) ?? defaultAudience,
 );
 const activeStepId = ref("run");
-const activeStep = computed(
-  () =>
-    audience.value.steps.find((step) => step.id === activeStepId.value) ?? audience.value.steps[0]!,
-);
+const activeStep = computed(() => {
+  const { steps } = audience.value;
+  return steps.find((step) => step.id === activeStepId.value) ?? steps[0];
+});
 
 const packageManagerId = ref<PackageManager["id"]>("pnpm");
 const packageManager = computed(
@@ -121,7 +122,8 @@ const activeCommand = computed(() => {
 
 function selectAudience(id: AudienceId) {
   audienceId.value = id;
-  activeStepId.value = audience.value.steps[0]!.id;
+  const firstStep = audience.value.steps.at(0);
+  if (firstStep) activeStepId.value = firstStep.id;
 }
 </script>
 
