@@ -16,12 +16,7 @@ import {
   type ScopeVariable,
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
-import {
-  exportedConfigObject,
-  objectExpression,
-  propertyValue,
-  unwrap,
-} from "./nuxt/nuxt-config-ast.js";
+import { exportedConfigObject, objectExpression, propertyValue } from "./nuxt/nuxt-config-ast.js";
 import {
   isFunctionNode,
   literalValueOf,
@@ -29,6 +24,8 @@ import {
   scopeNode,
   type Node,
   type NodeOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
 } from "../../../core/ast.js";
 
 const MAX_DEPTH = 6;
@@ -130,7 +127,7 @@ function hostsOf(
   inTemplateScope: boolean,
   depth: number,
 ): string[] | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (!node || depth > MAX_DEPTH) return;
   const follow = (child: Node | null) =>
     hostsOf(ctx, child, scope, template, inTemplateScope, depth + 1);
@@ -275,7 +272,7 @@ function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
     })
   )
     return;
-  const modules = unwrap(propertyValue(config, "modules"));
+  const modules = unwrapExpression(propertyValue(config, "modules"), TYPE_AND_PARENS);
   if (
     modules &&
     (modules.type !== "ArrayExpression" ||
@@ -284,22 +281,22 @@ function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
       ))
   )
     return;
-  const option = unwrap(propertyValue(config, "image"));
+  const option = unwrapExpression(propertyValue(config, "image"), TYPE_AND_PARENS);
   if (!option) return { domains: [] };
   const image = objectExpression(option, new Map());
   if (!hasStaticProperties(image) || propertyValue(image, "providers")) return;
-  const providerNode = unwrap(propertyValue(image, "provider"));
+  const providerNode = unwrapExpression(propertyValue(image, "provider"), TYPE_AND_PARENS);
   let provider: string | undefined;
   if (providerNode) {
     if (providerNode.type !== "Literal" || typeof providerNode.value !== "string") return;
     provider = providerNode.value;
   }
-  const domains = unwrap(propertyValue(image, "domains"));
+  const domains = unwrapExpression(propertyValue(image, "domains"), TYPE_AND_PARENS);
   if (!domains) return { provider, domains: [] };
   if (domains.type !== "ArrayExpression") return;
   const hosts: string[] = [];
   for (const element of domains.elements) {
-    const value = literalValueOf(unwrap(element));
+    const value = literalValueOf(unwrapExpression(element, TYPE_AND_PARENS));
     if (typeof value !== "string") return;
     const domain = hostOf(value.startsWith("http") ? value : `http://${value}`)?.[0];
     if (!domain) return;

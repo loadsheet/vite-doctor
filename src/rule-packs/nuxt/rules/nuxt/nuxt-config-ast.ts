@@ -5,21 +5,15 @@ import {
   isNodeOf,
   parentOf,
   patternNames,
+  propertyName,
+  TYPE_AND_PARENS,
   unwrapExpression,
+  walk,
   type FunctionNode,
   type Node,
   type NodeOf,
-  type TypedOr,
-  type WrapperSet,
 } from "../../../../core/ast.js";
 
-// Unlike core's TYPE_AND_PARENS, nuxt.config reads do not look through `<T>value`.
-const WRAPPER_TYPES: WrapperSet = new Set([
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "ParenthesizedExpression",
-]);
 export const ENVIRONMENT_OVERRIDE_KEYS = new Set(["$production", "$development", "$test"]);
 export const FUNCTION_TYPES: ReadonlySet<string> = new Set([
   "FunctionExpression",
@@ -50,11 +44,7 @@ export function topLevelBindings(program: unknown): Map<string, TopLevelBinding>
   return bindings;
 }
 
-/** The object `export default` gives nuxt.config. Untyped `bindings` (`new Map()`) keep `any`. */
-export function exportedConfigObject<B>(
-  program: unknown,
-  bindings: ReadonlyMap<string, B>,
-): TypedOr<B, ObjectExpression | null>;
+/** The object `export default` gives nuxt.config. */
 export function exportedConfigObject(
   program: unknown,
   bindings: ReadonlyMap<string, unknown>,
@@ -63,7 +53,7 @@ export function exportedConfigObject(
   let config: Node | null | undefined;
   for (const statement of program.body)
     if (statement.type === "ExportDefaultDeclaration") {
-      config = unwrapExpression(statement.declaration, WRAPPER_TYPES);
+      config = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
       break;
     }
   if (config?.type === "Identifier") {
@@ -71,7 +61,7 @@ export function exportedConfigObject(
     if (isDefineNuxtConfig(bound)) config = bound;
   }
   if (isDefineNuxtConfig(config)) {
-    config = unwrapExpression(config.arguments.at(0), WRAPPER_TYPES);
+    config = unwrapExpression(config.arguments.at(0), TYPE_AND_PARENS);
   }
   return objectExpression(config, bindings);
 }
@@ -86,19 +76,15 @@ function isDefineNuxtConfig(node: Node | null | undefined): node is NodeOf<"Call
 
 function boundNode(bindings: ReadonlyMap<string, unknown>, name: string) {
   const bound = bindings.get(name);
-  return isNode(bound) ? unwrapExpression(bound, WRAPPER_TYPES) : undefined;
+  return isNode(bound) ? unwrapExpression(bound, TYPE_AND_PARENS) : undefined;
 }
 
-/** The object `node` spells, directly or through a top-level name. Untyped input keeps `any`. */
-export function objectExpression<T>(
-  node: T,
-  bindings: ReadonlyMap<string, unknown>,
-): TypedOr<T, ObjectExpression | null>;
+/** The object `node` spells, directly or through a top-level name. */
 export function objectExpression(
   node: unknown,
   bindings: ReadonlyMap<string, unknown>,
 ): ObjectExpression | null {
-  const value = isNode(node) ? unwrapExpression(node, WRAPPER_TYPES) : undefined;
+  const value = isNode(node) ? unwrapExpression(node, TYPE_AND_PARENS) : undefined;
   if (value?.type === "ObjectExpression") return value;
   if (value?.type === "Identifier") {
     const bound = boundNode(bindings, value.name);
@@ -109,22 +95,12 @@ export function objectExpression(
 
 // Visits what runs while nuxt.config loads: nested functions are visited but not entered, because
 // their bodies run only when something calls them later.
-export function walkWhileLoading(root: unknown, visit: (node: Node) => void) {
-  const step = (node: unknown, nested: boolean) => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const child of node) step(child, true);
-      return;
-    }
-    if (isNode(node)) {
-      visit(node);
-      if (nested && isFunctionNode(node)) return;
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key !== "__doctorParent") step(value, true);
-    }
-  };
-  step(root, false);
+export function walkWhileLoading(root: Node | null | undefined, visit: (node: Node) => void) {
+  if (!root) return;
+  walk(root, (node) => {
+    visit(node);
+    return node === root || !isFunctionNode(node);
+  });
 }
 
 /** Names a function's parameters and body declare; `fn` is a node whose type is in FUNCTION_TYPES. */
@@ -158,24 +134,6 @@ export function isNonReference(node: Node): boolean {
   return false;
 }
 
-/** A property or member's static key; `{ key, computed }` also works for a member expression. */
-export function propertyName(property: Node | { key: Node; computed: boolean }): string | null {
-  if (!("key" in property) || !("computed" in property)) return null;
-  const { key, computed } = property;
-  if (!computed && key.type === "Identifier") return key.name;
-  if (key.type === "Literal" && typeof key.value === "string") return key.value;
-  if (key.type === "TemplateLiteral" && key.expressions.length === 0) {
-    return key.quasis[0]?.value.cooked ?? null;
-  }
-  return null;
-}
-
-/** Strips TS wrappers and parentheses. Untyped (`AnyNode`) input keeps `any`. */
-export function unwrap<T>(node: T): TypedOr<T, Node | null>;
-export function unwrap(node: unknown): Node | null {
-  return isNode(node) ? unwrapExpression(node, WRAPPER_TYPES) : null;
-}
-
 /**
  * What turns on experimental.buildCache for a production build: the resolved manifest flag when
  * it is current, else a literal `true` in nuxt.config. A computed flag returns null.
@@ -195,16 +153,15 @@ export function buildCacheSource(
   if (override) {
     const experimental = objectExpression(override, bindings);
     if (!experimental) return null;
-    const flag = unwrap(propertyValue(experimental, "buildCache"));
+    const flag = unwrapExpression(propertyValue(experimental, "buildCache"), TYPE_AND_PARENS);
     if (flag) return flag.type === "Literal" && flag.value === true ? "config" : null;
   }
   const experimental = objectExpression(propertyValue(config, "experimental"), bindings);
-  const flag = unwrap(propertyValue(experimental, "buildCache"));
+  const flag = unwrapExpression(propertyValue(experimental, "buildCache"), TYPE_AND_PARENS);
   return flag?.type === "Literal" && flag.value === true ? "config" : null;
 }
 
 /** The value of the first property of object `node` named `name`. Untyped input keeps `any`. */
-export function propertyValue<T>(node: T, name: string): TypedOr<T, Expression | null>;
 export function propertyValue(node: unknown, name: string): Expression | null {
   if (!isNodeOf(node, "ObjectExpression")) return null;
   for (const property of node.properties) {

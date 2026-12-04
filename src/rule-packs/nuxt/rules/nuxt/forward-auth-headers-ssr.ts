@@ -25,8 +25,9 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  memberName,
 } from "../../../../core/ast.js";
-import { memberKeyValue, patternBinds, propertyKeyValue } from "./execution-evidence/bindings.js";
+import { patternBinds } from "./execution-evidence/bindings.js";
 
 type CallNode = NodeOf<"CallExpression">;
 type IdentifierNode = NodeOf<"Identifier">;
@@ -141,7 +142,7 @@ function runsDuringSsr(ctx: RuleContext, node: Node, seen: Set<Node>): boolean {
     parent?.type === "Property" &&
     parent.value === scope &&
     !parent.computed &&
-    propertyKeyValue(parent) === "setup"
+    propertyName(parent) === "setup"
   ) {
     const options = parentOf(parent);
     const owner = parentOf(options);
@@ -556,7 +557,7 @@ function unmodifiedInitializer(identifier: IdentifierNode, call: CallNode): Node
 }
 
 function isHeadersAccess(value: Node): value is NodeOf<"MemberExpression"> {
-  return value.type === "MemberExpression" && memberKeyValue(value) === "headers";
+  return value.type === "MemberExpression" && memberName(value) === "headers";
 }
 
 /** Whether `node` is a call of `type` whose callee is the identifier `name`. */

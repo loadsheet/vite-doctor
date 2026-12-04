@@ -1,6 +1,6 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
-import { importedName } from "./module-scope-state.js";
+import { calleeImportName } from "./module-scope-state.js";
 import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
 import {
   parentOf,
@@ -62,7 +62,7 @@ function functionName(fn: FunctionNode | Program | null): string | null {
 function isDataComposableCall(ctx: RuleContext, expression: Node | null | undefined) {
   const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "CallExpression") return false;
-  const name = importedName(
+  const name = calleeImportName(
     ctx,
     unwrapExpression(node.callee, TYPE_AND_PARENS),
     (source) => NUXT_SOURCES.test(source.replace(/^(?:.*\/)?node_modules\//, "")),

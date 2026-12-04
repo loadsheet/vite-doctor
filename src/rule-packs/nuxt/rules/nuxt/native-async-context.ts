@@ -6,14 +6,14 @@ import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
 import { walkScriptLocal } from "./shared.js";
-import { moduleExportName } from "./browser-global-callers/syntax.js";
-import { propertyKeyValue } from "./execution-evidence/bindings.js";
 import {
   isNodeOf,
   parentOf,
   type FunctionNode,
   type Node,
   type NodeOf,
+  moduleExportName,
+  propertyName,
 } from "../../../../core/ast.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { Program } from "oxc-parser";
@@ -152,7 +152,7 @@ function managedEntry(ctx: RuleContext, fn: FunctionNode): "plugin" | "middlewar
     const options = parentOf(property);
     if (options?.type !== "ObjectExpression") return false;
     const setup = options.properties.findLast(
-      (item) => item.type !== "Property" || item.computed || propertyKeyValue(item) === "setup",
+      (item) => item.type !== "Property" || item.computed || propertyName(item) === "setup",
     );
     if (setup !== property || property.kind !== "init" || property.computed) return false;
     entry = options;

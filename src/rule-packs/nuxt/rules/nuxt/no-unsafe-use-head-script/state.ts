@@ -4,9 +4,10 @@ import {
   staticMemberName,
 } from "../../../../../core/internal/request-values.js";
 import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../../core/rule-authoring.js";
-import { importedName } from "../module-scope-state.js";
+import { calleeImportName } from "../module-scope-state.js";
 import {
   unwrapExpression,
+  propertyKeyOrIndex,
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
@@ -31,7 +32,6 @@ import {
   type HeadWrite,
   type Change,
   type PropertyChange,
-  writtenMemberName,
   arrayIndex,
   arrayPrefix,
   arrayMembers,
@@ -76,7 +76,7 @@ export interface HeadScriptState {
 }
 
 function wrapperName(state: HeadScriptState, node: NodeOf<"CallExpression">) {
-  return importedName(state.ctx, node.callee, (source) => source === "vue");
+  return calleeImportName(state.ctx, node.callee, (source) => source === "vue");
 }
 
 function changes(
@@ -310,7 +310,7 @@ function stored(state: HeadScriptState, input: Value | null | undefined, read: N
     }
     if (node.type === "MemberExpression") {
       const object = stored(state, node.object, read);
-      const key = writtenMemberName(node);
+      const key = propertyKeyOrIndex(node.property, node.computed, TYPE_AND_PARENS);
       if (key === undefined) return null;
       if (
         object?.type === "CallExpression" &&
@@ -368,7 +368,7 @@ export function collectMutations(state: HeadScriptState, cache: WeakMap<object, 
     );
     if (target.type !== "MemberExpression") continue;
     const receiver = stored(state, target.object, operation);
-    const key = writtenMemberName(target);
+    const key = propertyKeyOrIndex(target.property, target.computed, TYPE_AND_PARENS);
     let write: HeadWrite;
     if (operation.type === "CallExpression") {
       if (receiver?.type !== "ArrayExpression" || !key) continue;

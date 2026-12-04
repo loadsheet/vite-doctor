@@ -13,7 +13,13 @@ import {
   initiallyInactiveTemplateBranches,
   isRenderedTemplateName,
 } from "../execution-evidence.js";
-import { parentOf, type FunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  parentOf,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+  propertyName,
+} from "../../../../../core/ast.js";
 import {
   clientPluginEntryOwner,
   findSsrCaller,
@@ -29,7 +35,6 @@ import {
   localEvidence,
   objectHolding,
   pluginProperty,
-  propertyName,
 } from "./syntax.js";
 
 const TYPE_WRAPPERS: ReadonlySet<string> = new Set([
@@ -316,7 +321,7 @@ function isRouterScrollBehavior(source: Source, fn: FunctionNode): boolean {
     property.kind !== "init" ||
     property.computed ||
     property.value !== fn ||
-    propertyName(property.key) !== "scrollBehavior"
+    propertyName(property) !== "scrollBehavior"
   )
     return false;
   let value: Node | undefined = parentOf(property);

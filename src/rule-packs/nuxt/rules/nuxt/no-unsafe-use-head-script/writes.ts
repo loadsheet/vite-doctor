@@ -59,13 +59,6 @@ export type Change = HeadWrite & { definite: boolean };
 
 export type PropertyChange = PropertyWrite & { definite: boolean };
 
-export function writtenMemberName(node: NodeOf<"MemberExpression">): string | undefined {
-  const property = unwrapExpression(node.property, TYPE_AND_PARENS);
-  return node.computed && property.type === "Literal" && typeof property.value === "number"
-    ? String(property.value)
-    : staticMemberName(node);
-}
-
 export function arrayIndex(key: string): number | null {
   return /^(?:0|[1-9]\d*)$/.test(key) && Number(key) < 0xffffffff ? Number(key) : null;
 }

@@ -20,7 +20,7 @@ import {
   eventReaderDependency,
   variesOnHeaders,
 } from "../../../nitro/rules/request-helpers.js";
-import { importedName } from "./module-scope-state.js";
+import { calleeImportName } from "./module-scope-state.js";
 import { isSkippedBySsrFlag } from "./execution-evidence.js";
 import {
   classifyExecutionEvidence,
@@ -194,7 +194,7 @@ function requestReads(ctx: RuleContext, program: Program) {
     let visitorUnproven = false;
     if (node.type === "CallExpression") {
       const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
-      const composable = importedName(ctx, callee, (source) => NUXT_SOURCES.test(source));
+      const composable = calleeImportName(ctx, callee, (source) => NUXT_SOURCES.test(source));
       const label = composable ? HEADER_COMPOSABLES.get(composable) : undefined;
       if (label) {
         const argument = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
@@ -223,7 +223,7 @@ function requestReads(ctx: RuleContext, program: Program) {
           };
         else if (uncertainProjections) cookieFlowUncertain = true;
       } else {
-        const reader = importedName(ctx, callee, (source) => H3_SOURCES.test(source));
+        const reader = calleeImportName(ctx, callee, (source) => H3_SOURCES.test(source));
         const subject = node.arguments.at(0);
         if (reader && H3_READERS.has(reader) && subject)
           if (holdsRequestValue(subject, event))
@@ -306,7 +306,7 @@ function skipsSsrOperation(ctx: RuleContext, operation: Node): boolean {
       if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
         continue;
       if (unwrapExpression(child, TYPE_AND_PARENS) !== callback) continue;
-      const hook = importedName(
+      const hook = calleeImportName(
         ctx,
         unwrapExpression(parent.callee, TYPE_AND_PARENS),
         (source) => source === "vue",
@@ -321,7 +321,7 @@ function sources(ctx: RuleContext, composable: string): RequestValueSources {
   return {
     isSource: (node) =>
       node.type === "CallExpression" &&
-      importedName(ctx, unwrapExpression(node.callee, TYPE_AND_PARENS), (source) =>
+      calleeImportName(ctx, unwrapExpression(node.callee, TYPE_AND_PARENS), (source) =>
         NUXT_SOURCES.test(source),
       ) === composable,
     programBinding: (program, name) => findStatementBinding(program, name),

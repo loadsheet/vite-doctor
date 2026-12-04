@@ -21,12 +21,11 @@ import {
   layerFor,
   resolveSpecifier,
   sideOf,
-  staticString,
   TEST_FILE,
   type BoundaryFile,
   type ImportNode,
 } from "./import-boundaries.js";
-import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf, staticString } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/shared/no-vue-or-nitro-context-in-shared";
 const RUNTIME_PACKAGES = new Set(["vue", "nuxt", "nuxt/app", "h3", "nitropack"]);

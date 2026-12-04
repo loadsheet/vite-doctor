@@ -10,3 +10,8 @@ export function projectRelative(ctx: RuleContext): (file: string) => string {
 export function isInside(path: string, dir: string): boolean {
   return path === dir || path.startsWith(`${dir}/`);
 }
+
+/** `path` with Windows separators turned into `/`. */
+export function toPosixPath(path: string): string {
+  return path.replace(/\\/g, "/");
+}

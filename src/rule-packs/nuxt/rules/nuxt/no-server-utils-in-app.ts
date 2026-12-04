@@ -1,3 +1,4 @@
+import { staticString } from "../../../../core/ast.js";
 import type { Expression } from "oxc-parser";
 import { relative } from "pathe";
 import { gte, valid } from "semver";
@@ -11,17 +12,16 @@ import {
   importSource,
   importVisitor,
   type ImportNode,
-  isInside,
   isTypeOnly,
   layerFor,
   layerSrcDir,
   resolveSpecifier,
   rootLayer,
   sideOf,
-  staticString,
   type BoundaryFile,
   type LayerDirs,
 } from "./import-boundaries.js";
+import { isInside } from "../../../../core/project-paths.js";
 import { diagnostics } from "../../diagnostics.js";
 import { importsInferredServerTypes } from "./server-type-origin.js";
 import { excludesRuntime, scriptParents } from "./runtime-branches.js";

@@ -1,7 +1,12 @@
-import { fileScriptScope } from "../../../../core/internal/script-scope.js";
+import { fileScriptScope, type ScopeVariable } from "../../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { unwrapExpression } from "./async-data.js";
-import type { Node, NodeOf } from "../../../../core/ast.js";
+import {
+  scopeNode,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { createRule, isExplicitPlugin } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
@@ -81,15 +86,15 @@ const NON_PLUGIN_DEFAULTS = new Set([
 ]);
 
 function isNonPluginDefault(expression: Node, ctx: RuleContext): boolean {
-  let value = unwrapExpression(expression);
+  let value: Node | undefined = unwrapExpression(expression, TYPE_PARENS_CHAIN);
   const seen = new Set<string>();
   while (value?.type === "Identifier" && !seen.has(value.name)) {
     seen.add(value.name);
-    const binding = fileScriptScope(ctx)
+    const binding: ScopeVariable | undefined = fileScriptScope(ctx)
       ?.scopeManager.scopes.find((scope) => scope.type === "module")
       ?.set.get(value.name);
     if (!binding?.defs.length) return false;
-    const runtimeDefs = binding.defs.filter(
+    const runtimeDefs: ScopeVariable["defs"] = binding.defs.filter(
       (def) =>
         def.isVariableDefinition &&
         !(
@@ -108,7 +113,7 @@ function isNonPluginDefault(expression: Node, ctx: RuleContext): boolean {
     ) {
       return false;
     }
-    value = unwrapExpression(def.node.init);
+    value = unwrapExpression(scopeNode(def.node.init), TYPE_PARENS_CHAIN);
   }
-  return value !== null && NON_PLUGIN_DEFAULTS.has(value.type);
+  return value !== undefined && NON_PLUGIN_DEFAULTS.has(value.type);
 }

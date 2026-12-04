@@ -4,7 +4,14 @@ import {
   type ScopeReference,
 } from "../../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../../core/ast.js";
+import {
+  memberName,
+  moduleExportName,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../../core/ast.js";
 
 export function routingReferences(ctx: RuleContext) {
   return perFile(ctx, "nuxt:routing:references", () => {
@@ -37,20 +44,11 @@ export function routingCalleeName(
   )
     return;
   const source = definition.parent.source.value;
+  const specifier = scopeNode(definition.node);
   let name: string | undefined;
-  if (member && definition.node.type === "ImportNamespaceSpecifier") {
-    if (!callee.computed) name = callee.property.name;
-    else if (callee.property.type === "Literal" && typeof callee.property.value === "string")
-      name = callee.property.value;
-  }
-  if (
-    !member &&
-    definition.node.type === "ImportSpecifier" &&
-    definition.node.importKind !== "type"
-  ) {
-    const imported = definition.node.imported;
-    name = imported.type === "Identifier" ? imported.name : imported.value;
-  }
+  if (member && specifier.type === "ImportNamespaceSpecifier") name = memberName(callee);
+  if (!member && specifier.type === "ImportSpecifier" && specifier.importKind !== "type")
+    name = moduleExportName(specifier.imported);
   if (name === undefined) return;
   return source === "#imports"
     ? autoImportedName(ctx, name, sources, false)

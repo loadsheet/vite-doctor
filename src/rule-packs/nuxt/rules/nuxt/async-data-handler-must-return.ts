@@ -5,6 +5,7 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  propertyName,
 } from "../../../../core/ast.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
@@ -12,7 +13,6 @@ import { diagnostics } from "../../diagnostics.js";
 import { isRuntimeAppFile } from "./file-classification.js";
 import { isNuxtAppExport, isVueLifecycleExport } from "./nuxt-app-binding.js";
 import { excludesRuntime, isInlineCallback, scriptParents } from "./runtime-branches.js";
-import { propertyKeyValue } from "./execution-evidence/bindings.js";
 import { createRule, toPosixPath } from "./shared.js";
 
 const RULE_ID = "nuxt/fetch/handler-must-return";
@@ -123,7 +123,7 @@ function runsDuringSsrWithoutFallback(options: Node | undefined): boolean {
   if (options.type !== "ObjectExpression") return false;
   return options.properties.every((property) => {
     if (property.type !== "Property" || property.computed) return false;
-    const key = propertyKeyValue(property);
+    const key = propertyName(property);
     if (typeof key !== "string") return true;
     if (RESULT_OPTIONS.has(key)) return false;
     if (SSR_OPTIONS.has(key))

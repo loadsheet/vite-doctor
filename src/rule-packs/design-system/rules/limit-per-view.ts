@@ -7,9 +7,8 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import { camelize } from "../../../core/internal/component-facts.js";
-import { staticString } from "../../../core/ast.js";
+import { staticString, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 import { parseScriptResult } from "../../../core/internal/script.js";
-import { unwrap } from "../../nuxt/rules/nuxt/nuxt-config-ast.js";
 import { pascalTag } from "../../nuxt/rules/nuxt/page-structure.js";
 import {
   type ComponentContract,
@@ -170,7 +169,10 @@ function stringLiteral(expression: string): string | undefined {
   const program = parseScriptResult("expression.ts", `(${expression})`).ast;
   const statement = program?.body.length === 1 ? program.body[0] : undefined;
   return staticString(
-    unwrap(statement?.type === "ExpressionStatement" ? statement.expression : null),
+    unwrapExpression(
+      statement?.type === "ExpressionStatement" ? statement.expression : null,
+      TYPE_AND_PARENS,
+    ),
   );
 }
 

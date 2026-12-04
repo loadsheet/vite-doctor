@@ -1,9 +1,9 @@
-import type { ObjectProperty } from "oxc-parser";
 import { resolveLexicalBinding } from "../../../../../core/internal/request-values.js";
 import {
   isFunctionNode,
   isNode,
   parentOf,
+  propertyName,
   unwrapExpression,
   TYPE_AND_PARENS,
   type Node,
@@ -370,8 +370,8 @@ export function objectProperties(
         }
         for (const [key, entry] of source.properties) properties.set(key, entry);
       } else {
-        const key = propertyKeyName(property);
-        if (key === null) {
+        const key = propertyName(property);
+        if (key === undefined) {
           opaque = true;
           properties.clear();
         } else if (property.kind !== "set") properties.set(key, property.value);
@@ -390,10 +390,4 @@ export function isConstant(
   if (binding?.type !== "VariableDeclarator" || binding.id.type !== "Identifier") return false;
   const declaration = parentOf(binding);
   return declaration?.type === "VariableDeclaration" && declaration.kind === "const";
-}
-
-function propertyKeyName(property: ObjectProperty): string | null {
-  const key = property.key;
-  if (!property.computed && key.type === "Identifier") return key.name;
-  return key.type === "Literal" && typeof key.value === "string" ? key.value : null;
 }

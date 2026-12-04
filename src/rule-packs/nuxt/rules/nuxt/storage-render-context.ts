@@ -1,7 +1,13 @@
 import { dirname, join, relative, resolve } from "pathe";
 import { createRouter, toRouteMatcher } from "radix3";
 import type { Program } from "oxc-parser";
-import { defaultExportOf, isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  defaultExportOf,
+  isNodeOf,
+  type Node,
+  type NodeOf,
+  propertyName,
+} from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
 import { parseScript } from "../../../../core/internal/script.js";
@@ -9,7 +15,6 @@ import { walkScriptLocal } from "../../../../core/rule-authoring.js";
 import { unwrapConfig } from "../../../nitro/rules/nitro-static-config.js";
 import { readNuxtConfigFile } from "./app-source-directory.js";
 import { componentOnlyRendersOnClient } from "./browser-global-callers.js";
-import { propertyName } from "./browser-global-callers/syntax.js";
 import { conventionalPagesDirectory, isScannedNuxtFile } from "./page-structure.js";
 
 export function storageRendersOnServer(ctx: RuleContext, file: string) {
@@ -112,11 +117,11 @@ function staticSsrRules(ctx: RuleContext) {
           }
           const ssr = property(option.value, "ssr");
           if (!ssr) continue;
-          const path = propertyName(option.key);
+          const path = propertyName(option);
           if (
             ssr.type !== "Literal" ||
             typeof ssr.value !== "boolean" ||
-            path === null ||
+            path === undefined ||
             !/^\/(?:[\w*-]+\/)*[\w*-]*$/.test(path) ||
             Object.hasOwn(routes, normalizeRoute(path))
           ) {
@@ -145,7 +150,7 @@ function propertiesAreStatic(node: Node | null | undefined): node is NodeOf<"Obj
 function property(node: Node | null | undefined, name: string): Node | undefined {
   if (node?.type !== "ObjectExpression") return undefined;
   const option = node.properties.findLast(
-    (option) => option.type === "Property" && propertyName(option.key) === name,
+    (option) => option.type === "Property" && propertyName(option) === name,
   );
   return option?.type === "Property" ? option.value : undefined;
 }

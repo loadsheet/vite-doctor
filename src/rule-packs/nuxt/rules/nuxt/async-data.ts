@@ -5,6 +5,9 @@ import {
   isNodeOf,
   literalValueOf,
   parentOf,
+  coercedPropertyKey,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
   type FunctionNode,
   type Node,
 } from "../../../../core/ast.js";
@@ -16,10 +19,8 @@ import {
   getObjectPropertyValue,
   isFalseLiteral,
   objectExpression,
-  propertyKeyName,
   resolveHttpMethod,
   resolveRequestPath,
-  unwrapExpression,
   type CallNode,
 } from "./async-data/syntax.js";
 
@@ -40,12 +41,9 @@ export {
 export { collectReplayableSideEffects, type SideEffectMatch } from "./async-data/side-effects.js";
 export {
   getObjectPropertyValue,
-  getStaticString,
   hasObjectProperty,
   isFalseLiteral,
   isFunctionNode,
-  propertyKeyName,
-  unwrapExpression,
 } from "./async-data/syntax.js";
 
 const ASYNC_DATA_COMPOSABLES = new Set([
@@ -99,7 +97,8 @@ export function getDestructuredAsyncDataCommands(call: Node): Set<string> {
   if (parent?.type !== "VariableDeclarator" || parent.id.type !== "ObjectPattern") return new Set();
   const names = new Set<string>();
   for (const property of parent.id.properties) {
-    const name = propertyKeyName(property);
+    if (property.type !== "Property") continue;
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
     if (name === "execute" || name === "refresh") names.add(name);
   }
   return names;
@@ -117,16 +116,16 @@ export function isInsideRouteHook(ctx: RuleContext, node: Node): boolean {
 
 function getAsyncDataOptions(name: string, call: CallNode): ObjectExpression | null {
   if (FETCH_ASYNC_DATA_COMPOSABLES.has(name)) return objectExpression(call.arguments.at(1));
-  const first = unwrapExpression(call.arguments.at(0));
+  const first = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN);
   if (isFunction(first)) return objectExpression(call.arguments.at(1));
   return objectExpression(call.arguments.at(2));
 }
 
 function getAsyncDataHandler(name: string, call: CallNode): FunctionNode | null {
   if (FETCH_ASYNC_DATA_COMPOSABLES.has(name)) return null;
-  const first = unwrapExpression(call.arguments.at(0));
+  const first = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN);
   if (isFunction(first)) return first;
-  const second = unwrapExpression(call.arguments.at(1));
+  const second = unwrapExpression(call.arguments.at(1), TYPE_PARENS_CHAIN);
   return isFunction(second) ? second : null;
 }
 
@@ -137,7 +136,7 @@ function hasExplicitAsyncDataKey(
 ): boolean {
   if (FETCH_ASYNC_DATA_COMPOSABLES.has(name))
     return Boolean(getObjectPropertyValue(options, "key"));
-  const first = unwrapExpression(call.arguments.at(0));
+  const first = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN);
   return Boolean(first && !isFunction(first));
 }
 
@@ -148,7 +147,11 @@ function hasReadonlyMarker(
 ): boolean {
   if (hasNearbyMarker(ctx, call, "nuxt-doctor: async-data-readonly")) return true;
   const meta = getObjectPropertyValue(options, "meta");
-  return literalValueOf(unwrapExpression(getObjectPropertyValue(meta, "readonly"))) === true;
+  return (
+    literalValueOf(
+      unwrapExpression(getObjectPropertyValue(meta, "readonly"), TYPE_PARENS_CHAIN),
+    ) === true
+  );
 }
 
 function hasNearbyMarker(ctx: RuleContext, node: Node, marker: string): boolean {

@@ -2,7 +2,6 @@ import { basename, dirname, join, relative, resolve } from "pathe";
 import { gte, valid } from "semver";
 import type { DiagnosticEvidence, RuleContext } from "../../../../core/index.js";
 import { nuxtInventoryRoot } from "./file-classification.js";
-import { propertyName, unwrap } from "./nuxt-config-ast.js";
 import {
   parameterReferences,
   parseExpressionScope,
@@ -22,7 +21,14 @@ import {
   sourceForNode,
 } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { isFunctionNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/keepalive-requires-max";
 // Params that name one of a few configured values, such as i18n locales, cannot grow the cache.
@@ -54,12 +60,16 @@ export const keepaliveRequiresMax = createRule({
     return {
       CallExpression(node) {
         if (resolveLocalCalleeName(ctx, node) !== "definePageMeta") return;
-        const meta = unwrap(node.arguments.at(0));
+        const meta = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
         if (meta?.type !== "ObjectExpression") return;
         const properties = staticProperties(meta);
         if (!properties) return;
         const keepalive = properties.get("keepalive");
-        if (!keepalive || !isUnboundedKeepalive(unwrap(keepalive.value), ctx)) return;
+        if (
+          !keepalive ||
+          !isUnboundedKeepalive(unwrapExpression(keepalive.value, TYPE_AND_PARENS), ctx)
+        )
+          return;
 
         const params = routeParams(ctx, pagePath, properties.get("path")?.value);
         const routeUnbounded = params?.names.filter(
@@ -170,8 +180,8 @@ function routeParams(
   }
   if (!pagePath) return null;
   if (metaPath) {
-    const value = unwrap(metaPath);
-    if (value?.type !== "Literal" || typeof value.value !== "string") return null;
+    const value = unwrapExpression(metaPath, TYPE_AND_PARENS);
+    if (value.type !== "Literal" || typeof value.value !== "string") return null;
     return {
       names: matches(value.value, ROUTE_PARAM_RE),
       evidence: { kind: "ast", summary: `definePageMeta sets the route path to ${value.value}.` },
@@ -200,7 +210,7 @@ function canInferStaleRoute(
     return false;
   const entries = pageCandidates(ctx, join(pages, dirname(pagePath)), routeStem(pagePath));
   if (entries?.length !== 1 || entries[0] !== basename(pagePath)) return false;
-  const path = unwrap(metaPath);
+  const path = unwrapExpression(metaPath, TYPE_AND_PARENS);
   if (
     metaPath &&
     !(path?.type === "Literal" && typeof path.value === "string" && path.value.startsWith("/"))
@@ -253,7 +263,7 @@ function matches(text: string, pattern: RegExp): string[] {
 function keptParams(source: string, unbounded: string[]): string[] | null {
   try {
     const { scope, expression } = parseExpressionScope(source);
-    const key = unwrap(expression);
+    const key = unwrapExpression(expression, TYPE_AND_PARENS);
     if (!isFunctionNode(key)) return null;
     const references = parameterReferences(scope, key);
     if (!references) return null;
@@ -261,7 +271,7 @@ function keptParams(source: string, unbounded: string[]): string[] | null {
     const kept = new Set<string>();
 
     const collect = (node: Node | null | undefined) => {
-      const value = unwrap(node);
+      const value = unwrapExpression(node, TYPE_AND_PARENS);
       if (value?.type === "TemplateLiteral") value.expressions.forEach(collect);
       if (value?.type === "BinaryExpression" && value.operator === "+") {
         collect(value.left);
@@ -269,13 +279,13 @@ function keptParams(source: string, unbounded: string[]): string[] | null {
       }
       if (value?.type !== "MemberExpression" || value.computed) return;
       const field = value.property.name;
-      const owner = unwrap(value.object);
+      const owner = unwrapExpression(value.object, TYPE_AND_PARENS);
       if (route.has(owner)) {
         if (PARAM_BEARING_ROUTE_FIELDS.has(field)) unbounded.forEach((name) => kept.add(name));
       } else if (
-        owner?.type === "MemberExpression" &&
+        owner.type === "MemberExpression" &&
         !owner.computed &&
-        route.has(unwrap(owner.object)) &&
+        route.has(unwrapExpression(owner.object, TYPE_AND_PARENS)) &&
         owner.property.name === "params" &&
         unbounded.includes(field)
       ) {

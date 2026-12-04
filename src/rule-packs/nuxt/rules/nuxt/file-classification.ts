@@ -6,6 +6,7 @@ import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
 import { walkScriptLocal } from "../../../../core/rule-authoring.js";
 import type { Program } from "oxc-parser";
 import { isNodeOf } from "../../../../core/ast.js";
+import { isInside, toPosixPath } from "../../../../core/project-paths.js";
 import { dirname, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
@@ -227,10 +228,6 @@ export function resolveSameFile(a: string, b: string) {
   return toPosixPath(a) === toPosixPath(b);
 }
 
-export function toPosixPath(path: string) {
-  return path.replace(/\\/g, "/");
-}
-
 // Nuxt loads a module's runtime directory into the apps that install it; `runtime/server` is Nitro.
 function isModuleRuntimeAppFile(ctx: RuleContext, file: string): boolean {
   return (ctx.project.nuxtModuleDefinitions ?? []).some((definition) => {
@@ -366,10 +363,6 @@ function isRuntimeAppPath(source: NuxtAppSource, file: string, appPath: string) 
   if (appPath.startsWith("app/") || /^(app|error)\.vue$/.test(appPath)) return true;
   const [first] = appPath.split("/");
   return !!first && NUXT_APP_DIRS.has(first);
-}
-
-export function isInside(file: string, dir: string) {
-  return file === dir || file.startsWith(`${dir}/`);
 }
 
 function isContentDocsPath(relativePath: string, sourceKind: string | undefined) {

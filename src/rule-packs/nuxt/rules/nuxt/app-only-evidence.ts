@@ -11,18 +11,22 @@ import {
   readStaticConfigOptions,
   type StaticConfigOption,
 } from "../../../nitro/rules/nitro-static-config.js";
-import { walk, type Node, type NodeOf } from "../../../../core/ast.js";
-import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 import {
-  isInside,
+  moduleExportName,
+  staticString,
+  walk,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
+import {
   layerFor,
   resolveSpecifier,
   sideOf,
-  staticString,
   type BoundaryFile,
   type LayerDirs,
 } from "./import-boundaries.js";
+import { isInside } from "../../../../core/project-paths.js";
 
 /** What makes an app module unusable in the server bundle, and the import chain that reaches it. */
 export interface AppOnlyUse {

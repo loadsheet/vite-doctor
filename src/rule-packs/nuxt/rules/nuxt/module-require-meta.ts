@@ -4,10 +4,15 @@ import {
   findDefaultNuxtModuleDefinition,
   findProperty,
   packageModuleEntry,
-  staticStringValue,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrapExpression, TYPE_AND_PARENS, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+  staticString,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/require-meta";
 const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/;
@@ -102,7 +107,7 @@ function readModuleShape(
   const setup = findProperty(definition, "setup")?.value;
   return {
     metaProperty,
-    name: staticStringValue(findProperty(meta, "name")?.value),
+    name: staticString(findProperty(meta, "name")?.value),
     takesOptions:
       hasTypeArguments ||
       Boolean(findProperty(definition, "defaults")) ||

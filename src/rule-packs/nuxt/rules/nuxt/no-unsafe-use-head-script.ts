@@ -4,11 +4,12 @@ import {
   staticMemberName,
 } from "../../../../core/internal/request-values.js";
 import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../core/rule-authoring.js";
-import { importedName } from "./module-scope-state.js";
+import { calleeImportName } from "./module-scope-state.js";
 import { createRule, report } from "./shared.js";
 import {
   parentOf,
   propertyName,
+  staticString,
   unwrapExpression,
   TYPE_AND_PARENS,
   type Node,
@@ -201,7 +202,7 @@ function isNuxtReadyCallback(ctx: RuleContext, call: NodeOf<"CallExpression">): 
       (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
       parent?.type === "CallExpression" &&
       parent.arguments[0] === node &&
-      importedName(ctx, unwrapExpression(parent.callee, TYPE_AND_PARENS), (source) =>
+      calleeImportName(ctx, unwrapExpression(parent.callee, TYPE_AND_PARENS), (source) =>
         NUXT_READY_SOURCES.test(source),
       ) === "onNuxtReady"
     )
@@ -280,13 +281,8 @@ function isDataScriptType(someType: (matches: ValuePredicate) => boolean): boole
   let dataTypes = 0;
   const hasOtherType = someType((node) => {
     const value =
-      node.type === "Literal"
-        ? node.value
-        : node.type === "TemplateLiteral" && node.expressions.length === 0
-          ? node.quasis[0].value.cooked
-          : null;
-    if (typeof value !== "string" || !NON_EXECUTABLE_SCRIPT_TYPES.has(value.toLowerCase()))
-      return true;
+      node.type === "Literal" || node.type === "TemplateLiteral" ? staticString(node) : undefined;
+    if (value === undefined || !NON_EXECUTABLE_SCRIPT_TYPES.has(value.toLowerCase())) return true;
     dataTypes++;
     return false;
   });

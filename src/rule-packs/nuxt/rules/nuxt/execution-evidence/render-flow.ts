@@ -3,9 +3,12 @@ import { nearestFunctionOrProgram, sourceForNode } from "../../../../../core/rul
 import {
   type FunctionNode,
   isFunctionNode,
+  isUndefined,
   isNodeOf,
   type Node,
   type NodeOf,
+  memberName,
+  unwrapExpression,
 } from "../../../../../core/ast.js";
 import {
   getRenderedReferences,
@@ -18,7 +21,6 @@ import {
   containingFunction,
   functionBinding,
   getScriptParents,
-  memberKeyValue,
   nearestVariableDeclarator,
   type Parents,
   patternBinds,
@@ -30,10 +32,10 @@ import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from
 import {
   constructorReturnsPrimitive,
   isOneOf,
-  isUndefinedValue,
+  unshadowedIn,
   parameterValue,
   resolveLocalValue,
-  unwrapExpression,
+  VALUE_WRAPPERS,
 } from "./values.js";
 import {
   asyncResultIsConsumed,
@@ -44,6 +46,7 @@ import {
   resultAliases,
 } from "./async-results.js";
 import { patternPath, projectionIncludes } from "./projection.js";
+import { type PathKey, pathKey } from "./path-key.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { invocationMethod, resultCallbackCall } from "./callbacks.js";
 import { rootOf } from "./flow-nodes.js";
@@ -115,9 +118,10 @@ export function constructorWrite(
       parent.right !== current
     )
       continue;
-    let target = unwrapExpression(parent.left);
+    let target = unwrapExpression(parent.left, VALUE_WRAPPERS);
     if (target.type !== "MemberExpression") continue;
-    while (target.type === "MemberExpression") target = unwrapExpression(target.object);
+    while (target.type === "MemberExpression")
+      target = unwrapExpression(target.object, VALUE_WRAPPERS);
     if (
       target.type === "ThisExpression" &&
       contributesToReturn(source, owner, parents, new Set(), parent.right)
@@ -157,8 +161,9 @@ function renderedSetupWrite(
     !contributesToReturn(source, owner, parents, new Set(), assignment.right)
   )
     return false;
-  let target = unwrapExpression(assignment.left);
-  while (target.type === "MemberExpression") target = unwrapExpression(target.object);
+  let target = unwrapExpression(assignment.left, VALUE_WRAPPERS);
+  while (target.type === "MemberExpression")
+    target = unwrapExpression(target.object, VALUE_WRAPPERS);
   if (target.type !== "Identifier") return false;
   const targetName = target.name;
   const binding = resolveLocalBinding(assignment, targetName, parents);
@@ -232,7 +237,7 @@ type FlowToTemplate = Script & {
   getter: boolean;
   method: NodeOf<"MethodDefinition"> | null;
   binding: Node;
-  memberPath: string[];
+  memberPath: PathKey[];
   nativeInvocations: WeakSet<Node>;
   capturedReferences: WeakMap<Node, Node>;
 };
@@ -300,7 +305,8 @@ function defaultIsOverridden(
   ) {
     if (current.type !== "AssignmentPattern" || current.right !== child) continue;
     const argument = value(current);
-    if (argument && !isUndefinedValue(argument, script.parents, script.program)) return true;
+    if (argument && !isUndefined(argument, unshadowedIn(script.parents, script.program)))
+      return true;
   }
   return false;
 }
@@ -358,20 +364,12 @@ function callbackResultFlowsToTemplate(
   return false;
 }
 
-// The key a property or method definition spells, with private names as their name.
-function definitionKey(definition: NodeOf<"Property" | "MethodDefinition">) {
-  const { key } = definition;
-  if (definition.computed) return key.type === "Literal" ? key.value : undefined;
-  if (key.type === "Identifier" || key.type === "PrivateIdentifier") return key.name;
-  return key.type === "Literal" ? key.value : undefined;
-}
-
 function functionMemberPath(
   fn: FunctionNode,
   binding: Node,
   parents: Parents,
-): string[] | undefined {
-  const memberPath: string[] = [];
+): PathKey[] | undefined {
+  const memberPath: PathKey[] = [];
   for (
     let current: Node | undefined = fn;
     current && current !== binding;
@@ -379,17 +377,17 @@ function functionMemberPath(
   ) {
     const parent = parents.get(current);
     if (parent?.type !== "Property" && parent?.type !== "MethodDefinition") continue;
-    const key = definitionKey(parent);
+    const key = pathKey(parent.key, parent.computed, parents);
     if (key === undefined) return undefined;
-    memberPath.unshift(String(key));
+    memberPath.unshift(key);
   }
   const assigned = parents.get(fn);
   if (assigned?.type === "AssignmentExpression") {
     let target: Node = assigned.left;
     while (target.type === "MemberExpression") {
-      const key = memberKeyValue(target);
+      const key = pathKey(target.property, target.computed, parents);
       if (key === undefined) return undefined;
-      memberPath.unshift(String(key));
+      memberPath.unshift(key);
       target = target.object;
     }
   }
@@ -428,7 +426,7 @@ function instanceMethodShadowed(
     constructorMethod.value.body?.body.some(
       (statement) =>
         statement.type === "ReturnStatement" &&
-        isOneOf(unwrapExpression(statement.argument)?.type, [
+        isOneOf(unwrapExpression(statement.argument, VALUE_WRAPPERS)?.type, [
           "ObjectExpression",
           "ArrayExpression",
           "NewExpression",
@@ -437,18 +435,19 @@ function instanceMethodShadowed(
     )
   )
     return true;
-  const methodName = definitionKey(method);
+  const methodName = pathKey(method.key, method.computed, parents);
   const root = rootOf(instance, parents);
   return scriptNodesOfType(root, "AssignmentExpression").some((write) => {
     if (write.start >= original.start) return false;
-    const member = unwrapExpression(write.left);
+    const member = unwrapExpression(write.left, VALUE_WRAPPERS);
     if (member.type !== "MemberExpression") return false;
-    const prototype = unwrapExpression(member.object);
+    const prototype = unwrapExpression(member.object, VALUE_WRAPPERS);
     if (prototype.type !== "MemberExpression") return false;
-    const owner = unwrapExpression(prototype.object);
+    const owner = unwrapExpression(prototype.object, VALUE_WRAPPERS);
     return (
-      memberKeyValue(member) === methodName &&
-      memberKeyValue(prototype) === "prototype" &&
+      methodName !== undefined &&
+      pathKey(member.property, member.computed, parents) === methodName &&
+      memberName(prototype) === "prototype" &&
       owner.type === "Identifier" &&
       resolveLocalBinding(write, owner.name, parents) === binding &&
       containingFunction(write, parents) === containingFunction(original, parents) &&
@@ -495,9 +494,10 @@ function matchesCallee(state: FlowToTemplate, original: Node): boolean {
   const visited = new Set<Node>();
   let captured: Node | undefined;
   while (callee) {
-    callee = unwrapExpression(callee);
+    callee = unwrapExpression(callee, VALUE_WRAPPERS);
     if (callee.type === "MemberExpression") {
-      if (!path.length || String(memberKeyValue(callee)) !== path.pop()) return false;
+      if (!path.length || pathKey(callee.property, callee.computed, parents) !== path.pop())
+        return false;
       callee = callee.object;
       continue;
     }
@@ -568,7 +568,7 @@ function replacedBefore(
   const callee =
     call.type === "CallExpression" || call.type === "NewExpression" ? call.callee : undefined;
   const assignment = parents.get(fn);
-  const invokedPath: (string | null)[] =
+  const invokedPath: (PathKey | null)[] =
     callee && nativeInvocations.has(callee) && callee.type === "MemberExpression"
       ? [...memberPath, invocationMethod(callee)]
       : memberPath;
@@ -581,11 +581,11 @@ function replacedBefore(
     )
       return false;
     let target: Node = write.left;
-    const path: string[] = [];
+    const path: PathKey[] = [];
     while (target.type === "MemberExpression") {
-      const key = memberKeyValue(target);
+      const key = pathKey(target.property, target.computed, parents);
       if (key === undefined) return false;
-      path.unshift(String(key));
+      path.unshift(key);
       target = target.object;
     }
     if (target.type !== "Identifier" || !path.every((key, index) => invokedPath[index] === key))

@@ -17,9 +17,19 @@ import {
   nearestFunctionOrProgram,
   walkScriptLocal,
 } from "../../../../core/rule-authoring.js";
-import { parentOf, TYPE_PARENS_CHAIN, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  parentOf,
+  TYPE_PARENS_CHAIN,
+  type IsGlobal,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 export { createRule };
+
+/** An `IsGlobal` for code that resolves no scopes: every `undefined` identifier is the global. */
+export const unscoped: IsGlobal = () => true;
+export { toPosixPath } from "../../../../core/project-paths.js";
 export {
   findAncestor,
   namePattern,
@@ -39,7 +49,6 @@ export {
   nuxtPagePath,
   rendersOnServer,
   resolveSameFile,
-  toPosixPath,
   NUXT_APP_DIRS,
   type NuxtFileClass,
 } from "./file-classification.js";

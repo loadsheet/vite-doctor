@@ -21,23 +21,23 @@ import {
   inferNuxtAppSourceDirectory,
   readNuxtConfigFile,
 } from "./app-source-directory.js";
-import {
-  nuxtAppSources,
-  nuxtInventoryRoot,
-  toPosixPath,
-  type NuxtAppSource,
-} from "./file-classification.js";
+import { nuxtAppSources, nuxtInventoryRoot, type NuxtAppSource } from "./file-classification.js";
+import { toPosixPath } from "../../../../core/project-paths.js";
 import {
   ENVIRONMENT_OVERRIDE_KEYS,
   exportedConfigObject,
   objectExpression,
-  propertyName,
   topLevelBindings,
-  unwrap,
   type TopLevelBinding,
 } from "./nuxt-config-ast.js";
 import type { Expression, ObjectPropertyKind, Program } from "oxc-parser";
-import { isNodeOf, type Node } from "../../../../core/ast.js";
+import {
+  isNodeOf,
+  type Node,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../core/ast.js";
 
 const NO_BINDINGS: ReadonlyMap<string, TopLevelBinding> = new Map();
 
@@ -281,7 +281,7 @@ function readLayerConfigFlag(
       if (mentioned) return unknown(`spreads values into app that may set ${key}.`);
       continue;
     }
-    if (propertyName(property) === key) value = unwrap(property.value);
+    if (propertyName(property) === key) value = unwrapExpression(property.value, TYPE_AND_PARENS);
   }
   if (!value) return undefined;
   if (value.type === "ObjectExpression") return { state: "on", file };
@@ -335,18 +335,22 @@ export function pageMetaValue<T>(
 ): T | "unknown" | undefined {
   let result: T | "unknown" | undefined;
   for (const statement of script?.body ?? []) {
-    const call = unwrap(statement.type === "ExpressionStatement" ? statement.expression : null);
+    const call = unwrapExpression(
+      statement.type === "ExpressionStatement" ? statement.expression : null,
+      TYPE_AND_PARENS,
+    );
     if (
       call?.type !== "CallExpression" ||
       call.callee.type !== "Identifier" ||
       call.callee.name !== "definePageMeta"
     )
       continue;
-    const meta = unwrap(call.arguments.at(0));
+    const meta = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
     if (meta?.type !== "ObjectExpression") return "unknown";
     for (const property of meta.properties) {
-      if (property.type !== "Property" || propertyName(property) === null) result = "unknown";
-      else if (propertyName(property) === key) result = read(unwrap(property.value));
+      if (property.type !== "Property" || propertyName(property) === undefined) result = "unknown";
+      else if (propertyName(property) === key)
+        result = read(unwrapExpression(property.value, TYPE_AND_PARENS));
     }
   }
   return result;
@@ -474,7 +478,7 @@ export function conventionalPagesDirectory(
             name,
           ) ||
           (name === "alias" && mayAliasPages(property.value)) ||
-          (name === "pages" && !isTrue(unwrap(property.value)))
+          (name === "pages" && !isTrue(unwrapExpression(property.value, TYPE_AND_PARENS)))
         );
       })
     )
@@ -490,9 +494,9 @@ function isTrue(node: Node | null): boolean {
 }
 
 function mayAliasPages(value: Expression): boolean {
-  const aliases = unwrap(value);
+  const aliases = unwrapExpression(value, TYPE_AND_PARENS);
   return (
-    aliases?.type !== "ObjectExpression" ||
+    aliases.type !== "ObjectExpression" ||
     aliases.properties.some((property) => {
       const name = propertyName(property);
       return property.type !== "Property" || property.computed || !name || name === "pages";
@@ -548,8 +552,9 @@ function staticPagesDisable(ctx: RuleContext, layer: NuxtAppSource): boolean | "
     return false;
   // The check above leaves only `key: value` properties.
   const properties = object.properties.filter((property) => property.type === "Property");
-  const pages = unwrap(
+  const pages = unwrapExpression(
     properties.findLast((property) => propertyName(property) === "pages")?.value,
+    TYPE_AND_PARENS,
   );
   let enabled = pages;
   if (pages?.type === "ObjectExpression") {
@@ -560,17 +565,18 @@ function staticPagesDisable(ctx: RuleContext, layer: NuxtAppSource): boolean | "
       )
     )
       return false;
-    enabled = unwrap(
+    enabled = unwrapExpression(
       pages.properties
         .filter((property) => property.type === "Property")
         .findLast((property) => propertyName(property) === "enabled")?.value,
+      TYPE_AND_PARENS,
     );
   }
   if (enabled?.type !== "Literal" || enabled.value !== false) return false;
   const hooks = properties.findLast((property) => propertyName(property) === "hooks");
   if (hooks) {
-    const value = unwrap(hooks.value);
-    if (value?.type !== "ObjectExpression" || !value.properties.every(isShutdownHook))
+    const value = unwrapExpression(hooks.value, TYPE_AND_PARENS);
+    if (value.type !== "ObjectExpression" || !value.properties.every(isShutdownHook))
       return "unknown";
   }
   return true;
@@ -582,11 +588,11 @@ const shutdownHooks = new Set(["close"]);
 function isShutdownHook(property: ObjectPropertyKind): boolean {
   if (property.type !== "Property" || property.kind !== "init") return false;
   const name = propertyName(property);
-  const handler = unwrap(property.value);
+  const handler = unwrapExpression(property.value, TYPE_AND_PARENS);
   return (
     !!name &&
     shutdownHooks.has(name) &&
-    (handler?.type === "FunctionExpression" || handler?.type === "ArrowFunctionExpression")
+    (handler.type === "FunctionExpression" || handler.type === "ArrowFunctionExpression")
   );
 }
 

@@ -6,7 +6,7 @@ import {
 } from "../../../../core/internal/request-values.js";
 import {
   blockRange,
-  importedName,
+  calleeImportName,
   inRange,
   isRequestTimeWrite,
   moduleScriptRange,
@@ -142,7 +142,7 @@ function stateShape(ctx: RuleContext, input: Expression | null): Shape | null {
   const init = unwrapExpression(input, TYPE_AND_PARENS);
   if (init?.type === "ObjectExpression" || init?.type === "ArrayExpression") return "object";
   if (init?.type !== "CallExpression") return null;
-  const name = importedName(ctx, init.callee, (source) => VUE_SOURCES.test(source));
+  const name = calleeImportName(ctx, init.callee, (source) => VUE_SOURCES.test(source));
   return name ? (STATE_FACTORIES.get(name) ?? null) : null;
 }
 
@@ -210,7 +210,7 @@ function runsDuringSsr(ctx: RuleContext, callback: Node): boolean | undefined {
   if (callback.type !== "FunctionExpression" && callback.type !== "ArrowFunctionExpression") return;
   const call = parentOf(callback);
   if (call?.type !== "CallExpression" || !call.arguments.includes(callback)) return;
-  const name = importedName(ctx, unwrapExpression(call.callee, TYPE_AND_PARENS), (source) =>
+  const name = calleeImportName(ctx, unwrapExpression(call.callee, TYPE_AND_PARENS), (source) =>
     VUE_SOURCES.test(source),
   );
   if (name === "watch") {
@@ -258,7 +258,7 @@ function requestSources(ctx: RuleContext, setup: SourceRange | null): RequestVal
 
 function isRequestComposableCall(ctx: RuleContext, call: NodeOf<"CallExpression">) {
   const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
-  const name = importedName(
+  const name = calleeImportName(
     ctx,
     callee,
     (source) =>
@@ -273,7 +273,7 @@ function isRouteMiddlewareCallback(ctx: RuleContext, fn: FunctionNode) {
   return (
     call?.type === "CallExpression" &&
     unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS) === fn &&
-    importedName(ctx, unwrapExpression(call.callee, TYPE_AND_PARENS), (source) =>
+    calleeImportName(ctx, unwrapExpression(call.callee, TYPE_AND_PARENS), (source) =>
       NUXT_SOURCES.test(source),
     ) === "defineNuxtRouteMiddleware"
   );
