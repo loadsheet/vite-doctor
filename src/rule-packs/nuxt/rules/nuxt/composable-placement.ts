@@ -1,4 +1,9 @@
 import { basename } from "pathe";
+import {
+  defaultExportAutoImportName,
+  lowerFirst,
+  upperFirst,
+} from "../../../../core/internal/text-case.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
@@ -33,7 +38,9 @@ export const noComposableInUtils = createRule({
         for (const exported of exportedFunctions(node)) {
           const signal = setupContextSignal(exported.fn, node);
           if (!signal) continue;
-          const name = exported.isDefault ? fileExportName(ctx.file.path) : exported.name;
+          const name = exported.isDefault
+            ? defaultExportAutoImportName(basename(ctx.file.path).replace(/\.[^.]+$/, ""))
+            : exported.name;
           const fix = /^use[A-Z0-9]/.test(name)
             ? `Move ${name} to composables/ to make its context requirement clear to callers.`
             : `Move ${name} to composables/ and name it use${upperFirst(name)} to make its context requirement clear to callers.`;
@@ -94,18 +101,3 @@ export const noStatelessComposable = createRule({
     };
   },
 });
-
-function fileExportName(path: string) {
-  const name = basename(path).replace(/\.[^.]+$/, "");
-  return /[-_.]/.test(name)
-    ? lowerFirst(name.split(/[-_.]/).filter(Boolean).map(upperFirst).join(""))
-    : name;
-}
-
-function upperFirst(value: string) {
-  return value ? value[0].toUpperCase() + value.slice(1) : value;
-}
-
-function lowerFirst(value: string) {
-  return value ? value[0].toLowerCase() + value.slice(1) : value;
-}

@@ -1,6 +1,7 @@
 import { join, relative } from "pathe";
 import type { RuleContext } from "../../core/index.js";
 import type { Node } from "../../core/ast.js";
+import { routeChain } from "../../core/internal/route-chain.js";
 import type { NuxtAppSource } from "../nuxt/rules/nuxt/file-classification.js";
 import { unwrap } from "../nuxt/rules/nuxt/nuxt-config-ast.js";
 import {
@@ -334,19 +335,6 @@ function staticPath(value: unknown): { path: string } | "unknown" {
   return node?.type === "Literal" && typeof node.value === "string"
     ? { path: node.value }
     : "unknown";
-}
-
-function routeChain(route: PageRoute, byFile: Map<string, PageRoute | null>) {
-  const chain = [route];
-  const seen = new Set([route.file]);
-  while (route.parent) {
-    const parent = byFile.get(route.parent);
-    if (!parent || seen.has(parent.file)) return undefined;
-    seen.add(parent.file);
-    chain.unshift(parent);
-    route = parent;
-  }
-  return chain;
 }
 
 function routeSegment(layers: NuxtAppSource[], page: string, parent: string | null | undefined) {

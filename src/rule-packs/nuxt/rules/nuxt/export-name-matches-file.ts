@@ -1,9 +1,9 @@
 import type { Program } from "oxc-parser";
 import { basename } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import type { Node, NodeOf } from "../../../../core/ast.js";
+import { moduleExportName, type Node, type NodeOf } from "../../../../core/ast.js";
+import { defaultExportAutoImportName, upperFirst } from "../../../../core/internal/text-case.js";
 import { createRule } from "./shared.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "nuxt/composables/export-name-matches-file";
@@ -101,13 +101,6 @@ function scannedComposableFileName(ctx: RuleContext): string | null {
   return name === "index" ? null : name;
 }
 
-// Mirrors unimport's scanExports(): the default export takes the file name, camelCased
-// only when it contains "-", "_" or ".".
-function defaultExportAutoImportName(fileName: string) {
-  if (!/[-_.]/.test(fileName)) return fileName;
-  return lowerFirst(fileName.split(/[-_.]/).filter(Boolean).map(upperFirst).join(""));
-}
-
 function findDefaultExport(program: Program): Node | null {
   for (const statement of program.body) {
     if (statement.type === "ExportDefaultDeclaration") {
@@ -173,12 +166,4 @@ function patternIdentifiers(pattern: Node | null): NodeOf<"Identifier">[] {
 
 function extension(path: string) {
   return /\.[^.]+$/.exec(path)?.[0] ?? ".ts";
-}
-
-function upperFirst(value: string) {
-  return value ? value[0].toUpperCase() + value.slice(1) : value;
-}
-
-function lowerFirst(value: string) {
-  return value ? value[0].toLowerCase() + value.slice(1) : value;
 }
