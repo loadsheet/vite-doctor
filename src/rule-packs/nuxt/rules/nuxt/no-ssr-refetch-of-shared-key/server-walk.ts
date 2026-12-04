@@ -10,6 +10,7 @@ import { resolveLexicalBinding } from "../../../../../core/internal/request-valu
 import { patternNames, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { type Branches, type Composable } from "./model.js";
 import { unwrap } from "./source.js";
+import { alwaysExits } from "../composable-analysis/syntax.js";
 
 type Guard = "client" | "server" | "mixed" | null;
 type GuardReader = (test: Node | null | undefined) => Guard;
@@ -265,15 +266,6 @@ export function completions(node: Walkable, readGuard: GuardReader): Set<Complet
     return result;
   }
   return UNCERTAIN_STATEMENTS.has(node.type) ? new Set(["normal", "exit"]) : new Set(["normal"]);
-}
-
-function alwaysExits(node: Node | null | undefined): boolean {
-  if (!node) return false;
-  if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
-  if (node.type === "BlockStatement") return node.body.some(alwaysExits);
-  if (node.type === "IfStatement")
-    return alwaysExits(node.consequent) && alwaysExits(node.alternate);
-  return false;
 }
 
 /** Whether a key or URL expression evaluates to the same value on every call of the composable. */

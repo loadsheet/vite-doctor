@@ -298,6 +298,16 @@ export function walk(
   }
 }
 
+/** Whether a statement returns or throws on every path. */
+export function alwaysExits(node: Node | null | undefined): boolean {
+  if (!node) return false;
+  if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+  if (node.type === "BlockStatement") return node.body.some(alwaysExits);
+  if (node.type === "IfStatement")
+    return alwaysExits(node.consequent) && alwaysExits(node.alternate);
+  return false;
+}
+
 function localNameNode(fn: FunctionNode): Node | null {
   if (fn.id) return fn.id;
   const parent = parentOf(fn);
