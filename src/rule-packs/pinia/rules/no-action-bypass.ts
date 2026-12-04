@@ -1,6 +1,6 @@
 import type { Expression, Function, ObjectExpression } from "oxc-parser";
-import { relative } from "pathe";
 import { createRule, type RuleContext, type SourceRange } from "../../../core/index.js";
+import { projectRelative } from "../../../core/project-paths.js";
 import type { ScopeVariable, ScriptScope } from "../../../core/internal/script-scope.js";
 import {
   findLocalStateWrites,
@@ -297,7 +297,7 @@ function report(
 ) {
   const { file, text } = store.located.module;
   const id = store.located.store.id;
-  const path = (target: string) => relative(ctx.project.root, target);
+  const path = projectRelative(ctx);
   const writes = [...byFile.values()].flat();
   const files = [...byFile].map(([target, list]) => {
     const shown = [...new Set(list.map(describeWrite))];

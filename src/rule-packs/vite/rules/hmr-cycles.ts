@@ -17,7 +17,8 @@ import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../../../diagnostics.js";
 import type { Program } from "oxc-parser";
 import { isNodeOf, scopeNode, type Node, type NodeOf } from "../../../core/ast.js";
-import { memberPath, projectRelative } from "./shared.js";
+import { projectRelative } from "../../../core/project-paths.js";
+import { memberPath } from "./shared.js";
 
 const RULE_ID = "vite/hmr/no-circular-import-at-hmr-boundary";
 
