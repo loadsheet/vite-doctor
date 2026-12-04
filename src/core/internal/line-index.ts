@@ -27,8 +27,8 @@ function getLineStarts(source: string): number[] {
   if (!lineStarts) {
     lineStarts = computeLineStarts(source);
     if (lineStartsBySource.size >= MAX_CACHED_SOURCES) {
-      const oldest = lineStartsBySource.keys().next().value;
-      if (oldest !== undefined) lineStartsBySource.delete(oldest);
+      // The map holds MAX_CACHED_SOURCES (32) or more entries here, so it has a first key.
+      lineStartsBySource.delete(lineStartsBySource.keys().next().value!);
     }
     lineStartsBySource.set(source, lineStarts);
   }
