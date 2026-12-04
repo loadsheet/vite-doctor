@@ -1,17 +1,19 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { isPostMountBranch } from "./first-render.js";
 import { createRule, report } from "./shared.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
 import { createSsrValueTracer, type SsrValue } from "./ssr-values/index.js";
 import { unwrap } from "./ssr-values/syntax.js";
-import { parentOf } from "../../../../core/ast.js";
+import { propertyName } from "./vue-api.js";
+import {
+  isFunctionNode,
+  parentOf,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-random-or-local-time-render";
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
+type Call = NodeOf<"CallExpression">;
 
 /**
  * Render output that depends on the process that renders it: randomness, the current time, or the
@@ -35,7 +37,7 @@ export const noRandomOrLocalTimeRender = createRule({
     if (!ctx.file.isVueSfc && !/\.[cm]?[jt]sx?$/.test(ctx.file.relativePath)) return;
     if (!vueSsrEvidence(ctx)) return;
     const tracer = createSsrValueTracer(ctx, "render");
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       if (isPostMountBranch(ctx, node)) return;
       const rendered = isRenderContext(node);
       if (!ctx.file.isVueSfc && !rendered) return;
@@ -67,67 +69,69 @@ export const noRandomOrLocalTimeRender = createRule({
 });
 
 /** A value `<script setup>` computes at its top level or in a computed() getter. */
-function isSfcSetupValue(node: AnyNode): boolean {
+function isSfcSetupValue(node: Call): boolean {
   const fn = enclosingFunction(node);
   if (!fn) return true;
   const call = parentOf(fn);
   return (
     call?.type === "CallExpression" &&
-    call.arguments?.[0] === fn &&
-    unwrap(call.callee)?.name === "computed" &&
+    call.arguments[0] === fn &&
+    calleeIdentifier(call) === "computed" &&
     !enclosingFunction(call)
   );
 }
 
 /** Whether `node` is evaluated while a render function builds vnodes. */
-function isRenderContext(node: AnyNode): boolean {
+function isRenderContext(node: Node): boolean {
   let child = node;
   for (let parent = parentOf(node); parent; child = parent, parent = parentOf(parent)) {
     if (parent.type === "JSXElement" || parent.type === "JSXFragment") return true;
     if (parent.type === "CallExpression" && parent.callee !== child && isH(parent)) return true;
-    if (FUNCTION_TYPES.has(parent.type) && isRenderFunction(parent)) return true;
+    if (isFunctionNode(parent) && isRenderFunction(parent)) return true;
   }
   return false;
 }
 
-function isH(call: AnyNode): boolean {
+/** The name of a call's callee when it is a plain identifier, through TypeScript wrappers. */
+function calleeIdentifier(call: Call): string | undefined {
   const callee = unwrap(call.callee);
-  return callee?.type === "Identifier" && (callee.name === "h" || callee.name === "createVNode");
+  return callee.type === "Identifier" ? callee.name : undefined;
+}
+
+function isH(call: Call): boolean {
+  const name = calleeIdentifier(call);
+  return name === "h" || name === "createVNode";
 }
 
 /** A `render` option, or the function a component's `setup` returns. */
-function isRenderFunction(fn: AnyNode): boolean {
+function isRenderFunction(fn: FunctionNode): boolean {
   const parent = parentOf(fn);
-  if (
-    parent?.type === "Property" &&
-    parent.value === fn &&
-    (parent.key?.name ?? parent.key?.value) === "render"
-  )
+  if (parent?.type === "Property" && parent.value === fn && propertyName(parent.key) === "render")
     return true;
   const returned =
     parent?.type === "ReturnStatement"
       ? enclosingFunction(parent)
-      : FUNCTION_TYPES.has(parent?.type) && parent.body === fn
+      : isFunctionNode(parent) && parent.body === fn
         ? parent
         : undefined;
   return Boolean(returned && isSetupFunction(returned));
 }
 
-function enclosingFunction(node: AnyNode): AnyNode {
+// Same walk as shared.ts's `nearestFunctionAncestor`, which that frozen file does not export.
+function enclosingFunction(node: Node): FunctionNode | undefined {
   let current = parentOf(node);
-  while (current && !FUNCTION_TYPES.has(current.type)) current = parentOf(current);
+  while (current && !isFunctionNode(current)) current = parentOf(current);
   return current;
 }
 
-function isSetupFunction(fn: AnyNode): boolean {
+function isSetupFunction(fn: FunctionNode): boolean {
   const property = parentOf(fn);
   if (property?.type === "Property" && property.value === fn)
-    return (property.key?.name ?? property.key?.value) === "setup";
+    return propertyName(property.key) === "setup";
   // defineComponent((props) => () => h(...))
-  const call = property;
   return (
-    call?.type === "CallExpression" &&
-    call.arguments?.[0] === fn &&
-    unwrap(call.callee)?.name === "defineComponent"
+    property?.type === "CallExpression" &&
+    property.arguments[0] === fn &&
+    calleeIdentifier(property) === "defineComponent"
   );
 }

@@ -793,7 +793,11 @@ function typeEmits(type: AnyNode, types: Map<string, AnyNode[]>, source: string)
     }
     if (member.type !== "TSCallSignatureDeclaration") return { kind: "unknown" };
     const first = member.params?.[0];
-    const literals = literalStrings(first?.typeAnnotation?.typeAnnotation);
+    const literals = literalStrings(
+      first && first.type !== "TSParameterProperty"
+        ? first.typeAnnotation?.typeAnnotation
+        : undefined,
+    );
     if (!literals) return { kind: "unknown" };
     if (calls === 0 && first?.type === "Identifier")
       param = source.slice(first.start, first.start + first.name.length);

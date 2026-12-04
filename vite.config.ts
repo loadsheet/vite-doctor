@@ -87,6 +87,8 @@ export default defineConfig({
           "src/rule-packs/vue/rules/vue/{require-use-prefix,resource-cleanup-evidence,ssr-values}/*.ts",
           "src/rule-packs/vue/rules/vue/{component-state,component-usage,data-allow-mismatch-surgical,define-props-watch-getter,first-render,html-button-has-type,html-nesting,i18n,i18n-imports,i18n-locales,i18n-usage,index}.ts",
           "src/rule-packs/vue/rules/vue/html-source/*.ts",
+          "src/rule-packs/vue/rules/vue/{list-item-state,macro-types,max-props,no-async-watch-effect-after-await-read,no-browser-api-in-setup,no-computed-side-effects,no-constant-computed,no-dupe-v-else-if,no-duplicate-attr-inheritance,no-external-shared-state-mutation,no-index-key-on-stateful-list,no-invalid-root-nesting,no-multi-root-fallthrough,no-mutating-props,no-mutation-in-on-updated,no-on-watcher-cleanup-after-await,no-property-read-watch-source,no-prop-relay,no-random-or-local-time-render,no-reactive-destructure,no-redirect-cycle,no-ref-as-operand,no-required-prop-with-default,no-setup-props-destructure}.ts",
+          "src/rule-packs/vue/rules/vue/{list-item-state,no-dupe-v-else-if,no-external-shared-state-mutation}/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",

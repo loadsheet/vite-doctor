@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { BROWSER_GLOBALS, createRule, report } from "./shared.js";
 import { isVueSsrRun } from "./ssr-evidence.js";
 
@@ -16,7 +15,7 @@ export const noBrowserApiInSetup = createRule({
   create(ctx) {
     if (!isVueSsrRun(ctx)) return;
     return {
-      Identifier(node: AnyNode) {
+      Identifier(node) {
         if (
           BROWSER_GLOBALS.has(node.name) &&
           !ctx.file.relativePath.includes(".client.") &&

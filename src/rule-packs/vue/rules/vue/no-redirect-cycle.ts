@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { resolve } from "pathe";
 import { preservesNuxtRoutes } from "../../../../core/internal/nuxt-route-evidence.js";
 import { sha256 } from "../../../../core/internal/utils.js";
@@ -9,8 +8,17 @@ import type {
   RuleContext,
 } from "../../../../core/index.js";
 import { createRule, walkScriptLocal } from "./shared.js";
+import { propertyName } from "./vue-api.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  isNodeOf,
+  parentOf,
+  staticString,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "vue/router/no-redirect-cycle";
 const MANIFEST_FILE = ".nuxt/doctor.manifest.json";
@@ -23,9 +31,14 @@ interface RouteRecord {
   name?: string;
   /** A static target, `null` for a redirect Doctor cannot follow, `undefined` for none. */
   redirect?: Target | null;
-  node?: AnyNode;
+  node?: Node;
   file?: string;
 }
+/** A record read from a `createRouter` call, which always has the node to report. */
+type SourceRecord = RouteRecord & { node: Node };
+type Program = NodeOf<"Program">;
+type ObjectExpression = NodeOf<"ObjectExpression">;
+type Property = NodeOf<"Property">;
 
 export const noRedirectCycle = createRule({
   meta: {
@@ -42,26 +55,26 @@ export const noRedirectCycle = createRule({
   },
   create(ctx) {
     const program = ctx.file.scriptAst;
-    if (!program) return;
+    if (!isNodeOf(program, "Program")) return;
     reportNuxtRouteCycle(ctx, program);
     const createRouter = vueRouterImport(program);
     if (!createRouter || /\b(?:addRoute|removeRoute)\b/.test(ctx.file.text)) return;
     return {
-      CallExpression(node: AnyNode) {
-        if (node.callee?.type !== "Identifier" || node.callee.name !== createRouter) return;
-        const options = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
+      CallExpression(node) {
+        if (node.callee.type !== "Identifier" || node.callee.name !== createRouter) return;
+        const options = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
         if (options?.type !== "ObjectExpression") return;
         const routes = routesArray(program, effectiveRoutes(options));
         const records = routes && routeRecords(routes.elements, undefined);
         if (!records) return;
         for (const cycle of redirectCycles(records)) {
-          const members = cycle.map((index) => records[index]!);
+          const members = cycle.map((index) => records[index]);
           report(ctx, members, {
-            range: ctx.range(members[0]!.node),
+            range: ctx.range(members[0].node),
             related: members.map((record, position) => ({
               file: ctx.file.path,
               range: ctx.range(record.node),
-              message: redirectMessage(record, members[(position + 1) % members.length]!),
+              message: redirectMessage(record, members[(position + 1) % members.length]),
             })),
             confidence: "proven",
             evidence: [
@@ -85,7 +98,9 @@ function report(
     evidence: DiagnosticEvidence[];
   },
 ) {
-  const chain = [...members, members[0]!].map((record) => `'${record.path}'`).join(" → ");
+  const chain = [...members, ...members.slice(0, 1)]
+    .map((record) => `'${record.path}'`)
+    .join(" → ");
   ctx.report(
     diagnostics.VUE0053({
       why: `These route records redirect in a cycle: ${chain}. vue-router follows a record redirect by resolving its target and following that record's redirect in turn, with no limit, so navigating to any of these paths recurses until the call stack overflows.`,
@@ -105,73 +120,83 @@ function redirectMessage(from: RouteRecord, to: RouteRecord) {
   return `'${from.path}' redirects to '${to.path}'.`;
 }
 
-function vueRouterImport(program: AnyNode): string | null {
-  for (const statement of program.body ?? []) {
-    if (statement.type !== "ImportDeclaration" || statement.source?.value !== "vue-router")
-      continue;
-    for (const specifier of statement.specifiers ?? []) {
-      const imported = specifier.imported?.name ?? specifier.imported?.value;
-      if (specifier.type === "ImportSpecifier" && imported === "createRouter")
+function vueRouterImport(program: Program): string | undefined {
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || statement.source.value !== "vue-router") continue;
+    for (const specifier of statement.specifiers) {
+      if (
+        specifier.type === "ImportSpecifier" &&
+        propertyName(specifier.imported) === "createRouter"
+      )
         return specifier.local.name;
     }
   }
-  return null;
+  return undefined;
 }
 
-function effectiveRoutes(options: AnyNode): AnyNode {
+function effectiveRoutes(options: ObjectExpression): Node | undefined {
   for (let index = options.properties.length - 1; index >= 0; index--) {
     const property = options.properties[index];
-    if (property.type !== "Property" || property.computed) return null;
-    if (keyName(property) === "routes") return property.kind === "init" ? property.value : null;
+    if (property.type !== "Property" || property.computed) return undefined;
+    if (keyName(property) === "routes")
+      return property.kind === "init" ? property.value : undefined;
   }
-  return null;
+  return undefined;
 }
 
 // A routes const counts only when createRouter is the one place the file uses it.
-function routesArray(program: AnyNode, value: AnyNode): AnyNode {
+function routesArray(
+  program: Program,
+  value: Node | undefined,
+): NodeOf<"ArrayExpression"> | undefined {
   const node = unwrapExpression(value, TYPE_AND_PARENS);
   if (node?.type === "ArrayExpression") return node;
-  if (node?.type !== "Identifier") return null;
-  let declaration: AnyNode = null;
+  if (node?.type !== "Identifier") return undefined;
+  // `null` marks a repeated declaration. A third one sets the slot again, as it always has.
+  const found: { declaration?: NodeOf<"VariableDeclarator"> | null } = {};
   // A shorthand property's key and value are one source identifier.
   const references = new Set<number>();
   walkScriptLocal(program, (child) => {
-    if (child.type === "VariableDeclarator" && child.id?.type === "Identifier") {
-      if (child.id.name === node.name) declaration = declaration ? false : child;
+    if (child.type === "VariableDeclarator" && child.id.type === "Identifier") {
+      if (child.id.name === node.name) found.declaration = found.declaration ? null : child;
     } else if (child.type === "Identifier" && child.name === node.name && isReference(child)) {
       references.add(child.start);
     }
   });
-  if (!declaration || references.size !== 1) return null;
-  const parent = parentOf(declaration as AnyNode);
-  if (parent?.type !== "VariableDeclaration" || parent.kind !== "const") return null;
-  const init = unwrapExpression((declaration as AnyNode).init, TYPE_AND_PARENS);
-  return init?.type === "ArrayExpression" ? init : null;
+  const { declaration } = found;
+  if (!declaration || references.size !== 1) return undefined;
+  const parent = parentOf(declaration);
+  if (parent?.type !== "VariableDeclaration" || parent.kind !== "const") return undefined;
+  const init = unwrapExpression(declaration.init, TYPE_AND_PARENS);
+  return init?.type === "ArrayExpression" ? init : undefined;
 }
 
 // vue-router joins a relative child path onto its parent's full path.
-function routeRecords(elements: AnyNode[], parentPath: string | undefined): RouteRecord[] | null {
-  const records: RouteRecord[] = [];
+function routeRecords(
+  elements: NodeOf<"ArrayExpression">["elements"],
+  parentPath: string | undefined,
+): SourceRecord[] | null {
+  const records: SourceRecord[] = [];
   for (const element of elements) {
     const node = unwrapExpression(element, TYPE_AND_PARENS);
     if (node?.type !== "ObjectExpression") return null;
-    const properties = new Map<string, AnyNode>();
+    const properties = new Map<string, Property>();
     for (const property of node.properties) {
-      const key = property.type === "Property" ? keyName(property) : null;
-      if (!key) return null;
+      const key = property.type === "Property" ? keyName(property) : undefined;
+      if (!key || property.type !== "Property") return null;
       properties.set(key, property);
     }
     if (properties.has("alias") || properties.has("strict") || properties.has("sensitive"))
       return null;
-    const own = stringValue(properties.get("path")?.value);
-    if (own === null) return null;
+    const own = staticString(properties.get("path")?.value, TYPE_AND_PARENS);
+    if (own === undefined) return null;
     const path =
       parentPath === undefined || own.startsWith("/")
         ? own
         : parentPath + (own && (parentPath.endsWith("/") ? "" : "/") + own);
     const nameProperty = properties.get("name");
-    const name = nameProperty ? stringValue(nameProperty.value) : undefined;
-    if (name === null) return null;
+    const name = nameProperty ? staticString(nameProperty.value, TYPE_AND_PARENS) : undefined;
+    if (nameProperty && name === undefined) return null;
     const redirectProperty = properties.get("redirect");
     records.push({
       path,
@@ -184,7 +209,7 @@ function routeRecords(elements: AnyNode[], parentPath: string | undefined): Rout
     const children = properties.get("children");
     if (children) {
       const array = unwrapExpression(children.value, TYPE_AND_PARENS);
-      if (array?.type !== "ArrayExpression") return null;
+      if (array.type !== "ArrayExpression") return null;
       const nested = routeRecords(array.elements, path);
       if (!nested) return null;
       records.push(...nested);
@@ -193,15 +218,17 @@ function routeRecords(elements: AnyNode[], parentPath: string | undefined): Rout
   return records;
 }
 
-function redirectTarget(node: AnyNode): Target | null {
-  const text = stringValue(node);
-  if (text !== null) return STATIC_PATH_RE.test(text) ? { path: text } : null;
+function redirectTarget(node: Node | null | undefined): Target | null {
+  const text = staticString(node, TYPE_AND_PARENS);
+  if (text !== undefined) return STATIC_PATH_RE.test(text) ? { path: text } : null;
   if (node?.type !== "ObjectExpression") return null;
   const target: Record<string, unknown> = {};
   for (const property of node.properties) {
-    const key = property.type === "Property" ? keyName(property) : null;
-    if (!key) return null;
-    if (key === "path" || key === "name") target[key] = stringValue(property.value);
+    const key = property.type === "Property" ? keyName(property) : undefined;
+    if (!key || property.type !== "Property") return null;
+    // A value that is not a static string stays `null`, which makes the target unfollowable.
+    if (key === "path" || key === "name")
+      target[key] = staticString(property.value, TYPE_AND_PARENS) ?? null;
   }
   return targetFromJson(target);
 }
@@ -209,7 +236,8 @@ function redirectTarget(node: AnyNode): Target | null {
 function targetFromJson(value: unknown): Target | null {
   if (typeof value === "string") return STATIC_PATH_RE.test(value) ? { path: value } : null;
   if (!value || typeof value !== "object") return null;
-  const { path, name } = value as { path?: unknown; name?: unknown };
+  const path: unknown = Reflect.get(value, "path");
+  const name: unknown = Reflect.get(value, "name");
   if (path !== undefined && name !== undefined) return null;
   if (typeof path === "string") return STATIC_PATH_RE.test(path) ? { path } : null;
   if (typeof name === "string") return { name };
@@ -217,7 +245,7 @@ function targetFromJson(value: unknown): Target | null {
 }
 
 /** Each redirect cycle once, starting at its earliest record. */
-function redirectCycles(records: RouteRecord[]): number[][] {
+function redirectCycles(records: readonly RouteRecord[]): number[][] {
   const names = records.flatMap(({ name }) => (name ? [name] : []));
   if (new Set(names).size !== names.length) return [];
   const next = records.map((record) =>
@@ -239,27 +267,27 @@ function redirectCycles(records: RouteRecord[]): number[][] {
     const first = cycle.indexOf(Math.min(...cycle));
     cycles.push([...cycle.slice(first), ...cycle.slice(0, first)]);
   }
-  return cycles.sort((a, b) => a[0]! - b[0]!);
+  return cycles.sort((a, b) => a[0] - b[0]);
 }
 
 // vue-router ranks a fully static path above any path with params at the same depth, but a
 // longer path with optional params can still outrank it, and matching ignores case and a
 // trailing slash. A target resolves only when no other record could take it.
-function resolveTarget(records: RouteRecord[], target: Target): number | null {
+function resolveTarget(records: readonly RouteRecord[], target: Target): number | null {
   if ("name" in target) {
     const index = records.findIndex((record) => record.name === target.name);
-    return target.name && index >= 0 && STATIC_PATH_RE.test(records[index]!.path) ? index : null;
+    return target.name && index >= 0 && STATIC_PATH_RE.test(records[index].path) ? index : null;
   }
   const key = matchKey(target.path);
   const matches = records.flatMap((record, index) =>
     matchKey(record.path) === key ? [index] : [],
   );
-  if (matches.length !== 1 || records[matches[0]!]!.path !== target.path) return null;
+  if (matches.length !== 1 || records[matches[0]].path !== target.path) return null;
   const prefix = key === "/" ? "/" : `${key}/`;
   const shadowed = records.some(
     (record) => !STATIC_PATH_RE.test(record.path) && record.path.toLowerCase().startsWith(prefix),
   );
-  return shadowed ? null : matches[0]!;
+  return shadowed ? null : matches[0];
 }
 
 function matchKey(path: string) {
@@ -267,7 +295,7 @@ function matchKey(path: string) {
   return lower.length > 1 && lower.endsWith("/") ? lower.slice(0, -1) : lower;
 }
 
-function reportNuxtRouteCycle(ctx: RuleContext, program: AnyNode) {
+function reportNuxtRouteCycle(ctx: RuleContext, program: Program) {
   const manifest = ctx.project.nuxt?.manifest;
   if (!manifest?.isCurrent || !manifest.routes || !manifest.routerOptionsFiles) return;
   const records = nuxtRouteRecords(manifest.routes);
@@ -277,7 +305,7 @@ function reportNuxtRouteCycle(ctx: RuleContext, program: AnyNode) {
   if (!meta) return;
   let verified = false;
   for (const cycle of redirectCycles(records)) {
-    const members = cycle.map((index) => records[index]!);
+    const members = cycle.map((index) => records[index]);
     const anchor = members.find(
       (record) => record.file && /\bdefinePageMeta\b/.test(ctx.fs.readText(record.file) ?? ""),
     );
@@ -295,7 +323,7 @@ function reportNuxtRouteCycle(ctx: RuleContext, program: AnyNode) {
       range: ctx.range(meta),
       related: members.map((record, position) => ({
         file: record.file ?? MANIFEST_FILE,
-        message: redirectMessage(record, members[(position + 1) % members.length]!),
+        message: redirectMessage(record, members[(position + 1) % members.length]),
       })),
       confidence: "manifest-backed",
       evidence: [
@@ -331,38 +359,28 @@ function nuxtRouteRecords(routes: NuxtResolvedRoute[]): RouteRecord[] | null {
   return records;
 }
 
-function definePageMetaRedirect(program: AnyNode): AnyNode {
-  let found: AnyNode = null;
+function definePageMetaRedirect(program: Program): Node | undefined {
+  let found: Node | undefined;
   walkScriptLocal(program, (node) => {
     if (found || node.type !== "CallExpression") return;
-    if (node.callee?.type !== "Identifier" || node.callee.name !== "definePageMeta") return;
-    const meta = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
+    if (node.callee.type !== "Identifier" || node.callee.name !== "definePageMeta") return;
+    const meta = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
     found =
       meta?.type === "ObjectExpression"
         ? (meta.properties.find(
-            (property: AnyNode) => property.type === "Property" && keyName(property) === "redirect",
+            (property) => property.type === "Property" && keyName(property) === "redirect",
           ) ?? node)
         : node;
   });
   return found;
 }
 
-function keyName(property: AnyNode): string | null {
-  if (property.computed) return null;
-  const key = property.key;
-  if (key?.type === "Identifier") return key.name;
-  return typeof key?.value === "string" ? key.value : null;
+/** A non-computed property key. Core's `propertyName` also names `{ ["a"]: 1 }`. */
+function keyName(property: Property): string | undefined {
+  return property.computed ? undefined : propertyName(property.key);
 }
 
-function stringValue(node: AnyNode): string | null {
-  const value = unwrapExpression(node, TYPE_AND_PARENS);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && value.expressions.length === 0)
-    return value.quasis[0]?.value.cooked ?? null;
-  return null;
-}
-
-function isReference(node: AnyNode): boolean {
+function isReference(node: NodeOf<"Identifier">): boolean {
   const parent = parentOf(node);
   if (parent?.type === "MemberExpression") return parent.object === node || parent.computed;
   if (parent?.type === "Property")

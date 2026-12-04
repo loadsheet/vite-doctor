@@ -144,12 +144,13 @@ function possibleSsrTargets(
     const files = candidates.get(app) ?? [];
     if (!candidates.has(app)) candidates.set(app, files);
     files.push(file);
-    if (!app) continue;
+    // `apps` holds only files of graph components, so an app implies the component.
+    const component = app && graph.components.get(file);
+    if (!app || !component) continue;
     const names = named.get(app) ?? new Map<string, string[]>();
     if (!named.has(app)) named.set(app, names);
-    const segments = graph.components
-      .get(file)!
-      .relativePath.replace(/(?:\.(?:client|server))?\.vue$/, "")
+    const segments = component.relativePath
+      .replace(/(?:\.(?:client|server))?\.vue$/, "")
       .split("/");
     let name = "";
     for (const segment of segments.reverse()) {
@@ -190,8 +191,8 @@ function reachComponents(
     seen.add(target);
     remaining.push(target);
   };
-  while (remaining.length) {
-    const node = graph.components.get(remaining.pop()!);
+  for (let current = remaining.pop(); current !== undefined; current = remaining.pop()) {
+    const node = graph.components.get(current);
     if (!node) continue;
     for (const edge of node.renders) if (edge.target && follows(edge)) enqueue(edge.target);
     for (const edge of node.dynamicRenders ?? []) if (follows(edge)) enqueue(edge.target);
@@ -203,7 +204,8 @@ function reachComponents(
 /** Whether every branch of the root is an element the parser moves out of `parent`. */
 function movedRoot(parent: string, root: ComponentRootFact): boolean {
   return root.branches.every(
-    (branch) => branch.kind === "element" && parserMovesChild(parent, branch.tag!),
+    (branch) =>
+      branch.kind === "element" && branch.tag !== undefined && parserMovesChild(parent, branch.tag),
   );
 }
 
