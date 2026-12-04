@@ -41,6 +41,7 @@ export interface NuxtProjectInventory {
   };
   appScanRoots: string[];
   sharedScanRoots: string[];
+  cssFiles?: string[];
   hasManifest: boolean;
   isCurrent: boolean;
   serverHandlers: NuxtDoctorManifest["serverHandlers"];
@@ -140,6 +141,7 @@ export function createNuxtProjectInventory(
     sharedScanRoots: (manifest?.sharedScanRoots ?? ["shared/utils", "shared/types"]).map((dir) =>
       resolve(root, dir),
     ),
+    cssFiles: isCurrent ? manifest?.cssFiles : undefined,
     hasManifest: Boolean(manifestPath),
     isCurrent,
     nitroRegistrationResolutionIncomplete: manifest?.nitroRegistrationResolutionIncomplete,

@@ -404,6 +404,7 @@ async function registrationSection({ nuxt, evidence, rootDir, srcDir, app }: Man
         )
       : undefined,
     resolvedMiddleware: app?.middleware?.map(({ path }) => resolve(rootDir, path ?? "")),
+    cssFiles: cssFiles(nuxt.options.css, nuxt.options.alias, rootDir),
     appScanRoots: [srcDir],
     sharedScanRoots: [
       resolve(rootDir, "shared/utils"),
@@ -524,4 +525,20 @@ function redactRuntimeConfig(config: unknown): unknown {
       return value;
     }),
   );
+}
+
+// Aliased entries such as `~/assets/main.css` become paths; package specifiers stay as written.
+function cssFiles(
+  css: ReadonlyArray<unknown> | undefined,
+  aliases: Record<string, string | undefined> | undefined,
+  rootDir: string,
+): string[] {
+  return (css ?? []).flatMap((entry) => {
+    if (typeof entry !== "string") return [];
+    const alias = Object.keys(aliases ?? {})
+      .filter((name) => entry === name || entry.startsWith(`${name}/`))
+      .toSorted((left, right) => right.length - left.length)[0];
+    const target = alias && aliases?.[alias];
+    return [target ? resolve(rootDir, target, `.${entry.slice(alias.length)}`) : entry];
+  });
 }

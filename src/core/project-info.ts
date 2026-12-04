@@ -128,6 +128,7 @@ export interface NuxtProjectInfo {
     };
     appScanRoots: string[];
     sharedScanRoots: string[];
+    cssFiles?: string[];
     hasManifest: boolean;
     isCurrent: boolean;
     serverHandlers?: NuxtDoctorManifest["serverHandlers"];
@@ -410,6 +411,8 @@ export interface NuxtDoctorManifest {
   resolvedMiddleware?: string[];
   appScanRoots?: string[];
   sharedScanRoots?: string[];
+  /** Stylesheets Nuxt loads: `nuxt.options.css` after modules and layers added theirs. */
+  cssFiles?: string[];
 }
 
 export interface ProjectInfo {

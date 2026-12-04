@@ -294,3 +294,41 @@ test("hslr-s/sun-panel src/views/home/components/AppIcon/index.vue:38", async ()
     }),
   ]);
 });
+
+test("counts the stylesheets Nuxt loads after modules added theirs", async () => {
+  const files = {
+    "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['docs-module'] })",
+    ".nuxt/docs/docs.css": '@import "./design.css";',
+    ".nuxt/docs/design.css": ".docs-content { max-width: 60ch }",
+    "app/components/Hero.vue": '<template><div class="docs-content" /></template>',
+  };
+  const manifest = (cssFiles: string[]) =>
+    JSON.stringify({
+      generatedAt: new Date(Date.now() + 60_000).toISOString(),
+      nuxtVersion: "4",
+      vueVersion: "3.5",
+      appDir: "app",
+      cssFiles,
+    });
+  const without = await diagnose({ ...files, ".nuxt/doctor.manifest.json": manifest([]) });
+  expect(without.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"docs-content"'),
+  ]);
+  const loaded = await diagnose({
+    ...files,
+    ".nuxt/doctor.manifest.json": manifest(["./.nuxt/docs/docs.css"]),
+  });
+  expect(loaded.diagnostics).toEqual([]);
+});
+
+test("counts the stylesheets Slidev loads from the slides folder", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "slides/slides.md": "# Hello",
+      "slides/styles/index.css": ".slide-title { font-size: 3rem }",
+      "slides/components/Title.vue": '<template><h1 class="slide-title" /></template>',
+    },
+    "vite",
+  );
+  expect(diagnostics).toEqual([]);
+});

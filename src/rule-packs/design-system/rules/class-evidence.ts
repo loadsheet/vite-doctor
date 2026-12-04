@@ -1,4 +1,4 @@
-import { basename, dirname, relative, resolve } from "pathe";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "pathe";
 import type { Program } from "oxc-parser";
 import type selectorParser from "postcss-selector-parser";
 import type {
@@ -67,7 +67,7 @@ async function collectProjectClasses(
     const local = alias
       ? aliasRoot && resolve(aliasRoot, alias[2])
       : source.startsWith("/")
-        ? resolve(cwd, `.${source}`)
+        ? (cssFile(ctx.fs, source) ?? resolve(cwd, `.${source}`))
         : source.startsWith(".") || inCss
           ? resolve(dirname(from), source)
           : undefined;
@@ -123,6 +123,16 @@ async function collectProjectClasses(
     }
     if (selectorCall.test(source)) collectScriptClasses(parser, program, classes);
   };
+  // What Nuxt loads, including the sheets modules and layers add; a stale manifest withholds them.
+  const configFile = join(cwd, "nuxt.config.ts");
+  for (const entry of isNuxt ? (ctx.project.nuxt?.manifest?.cssFiles ?? []) : [])
+    if (isAbsolute(entry)) visitCss(entry);
+    else visitImport(configFile, entry, false);
+  // Slidev loads these without an import.
+  for (const slides of files("**/slides.md")) {
+    const dir = dirname(slides);
+    for (const sheet of ["style.css", "styles/index.css"]) visitCss(join(dir, sheet));
+  }
   for (const file of files("{README.md,docs/**/*.md}")) {
     const markdown = ctx.fs.readText(file);
     if (!markdown) continue;
