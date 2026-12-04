@@ -129,12 +129,17 @@ function attrsReferences(
     .map((reference) => reference.identifier);
 }
 
-/** Deep watchers traverse their source, which reads every attribute and so tracks them. */
+/**
+ * Deep watchers traverse their source, which reads every attribute and so tracks them. Options
+ * that are not a literal object, a spread, or a computed key with no static name may set `deep`.
+ */
 function watchesDeep(call: NodeOf<"CallExpression">): boolean {
   const options = unwrapTs(call.arguments.at(2));
   if (!options) return false;
   if (options.type !== "ObjectExpression") return true;
-  return options.properties.some(
-    (property) => property.type !== "Property" || propertyName(property) === "deep",
-  );
+  return options.properties.some((property) => {
+    if (property.type !== "Property") return true;
+    const name = propertyName(property);
+    return name === undefined ? property.computed : name === "deep";
+  });
 }
