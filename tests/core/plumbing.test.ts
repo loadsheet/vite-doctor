@@ -797,6 +797,18 @@ test("malformed rule config fails predictably", async () => {
   );
 });
 
+test.each(["constructor", "toString", "__proto__"])(
+  "extension diagnostics preserve %s as a literal Rule ID",
+  (ruleId) => {
+    const registry = defineDoctorDiagnostics([
+      { code: "ACME0001", ruleId },
+      { code: "ACME0002", ruleId },
+    ]);
+    expect(Object.entries(registry.codesByRuleId)).toEqual([[ruleId, "ACME0002"]]);
+    expect(Object.entries(registry.codesByRuleIdAll)).toEqual([[ruleId, ["ACME0001", "ACME0002"]]]);
+  },
+);
+
 test("internal diagnostic guards use stable codes", async () => {
   expect(
     thrownBy(() =>

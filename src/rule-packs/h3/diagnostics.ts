@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-export const h3DiagnosticRegistry = defineDoctorDiagnostics([
+export const h3DiagnosticEntries = [
   { code: "H30001", ruleId: "h3/migration/no-removed-exports" },
   { code: "H30002", ruleId: "h3/migration/prefer-redirect-response" },
   { code: "H30003", ruleId: "h3/migration/prefer-with-base" },
@@ -22,7 +22,9 @@ export const h3DiagnosticRegistry = defineDoctorDiagnostics([
   { code: "H30019", ruleId: "h3/migration/no-removed-router-api" },
   { code: "H30020", ruleId: "h3/middleware/no-exact-path-use" },
   { code: "H30021", ruleId: "h3/security/no-guard-after-validation" },
-]);
+] as const;
+
+export const h3DiagnosticRegistry = defineDoctorDiagnostics(h3DiagnosticEntries);
 
 export const diagnostics = h3DiagnosticRegistry.diagnostics;
 export const diagnosticCodesByRuleId = h3DiagnosticRegistry.codesByRuleId;

@@ -104,9 +104,12 @@ export default defineConfig({
         },
       },
       {
-        // Typed core code. Core reads files itself, so this block omits the ctx.fs import rules.
+        // Typed core code that is not a Rule: the same ratchet without the ctx.fs import limits.
         files: [
+          "src/core/{diagnostic-code-map,diagnostic-constants,diagnostic-metadata,diagnostic-registry,diagnostics,internal-diagnostic-handles}.ts",
+          "src/core/internal/{atomic-write,cache-directory,cache-store,cache-store-format,diagnostic-policy,diagnostics,fix-application,unused-suppressions}.ts",
           "src/core/internal/{nuxt-config,project,project-files,project-source,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-rule-config,scan-session,source-inventory,workspace-dependencies,workspace-graph,workspace-graph-index,workspace-nuxt,workspace-packages}.ts",
+          "src/doctor-process/**/*.ts",
         ],
         rules: {
           "typescript/no-explicit-any": "error",

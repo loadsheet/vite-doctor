@@ -21,12 +21,12 @@ import {
   type DoctorPresentation,
 } from "./core/internal/agent-runtime.js";
 import { applyDoctorOptions, stringFlag } from "./core/internal/cli.js";
-import { errorCode } from "./core/internal/utils.js";
 import { evidenceSourceFlags, evidenceSourceInputs } from "./core/internal/evidence-sources.js";
 import type { prepareViteDoctorEvidenceSources } from "./doctor.js";
 import { githubAnnotations } from "./core/internal/github-annotations.js";
 import { readViteConfigDoctor } from "./core/internal/vite-config-doctor.js";
 import { findViteConfigFile } from "./core/internal/vite-config-file.js";
+import { errorCode } from "./core/internal/utils.js";
 import { RemovedRuntimeEvidenceActivationError } from "./core/primitives.js";
 import type { DoctorProcessStatus } from "./doctor-process/client.js";
 import { DOCTOR_PROCESS_ENV } from "./doctor-process/protocol.js";

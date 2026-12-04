@@ -51,6 +51,7 @@ export class DoctorEngine {
    * takes hundreds of milliseconds, too long to pay between runs an agent issues back to back.
    */
   private collectWhenIdle(): void {
+    // Node defines `gc` only under `--expose-gc`, so no type declares it.
     const gc = (globalThis as { gc?: () => void }).gc;
     if (!gc) return;
     clearTimeout(this.gcTimer);
@@ -87,12 +88,12 @@ function replaceWrite(stream: NodeJS.WriteStream, write: NodeJS.WriteStream["wri
   stream.write = write;
   return () => {
     if (own) Object.defineProperty(stream, "write", own);
-    else delete (stream as { write?: unknown }).write;
+    else Reflect.deleteProperty(stream, "write");
   };
 }
 
 function capture(output: OutputChunk[], fd: 1 | 2): typeof process.stdout.write {
-  return ((
+  return (
     chunk: string | Uint8Array,
     encoding?: BufferEncoding | ((error?: Error | null) => void),
     callback?: (error?: Error | null) => void,
@@ -105,7 +106,7 @@ function capture(output: OutputChunk[], fd: 1 | 2): typeof process.stdout.write 
     output.push([fd, bytes.toString("base64")]);
     if (done) process.nextTick(done);
     return true;
-  }) as typeof process.stdout.write;
+  };
 }
 
 function applyEnvironment(env: Record<string, string>): () => void {

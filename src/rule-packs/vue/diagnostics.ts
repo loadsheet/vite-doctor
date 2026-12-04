@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-const vueDiagnosticRegistry = defineDoctorDiagnostics([
+export const vueDiagnosticEntries = [
   { code: "VUE0001", ruleId: "vue/i18n/no-untranslated-text" },
   { code: "VUE0002", ruleId: "vue/i18n/no-unused-translations" },
   { code: "VUE0003", ruleId: "vue/lifecycle/no-mutation-in-onupdated" },
@@ -56,7 +56,9 @@ const vueDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "VUE0051", ruleId: "vue/attrs/no-multi-root-fallthrough" },
   { code: "VUE0052", ruleId: "vue/ssr/no-invalid-root-nesting" },
   { code: "VUE0053", ruleId: "vue/router/no-redirect-cycle" },
-]);
+] as const;
+
+const vueDiagnosticRegistry = defineDoctorDiagnostics(vueDiagnosticEntries);
 
 export const diagnostics = vueDiagnosticRegistry.diagnostics;
 export const diagnosticCodesByRuleId = vueDiagnosticRegistry.codesByRuleId;

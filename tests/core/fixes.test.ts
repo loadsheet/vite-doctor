@@ -1,4 +1,11 @@
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "pathe";
@@ -6,21 +13,30 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { allDiagnostics, runDoctor } from "../../src/core/index.ts";
 import { createRule, defineDoctorExtension, defineRulePack } from "../../src/extension.ts";
 
-const hooks = vi.hoisted(() => ({ afterWrite: undefined as ((file: string) => void) | undefined }));
+const hooks = vi.hoisted(() => ({
+  beforeReplace: undefined as ((file: string) => void) | undefined,
+}));
 
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
+vi.mock(import("../../src/core/internal/atomic-write.ts"), async (importOriginal) => {
+  const atomic = await importOriginal();
   return {
-    ...fs,
-    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
-      fs.writeFileSync(...args);
-      hooks.afterWrite?.(String(args[0]));
+    ...atomic,
+    writeFileAtomic: (file, data, options) => {
+      const shouldReplace = options?.shouldReplace;
+      if (!shouldReplace) return atomic.writeFileAtomic(file, data, options);
+      return atomic.writeFileAtomic(file, data, {
+        ...options,
+        shouldReplace() {
+          hooks.beforeReplace?.(file);
+          return shouldReplace();
+        },
+      });
     },
   };
 });
 
 afterEach(() => {
-  hooks.afterWrite = undefined;
+  hooks.beforeReplace = undefined;
 });
 
 const missingFileFixRule = createRule({
@@ -102,8 +118,9 @@ test.each(["deleted", "replaced", "modified", "unchanged"] as const)(
       await writeFile(join(root, "src.ts"), "const source = true;\n");
       await mkdir(generated);
       await writeFile(target, "const original = true;\n");
-      hooks.afterWrite = (file) => {
-        if (!file.startsWith(`${target}.vite-doctor-`)) return;
+      const canonicalTarget = realpathSync(target);
+      hooks.beforeReplace = (file) => {
+        if (file !== canonicalTarget) return;
         if (change === "unchanged") return;
         if (change !== "modified") rmSync(target);
         if (change !== "deleted") writeFileSync(target, "const replacement = true;\n");
