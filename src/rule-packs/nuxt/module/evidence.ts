@@ -69,7 +69,7 @@ export type NitroOptions = {
       });
 };
 
-export type NitroRollupConfig = {
+type NitroRollupConfig = {
   plugins?: unknown[];
 };
 

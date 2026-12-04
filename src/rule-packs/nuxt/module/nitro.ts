@@ -185,7 +185,8 @@ export function nitroTaskEvidencePlugin(evidence: NuxtDoctorEvidence) {
         const hash = module?.meta[sourceHashKey];
         if (!module?.isIncluded || typeof hash !== "string") continue;
         try {
-          if (sha256(readFileSync(id, "utf8")) === hash) files.add(normalize(id));
+          const source = readFileSync(id, "utf8").replace(/^\uFEFF/, "");
+          if (sha256(source) === hash) files.add(normalize(id));
         } catch {
           continue;
         }

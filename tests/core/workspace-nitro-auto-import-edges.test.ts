@@ -656,7 +656,7 @@ test("enabled Nitro tasks and their dependencies can drop explicit imports", () 
   withNitroManifest(
     {
       "server/tasks/refresh.ts":
-        "import { useA } from '../utils/a'\nexport default () => [useA(), useTaskHelper()]\n",
+        "\uFEFFimport { useA } from '../utils/a'\nexport default () => [useA(), useTaskHelper()]\n",
       "server/tasks/manual.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
       "server/tasks/ignored.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
       "server/utils/task-helper.ts":
