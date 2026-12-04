@@ -1,6 +1,9 @@
+import type { Program } from "oxc-parser";
 import { basename } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule } from "./shared.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
+import { createRule } from "./shared.js";
+import { moduleExportName } from "./composable-analysis/syntax.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "nuxt/composables/export-name-matches-file";
@@ -8,7 +11,7 @@ const COMPOSABLE_NAME = /^use[A-Z0-9]/;
 
 interface NamedExport {
   name: string;
-  node: AnyNode;
+  node: Node;
 }
 
 export const exportNameMatchesFile = createRule({
@@ -29,7 +32,7 @@ export const exportNameMatchesFile = createRule({
     const autoImportName = defaultExportAutoImportName(fileName);
 
     return {
-      Program(node: AnyNode) {
+      Program(node: Program) {
         const defaultExport = findDefaultExport(node);
         if (defaultExport) {
           if (COMPOSABLE_NAME.test(autoImportName)) return;
@@ -60,7 +63,8 @@ export const exportNameMatchesFile = createRule({
         const casing = composables.find(
           (entry) => entry.name.toLowerCase() === autoImportName.toLowerCase(),
         );
-        const subject = casing ?? composables[0]!;
+        const subject = casing ?? composables.at(0);
+        if (!subject) return;
         const fix = casing
           ? `Make the casing match: rename ${casing.name} to ${autoImportName} or the file to ${casing.name}${extension(ctx.file.path)}.`
           : composables.length > 1
@@ -104,15 +108,16 @@ function defaultExportAutoImportName(fileName: string) {
   return lowerFirst(fileName.split(/[-_.]/).filter(Boolean).map(upperFirst).join(""));
 }
 
-function findDefaultExport(program: AnyNode): AnyNode {
-  for (const statement of program.body ?? []) {
+function findDefaultExport(program: Program): Node | null {
+  for (const statement of program.body) {
     if (statement.type === "ExportDefaultDeclaration") {
-      if (statement.declaration?.type?.startsWith("TS")) continue;
-      return statement.declaration?.id ?? statement;
+      const { declaration } = statement;
+      if (declaration.type.startsWith("TS")) continue;
+      return ("id" in declaration ? declaration.id : null) ?? statement;
     }
     if (statement.type === "ExportNamedDeclaration" && statement.exportKind !== "type") {
-      const specifier = (statement.specifiers ?? []).find(
-        (entry: AnyNode) => entry.exportKind !== "type" && exportedName(entry) === "default",
+      const specifier = statement.specifiers.find(
+        (entry) => entry.exportKind !== "type" && moduleExportName(entry.exported) === "default",
       );
       if (specifier) return specifier;
     }
@@ -120,13 +125,13 @@ function findDefaultExport(program: AnyNode): AnyNode {
   return null;
 }
 
-function namedValueExports(program: AnyNode): NamedExport[] | null {
+function namedValueExports(program: Program): NamedExport[] | null {
   const exports: NamedExport[] = [];
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     if (statement.type === "ExportAllDeclaration") {
       if (statement.exportKind === "type") continue;
       if (!statement.exported) return null;
-      exports.push({ name: exportedName({ exported: statement.exported })!, node: statement });
+      exports.push({ name: moduleExportName(statement.exported), node: statement });
       continue;
     }
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
@@ -138,34 +143,31 @@ function namedValueExports(program: AnyNode): NamedExport[] | null {
     ) {
       if (declaration.id) exports.push({ name: declaration.id.name, node: declaration.id });
     } else if (declaration?.type === "VariableDeclaration") {
-      for (const declarator of declaration.declarations ?? [])
+      for (const declarator of declaration.declarations)
         for (const id of patternIdentifiers(declarator.id))
           exports.push({ name: id.name, node: id });
     }
-    for (const specifier of statement.specifiers ?? []) {
+    for (const specifier of statement.specifiers) {
       if (specifier.exportKind === "type") continue;
-      const name = exportedName(specifier);
+      const name = moduleExportName(specifier.exported);
       if (name && name !== "default") exports.push({ name, node: specifier.exported });
     }
   }
   return exports;
 }
 
-function exportedName(specifier: AnyNode): string | null {
-  return specifier.exported?.name ?? specifier.exported?.value ?? null;
-}
-
-function patternIdentifiers(pattern: AnyNode): AnyNode[] {
+/** The identifiers a binding pattern declares, as nodes so a report can point at each. */
+function patternIdentifiers(pattern: Node | null): NodeOf<"Identifier">[] {
   if (!pattern) return [];
   if (pattern.type === "Identifier") return [pattern];
   if (pattern.type === "AssignmentPattern") return patternIdentifiers(pattern.left);
   if (pattern.type === "RestElement") return patternIdentifiers(pattern.argument);
   if (pattern.type === "ObjectPattern")
-    return (pattern.properties ?? []).flatMap((property: AnyNode) =>
-      patternIdentifiers(property.value ?? property.argument),
+    return pattern.properties.flatMap((property) =>
+      patternIdentifiers(property.type === "RestElement" ? property.argument : property.value),
     );
   if (pattern.type === "ArrayPattern")
-    return (pattern.elements ?? []).flatMap((element: AnyNode) => patternIdentifiers(element));
+    return pattern.elements.flatMap((element) => patternIdentifiers(element));
   return [];
 }
 
@@ -174,9 +176,9 @@ function extension(path: string) {
 }
 
 function upperFirst(value: string) {
-  return value ? value[0]!.toUpperCase() + value.slice(1) : value;
+  return value ? value[0].toUpperCase() + value.slice(1) : value;
 }
 
 function lowerFirst(value: string) {
-  return value ? value[0]!.toLowerCase() + value.slice(1) : value;
+  return value ? value[0].toLowerCase() + value.slice(1) : value;
 }
