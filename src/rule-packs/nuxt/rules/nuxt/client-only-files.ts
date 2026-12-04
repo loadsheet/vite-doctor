@@ -6,16 +6,14 @@ import {
   readNuxtAppSourceDirectory,
   readNuxtConfigFile,
 } from "./app-source-directory.js";
-import { unwrapExpression, type Node, type WrapperSet } from "../../../../core/ast.js";
+import {
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../../core/ast.js";
 
 const PLUGIN_EXTENSIONS = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
-const WRAPPERS: WrapperSet = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-]);
-
 interface PluginModes {
   clientOnly: boolean;
   allowsServerSuffix: boolean;
@@ -85,7 +83,7 @@ function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
     const definiteRegistrations = new Set<string>();
     for (const element of plugins.elements) {
       if (!element) continue;
-      const entry = pluginEntry(unwrapExpression(element, WRAPPERS));
+      const entry = pluginEntry(unwrapExpression(element, TYPE_AND_PARENS));
       if (!entry) return { modes: new Map(), complete: false };
       const paths = resolvePluginSources(ctx, entry.src, root, srcDir, layer.aliases);
       if (!paths.length && !entry.allowsServerSuffix) complete = false;
@@ -117,12 +115,8 @@ function pluginEntry(entry: Node): ({ src: string } & PluginModes) | null {
   const values = new Map<unknown, unknown>();
   for (const property of entry.properties) {
     if (property.type !== "Property" || property.kind !== "init" || property.computed) return null;
-    const { key } = property;
-    const value = unwrapExpression(property.value, WRAPPERS);
-    values.set(
-      key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined,
-      value.type === "Literal" ? value.value : value,
-    );
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
+    values.set(propertyName(property), value.type === "Literal" ? value.value : value);
   }
   const src = values.get("src");
   if (typeof src !== "string") return null;

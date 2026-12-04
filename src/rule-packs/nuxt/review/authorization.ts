@@ -1,6 +1,7 @@
 import { parseScriptSync } from "../../../core/internal/script.js";
 import { parseScriptScope, scopeDialect } from "../../../core/internal/script-scope.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
+import { staticString } from "../../../core/ast.js";
 import { dirname, extname, relative, resolve } from "pathe";
 import {
   createRule,
@@ -663,14 +664,9 @@ function localImports(
                 node.callee.name === "require"
               ? node.arguments[0]
               : undefined;
-      if (source?.type === "Literal" && typeof source.value === "string")
-        specifiers.push(source.value);
-      else if (source?.type === "TemplateLiteral" && source.expressions.length === 0) {
-        const value = source.quasis[0]?.value.cooked;
-        if (typeof value === "string") specifiers.push(value);
-      } else if (source) {
-        omitted.push(`${current.path}: unresolved dependency`);
-      }
+      const specifier = staticString(source);
+      if (specifier !== undefined) specifiers.push(specifier);
+      else if (source) omitted.push(`${current.path}: unresolved dependency`);
     });
     for (const specifier of specifiers) {
       if (unknownLayerAliases && /^(?:~{1,2}|@{1,2})(?:\/|$)/.test(specifier)) {

@@ -20,6 +20,8 @@ import {
   type Node,
   type NodeOf,
   propertyName,
+  unwrapExpression,
+  TYPE_WRAPPERS,
 } from "../../../../../core/ast.js";
 import { resolveSourceImport, resolvesTo } from "./module-links.js";
 import {
@@ -341,13 +343,7 @@ function bindingKind(
     return "constant";
   if (parent?.type !== "VariableDeclarator" || parent.id !== local) return "unknown";
   if (statement?.type !== "VariableDeclaration" || statement.kind !== "const") return "variable";
-  let init = parent.init;
-  while (
-    init?.type === "TSAsExpression" ||
-    init?.type === "TSSatisfiesExpression" ||
-    init?.type === "TSNonNullExpression"
-  )
-    init = init.expression;
+  const init = unwrapExpression(parent.init, TYPE_WRAPPERS);
   if (init && NEVER_REF.has(init.type)) return "constant";
   if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") return "unknown";
   // Vue recognizes `reactive` and `ref` only through their import from `vue`.
