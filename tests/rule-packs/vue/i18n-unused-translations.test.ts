@@ -599,3 +599,55 @@ test("wolfstar-project/wolfstar.rocks i18n/locales/en-US/guilds.json:393 ignores
   expect(reportedKeys(result)).toEqual(["guild_settings.autodelete.add"]);
   expect(result.diagnostics[0]?.confidence).toBe("heuristic-high");
 });
+
+test("keys under type wrappers, parentheses and optional calls resolve; an angle-bracket assertion stays dynamic", async () => {
+  const result = await runVue({
+    "src/keys.ts": [
+      "import { useI18n } from 'vue-i18n'",
+      "const { t } = useI18n()",
+      "t(('wrapped.' + 'paren'))",
+      "t(('wrapped.' + 'as') as string)",
+      "t(('wrapped.' + 'satisfies') satisfies string)",
+      "t(('wrapped.' + 'nonNull')!)",
+      "i18n.global?.t('wrapped.' + 'chain')",
+      "t(`wrapped.${'tem'}plate`)",
+      "t(<string>('wrapped.' + 'angle'))",
+    ].join("\n"),
+    "locales/en.json": JSON.stringify({
+      wrapped: {
+        paren: "P",
+        as: "A",
+        satisfies: "S",
+        nonNull: "N",
+        chain: "C",
+        template: "T",
+        angle: "G",
+        unused: "U",
+      },
+    }),
+  });
+
+  expect(reportedKeys(result)).toEqual(["wrapped.angle", "wrapped.unused"]);
+  expect(result.diagnostics.map((item) => item.confidence)).toEqual([
+    "heuristic-medium",
+    "heuristic-medium",
+  ]);
+});
+
+test("module locale files read wrapped objects, template values and computed string keys", async () => {
+  const result = await runVue({
+    "src/App.vue": `<template>{{ t('mod.paren') }}</template>`,
+    "locales/en.ts": [
+      "export default defineI18nLocale(async () => ({",
+      "  mod: {",
+      "    template: `Template`,",
+      "    paren: ('Paren'),",
+      "    ['computed']: 'Computed',",
+      "    nested: { deep: 'Deep' } satisfies object,",
+      "  },",
+      "}) as const)",
+    ].join("\n"),
+  });
+
+  expect(reportedKeys(result)).toEqual(["mod.template", "mod.computed", "mod.nested.deep"]);
+});
