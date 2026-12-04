@@ -100,6 +100,8 @@ export default defineConfig({
           "src/rule-packs/nuxt/rules/nuxt/execution-evidence/*.ts",
           "src/rule-packs/nuxt/rules/nuxt/{browser-global-callers,evidence,storage-render-context}.ts",
           "src/rule-packs/nuxt/rules/nuxt/browser-global-callers/*.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{composable-analysis,composable-placement,data-factory-registration,create-use-fetch-must-be-exported-in-scanned-dir,keyed-composable-registration-required,prefer-create-use-fetch,no-ssr-refetch-of-shared-key}.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{composable-analysis,no-ssr-refetch-of-shared-key}/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",

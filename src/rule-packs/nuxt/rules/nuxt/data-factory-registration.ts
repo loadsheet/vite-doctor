@@ -9,8 +9,8 @@ import { scopeDialect, scriptScope } from "../../../../core/internal/script-scop
 import { sha256 } from "../../../../core/internal/utils.js";
 import { isAnalyzableScript } from "./composable-analysis.js";
 import { isNuxtAppExport } from "./nuxt-app-binding.js";
-import type { AnyNode } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type NodeOf } from "../../../../core/ast.js";
+import type { CallExpression, NewExpression } from "oxc-parser";
 
 export function supportsNuxtDataFactories(ctx: RuleContext): boolean {
   const nuxt = ctx.project.nuxt;
@@ -25,15 +25,15 @@ export function supportsNuxtDataFactories(ctx: RuleContext): boolean {
 
 export function nuxtDataCallBinding(
   ctx: RuleContext,
-  node: AnyNode,
+  node: CallExpression | NewExpression,
   name: string,
 ): boolean | undefined {
   const nuxt = ctx.project.nuxt;
-  if (!nuxt || node.callee?.type !== "Identifier") return false;
+  const callee = node.callee;
+  if (!nuxt || callee.type !== "Identifier") return false;
   const scope = scriptScope(ctx, ctx.file.text, scopeDialect(ctx.file.path));
   const reference =
-    scope &&
-    [...scope.references.values()].find((ref) => ref.identifier.range[0] === node.callee.start);
+    scope && [...scope.references.values()].find((ref) => ref.identifier.range[0] === callee.start);
   const module = name.endsWith("Fetch") ? "composables/fetch" : "composables/asyncData";
   if (!reference || !isNuxtAppExport(reference, nuxt, name, module)) return false;
   if (reference.resolved || nuxt.autoImportsAuthoritative) return true;
@@ -42,7 +42,7 @@ export function nuxtDataCallBinding(
   return enabled === true && hasStaticRootConfig(ctx, ctx.project.root) ? true : undefined;
 }
 
-export function dataFactoryExport(node: AnyNode) {
+export function dataFactoryExport(node: CallExpression | NewExpression) {
   const expression = parentOf(node)?.type === "ChainExpression" ? parentOf(node) : node;
   const declarator = parentOf(expression);
   if (declarator?.type === "ExportDefaultDeclaration")
@@ -50,7 +50,7 @@ export function dataFactoryExport(node: AnyNode) {
   if (
     declarator?.type !== "VariableDeclarator" ||
     declarator.init !== expression ||
-    declarator.id?.type !== "Identifier"
+    declarator.id.type !== "Identifier"
   )
     return { name: undefined, exported: false };
   const name = declarator.id.name;
@@ -69,23 +69,22 @@ function withoutExtension(path: string): string {
   return path.replace(/\.[^./]+$/, "");
 }
 
-function isExported(declarator: AnyNode, name: string): boolean {
+function isExported(declarator: NodeOf<"VariableDeclarator">, name: string): boolean {
   const declaration = parentOf(declarator);
   if (declaration?.type !== "VariableDeclaration") return false;
   const parent = parentOf(declaration);
   if (parent?.type === "ExportNamedDeclaration") return true;
   if (parent?.type !== "Program") return false;
   return parent.body.some(
-    (statement: AnyNode) =>
+    (statement) =>
       statement.type === "ExportNamedDeclaration" &&
       !statement.source &&
       statement.exportKind !== "type" &&
-      statement.specifiers?.some(
-        (specifier: AnyNode) =>
-          specifier.type === "ExportSpecifier" &&
+      statement.specifiers.some(
+        (specifier) =>
           specifier.exportKind !== "type" &&
-          specifier.exported?.type === "Identifier" &&
-          specifier.local?.type === "Identifier" &&
+          specifier.exported.type === "Identifier" &&
+          specifier.local.type === "Identifier" &&
           specifier.local.name === name,
       ),
   );

@@ -4,7 +4,8 @@ import {
   isKeyedComposableRegistered,
   nuxtDataFactoryScan,
 } from "./data-factory-registration.js";
-import { createRule, isRuntimeAppFile, report, type AnyNode } from "./shared.js";
+import { createRule, isRuntimeAppFile, report } from "./shared.js";
+import type { CallExpression, NewExpression } from "oxc-parser";
 
 export const createUseFetchMustBeExportedInScannedDir = createRule({
   meta: {
@@ -23,7 +24,7 @@ export const createUseFetchMustBeExportedInScannedDir = createRule({
     const scanned = nuxtDataFactoryScan(ctx);
     if (scanned === "ignored" && !(await hasRuntimeImporter(ctx))) return;
     if (scanned !== true && !isRuntimeAppFile(ctx)) return;
-    const visit = (node: AnyNode) => {
+    const visit = (node: CallExpression | NewExpression) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "createUseFetch" && name !== "createUseAsyncData") return;
       const { name: composable, exported } = dataFactoryExport(node);

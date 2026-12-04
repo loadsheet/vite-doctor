@@ -5,8 +5,9 @@ import {
   nuxtDataCallBinding,
   supportsNuxtDataFactories,
 } from "./data-factory-registration.js";
-import { createRule, nearestFunctionOrProgram, report, type AnyNode } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
+import { parentOf, type FunctionNode, type Node } from "../../../../core/ast.js";
+import type { CallExpression, Program } from "oxc-parser";
 
 export const preferCreateUseFetch = createRule({
   meta: {
@@ -22,7 +23,7 @@ export const preferCreateUseFetch = createRule({
   },
   create(ctx) {
     if (!supportsNuxtDataFactories(ctx) || nuxtDataFactoryScan(ctx) !== true) return;
-    const composables = new Set<AnyNode>();
+    const composables = new Set<Node>();
     return {
       Program(program) {
         for (const { name, fn } of exportedFunctions(program)) {
@@ -33,16 +34,16 @@ export const preferCreateUseFetch = createRule({
         const name = ctx.helpers.getCalleeName(node);
         if (name !== "useFetch" && name !== "useAsyncData") return;
         const fn = nearestFunctionOrProgram(node);
-        if (!composables.has(fn) || !nuxtDataCallBinding(ctx, node, name)) return;
+        if (!fn || !composables.has(fn) || !nuxtDataCallBinding(ctx, node, name)) return;
         const call = getAsyncDataCall(ctx, node);
         if (!call) return;
         const keyGetter =
           name === "useAsyncData" &&
           (node.arguments.length >= 3 ||
             ["ArrowFunctionExpression", "FunctionExpression"].includes(
-              node.arguments[1]?.type ?? "",
+              node.arguments.at(1)?.type ?? "",
             ));
-        const opaqueOptions = name === "useFetch" && mayHideFetchKey(node.arguments[1]);
+        const opaqueOptions = name === "useFetch" && mayHideFetchKey(node.arguments.at(1));
         if ((call.hasExplicitKey || keyGetter || opaqueOptions) && !returnsCallResult(fn, node))
           return;
         const factory = name === "useFetch" ? "createUseFetch" : "createUseAsyncData";
@@ -60,17 +61,15 @@ export const preferCreateUseFetch = createRule({
   },
 });
 
-function mayHideFetchKey(options: AnyNode): boolean {
+function mayHideFetchKey(options: Node | undefined): boolean {
   return (
     !!options &&
     (options.type !== "ObjectExpression" ||
-      options.properties.some(
-        (property: AnyNode) => property.type === "SpreadElement" || property.computed,
-      ))
+      options.properties.some((property) => property.type === "SpreadElement" || property.computed))
   );
 }
 
-function returnsCallResult(fn: AnyNode, node: AnyNode): boolean {
+function returnsCallResult(fn: FunctionNode | Program, node: CallExpression): boolean {
   const expression = parentOf(node)?.type === "AwaitExpression" ? parentOf(node) : node;
   return fn.body === expression || parentOf(expression)?.type === "ReturnStatement";
 }

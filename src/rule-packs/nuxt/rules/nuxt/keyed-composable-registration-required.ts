@@ -6,7 +6,8 @@ import {
   nuxtDataFactoryScan,
   supportsNuxtDataFactories,
 } from "./data-factory-registration.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
+import type { CallExpression, NewExpression } from "oxc-parser";
 
 export const keyedComposableRegistrationRequired = createRule({
   meta: {
@@ -24,7 +25,7 @@ export const keyedComposableRegistrationRequired = createRule({
   async create(ctx) {
     const scanned = nuxtDataFactoryScan(ctx);
     if (scanned === "ignored" && !(await hasRuntimeImporter(ctx))) return;
-    const visit = (node: AnyNode) => {
+    const visit = (node: CallExpression | NewExpression) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "createUseFetch" && name !== "createUseAsyncData") return;
       const { name: composable, exported } = dataFactoryExport(node);
