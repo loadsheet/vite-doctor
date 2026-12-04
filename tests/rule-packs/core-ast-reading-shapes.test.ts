@@ -11,13 +11,19 @@ import { noVueOrNitroContextInShared } from "../../src/rule-packs/nuxt/rules/nux
 import { preferNuxtImg } from "../../src/rule-packs/nuxt/rules/nuxt-image.ts";
 import { noPersonalizedCachedHandler } from "../../src/rule-packs/nuxt/rules/nuxthub.ts";
 import * as v from "../../src/rule-packs/vue/rules/vue/index.ts";
-import { noConfigHookArrayEcho, pluginPackageNamingConventions } from "../../src/rules.ts";
+import {
+  noConfigHookArrayEcho,
+  pluginPackageNamingConventions,
+  preferTransformFilter,
+  requirePluginName,
+} from "../../src/rules.ts";
 
 // The core AST helpers read code the way the JS program does: a template literal without
 // expressions is its string, `x?.()`, `x!` and `<T>x` are `x`, and a computed identifier key is
-// unknown (the identifier keys below are imported, so no reading of them is provable). The rows
-// pin the diagnostics that changed when the rules adopted them (S1-S18), plus four controls that
-// report the same on both readings.
+// unknown unless it names a const string declared before it in the file (the imported keys below
+// hold runtime strings, so no reading of them is provable). The rows pin the diagnostics that
+// changed when the rules adopted them (S1-S18), plus four controls that report the same on both
+// readings.
 type Setup = Pick<ProjectFixtureOptions, "files" | "framework" | "dependencies"> & {
   rule: DoctorRule;
 };
@@ -55,6 +61,11 @@ const plugin = (source: string) =>
     "src/keys.ts": keys,
     "src/index.ts": source,
   });
+/** A module that imports Vite, checked for transform hooks without a filter (VITE0014). */
+const hooks = (source: string) =>
+  vite(preferTransformFilter, {
+    "src/plugin.ts": `import type { Plugin } from 'vite'\n${source}`,
+  });
 
 const shared = { "shared/clock.ts": "export const now = process.env.INTERNAL" };
 const serverWidget = {
@@ -73,19 +84,18 @@ const cachedData = nuxt(cachedDataRespectsRefresh, {
   getCachedData: (key, app) => app.payload['data'][key],
 })`),
 });
-const attrs = (options: string) => {
+const importDeep = "import { deep } from './keys'";
+const attrs = (options: string, binding = importDeep) => {
   const setup = vue(
     v.noWatchUseAttrs,
-    `import { deep } from './keys'\nconst a = useAttrs()\nwatch(() => a, () => {}, ${options})`,
+    `${binding}\nconst a = useAttrs()\nwatch(() => a, () => {}, ${options})`,
   );
   return { ...setup, files: { ...setup.files, "keys.ts": keys } };
 };
-const head = (key: string) =>
+const head = (key: string, binding = "import { meta } from './keys'") =>
   nuxt(preferSeoComposables, {
     "app/keys.ts": keys,
-    ...app(
-      `import { meta } from './keys'\nuseHead({ ${key}: [{ name: 'description', content: 'Docs' }] })`,
-    ),
+    ...app(`${binding}\nuseHead({ ${key}: [{ name: 'description', content: 'Docs' }] })`),
   });
 const status = (returned: string, assign = "event.res.status = 201") =>
   h3(
@@ -149,9 +159,73 @@ const rows: Row[] = [
   ["S3 watch option [deep] is not deep", attrs("{ [deep]: true }"), ["VUE0032"]],
   ["S3 watch option [`deep`] is deep", attrs("{ [`deep`]: true }"), []],
   [
+    "S3 watch option [deep] with a const deep is deep",
+    attrs("{ [deep]: true }", "const deep = 'deep'"),
+    [],
+  ],
+  [
     "S4 plugin key [name] is not name",
     plugin(`import { name } from './keys'\nexport default () => ({ [name]: 'x', transform() {} })`),
     [],
+  ],
+  [
+    "S4 plugin key [name] with a const name is name",
+    plugin(`const name = 'name'\nexport default () => ({ [name]: 'x', transform() {} })`),
+    ["VITE0024", "VITE0024"],
+  ],
+  // VITE0014 and VITE0015 read hook keys in plugin-objects.ts, which counts `[x]` as the name `x`
+  // and does not resolve consts, so a const-bound key changes neither.
+  [
+    "S6a hook key [transform] under a body var transform",
+    hooks(`const transform = 'transform'
+export default (options = {}): Plugin => {
+  var transform = 'load'
+  return { name: 'x', [transform](code: string) { return code } }
+}`),
+    ["VITE0014"],
+  ],
+  [
+    "S6b hook key [key] inside an enum with a member key",
+    hooks(`const key = 'transform'
+enum Hooks { key = 1, plugin = ({ name: 'x', [key](code: string) { return code } }, 2) }
+export default Hooks`),
+    [],
+  ],
+  [
+    "S7 helper object with [hook] bound to a const 'transform' is no plugin",
+    hooks(`const hook = 'transform'
+export const helper = { name: 'helper', [hook](t: string) { return t.trim() } }`),
+    [],
+  ],
+  [
+    "S7 nameless helper with [hook] in vite.config.ts is no plugin",
+    vite(requirePluginName, {
+      "vite.config.ts": `import { defineConfig } from 'vite'
+const hook = 'transform'
+export const helper = { [hook](t: string) { return t.trim() } }
+export default defineConfig({})`,
+    }),
+    [],
+  ],
+  [
+    "S6b control: a written transform key inside an enum",
+    hooks(`enum Hooks { plugin = ({ name: 'x', transform(code: string) { return code } }, 2) }
+export default Hooks`),
+    ["VITE0014"],
+  ],
+  [
+    "S7 control: a helper with a written transform key",
+    hooks(`export const helper = { name: 'helper', transform(t: string) { return t.trim() } }`),
+    ["VITE0014"],
+  ],
+  [
+    "S7 control: a nameless helper with a written transform key in vite.config.ts",
+    vite(requirePluginName, {
+      "vite.config.ts": `import { defineConfig } from 'vite'
+export const helper = { transform(t: string) { return t.trim() } }
+export default defineConfig({})`,
+    }),
+    ["VITE0015"],
   ],
   [
     "S4 plugin key name is name",
@@ -170,6 +244,11 @@ const rows: Row[] = [
   ],
   ["S6 useHead key [meta] is not meta", head("[meta]"), []],
   ["S6 useHead key [`meta`] is meta", head("[`meta`]"), ["NUXT0057"]],
+  [
+    "S6 useHead key [meta] with a const meta is meta",
+    head("[meta]", "const meta = `meta`"),
+    ["NUXT0057"],
+  ],
   ["S7 return Response?.json() after status", status("Response?.json({ ok: true })"), ["H30012"]],
   ["S7 return <Response>new Response()", status("<Response>new Response('ok')"), ["H30012"]],
   [

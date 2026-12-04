@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import type { ScopeManager } from "@typescript-eslint/scope-manager";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { Program } from "oxc-parser";
+import { linkComputedKeys } from "../ast.js";
 import type { RuleContext, SourceFileHandle } from "../primitives.js";
 import { parseScriptSync } from "./script.js";
 import { createVueScriptForParsing } from "./sfc.js";
@@ -86,6 +87,8 @@ export function parseScriptScope(
 
 function scopeForProgram(ast: Program, sourceType: "module" | "script"): ScriptScope {
   ast.sourceType = sourceType;
+  // `propertyKey` walks up from a computed key to the const it names.
+  linkComputedKeys(ast);
   let scopeManager: ScopeManager | undefined;
   let references: Map<unknown, ScopeReference> | undefined;
   return {

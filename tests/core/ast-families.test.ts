@@ -8,8 +8,10 @@ import {
   TYPE_WRAPPERS,
   calleeName,
   importedName,
+  isNodeOf,
   isNullish,
   isUndefined,
+  linkComputedKeys,
   literalValueOf,
   memberName,
   moduleExportName,
@@ -129,6 +131,100 @@ describe("propertyKey", () => {
     const property = find(code, ["Property"]);
     if (property.type !== "Property") throw new Error("not a property");
     expect(propertyKey(property.key, property.computed, wrappers)).toBe(expected);
+  });
+});
+
+describe("propertyKey of a computed identifier", () => {
+  /** The first computed property, method or member in `code`, with parent links unless `linked` is false. */
+  function computed(code: string, linked = true) {
+    const { program, errors } = parseSync("table.ts", code, { sourceType: "module" });
+    expect(errors).toEqual([]);
+    if (linked) linkComputedKeys(program);
+    let owner: Node | undefined;
+    walk(program, (node) => {
+      if (
+        ((node.type === "Property" || node.type === "MethodDefinition") && node.computed) ||
+        node.type === "MemberExpression"
+      )
+        owner ??= node;
+      return !owner;
+    });
+    const key =
+      owner && (owner.type === "MemberExpression" ? owner.property : Reflect.get(owner, "key"));
+    if (!owner || !isNodeOf(key, "Identifier"))
+      throw new Error(`no computed identifier key in ${code}`);
+    return { owner, key };
+  }
+
+  test.each<[string, string, string | undefined]>([
+    ["a const string", "const k = 'a'; ({ [k]: 1 })", "a"],
+    ["a const template", "const k = `a`; ({ [k]: 1 })", "a"],
+    ["a const string as const", "const k = 'a' as const; ({ [k]: 1 })", "a"],
+    ["an exported const", "export const k = 'a'; ({ [k]: 1 })", "a"],
+    ["a const in an enclosing function", "const k = 'a'; function f() { return { [k]: 1 } }", "a"],
+    ["a const read in an enum", "const k = 'a'; enum E { j = 1, l = ({ [k]: 1 }, 2) }", "a"],
+    ["an inner const that shadows", "const k = 'a'; { const k = 'b'; ({ [k]: 1 }) }", "b"],
+    ["an import", "import { k } from './k'; ({ [k]: 1 })", undefined],
+    ["a let", "let k = 'a'; ({ [k]: 1 })", undefined],
+    ["a var", "var k = 'a'; ({ [k]: 1 })", undefined],
+    ["a parameter", "function f(k) { return { [k]: 1 } }", undefined],
+    ["an undeclared name", "({ [k]: 1 })", undefined],
+    ["a const of another value", "const k = ['a'].join(''); ({ [k]: 1 })", undefined],
+    ["a const number", "const k = 2; ({ [k]: 1 })", undefined],
+    ["a const template with an expression", "const k = `a${b}`; ({ [k]: 1 })", undefined],
+    ["a destructured const", "const { k } = { k: 'a' }; ({ [k]: 1 })", undefined],
+    ["a let shadowing a const", "const k = 'a'; { let k = 'b'; ({ [k]: 1 }) }", undefined],
+    ["a parameter shadowing a const", "const k = 'a'; (k) => ({ [k]: 1 })", undefined],
+    [
+      "a catch parameter shadowing a const",
+      "const k = 'a'; try {} catch (k) { ({ [k]: 1 }) }",
+      undefined,
+    ],
+    [
+      "a for binding shadowing a const",
+      "const k = 'a'; for (const k of l) ({ [k]: 1 })",
+      undefined,
+    ],
+    [
+      "a nested var shadowing a const",
+      "const k = 'a'; function f() { if (x) { var k = 1 } return { [k]: 1 } }",
+      undefined,
+    ],
+    [
+      "a body var shadowing a const, read in a function with a default parameter",
+      "const k = 'a'; (o = {}) => { var k = 'b'; return { [k]: 1 } }",
+      undefined,
+    ],
+    [
+      "a body var beside a const, read in a default parameter",
+      "const k = 'a'; function f(o = { [k]: 1 }) { var k = 'b' }",
+      undefined,
+    ],
+    [
+      "an enum member shadowing a const",
+      "const k = 'a'; enum E { k = 1, l = ({ [k]: 1 }, 2) }",
+      undefined,
+    ],
+    ["a function shadowing a const", "const k = 'a'; { function k() {} ({ [k]: 1 }) }", undefined],
+    ["a const declared after the read", "({ [k]: 1 }); const k = 'a'", undefined],
+    [
+      "a const declared after a function that reads it",
+      "function f() { return { [k]: 1 } } const k = 'a'",
+      undefined,
+    ],
+    ["a const read in its own initializer", "const k = { [k]: 1 }", undefined],
+  ])("%s: %s gives %o", (_, code, expected) => {
+    expect(propertyKey(computed(code).key, true)).toBe(expected);
+  });
+
+  test("needs parent links", () => {
+    expect(propertyKey(computed("const k = 'a'; ({ [k]: 1 })", false).key, true)).toBeUndefined();
+  });
+
+  test("propertyName reads a const key, memberName does not", () => {
+    expect(propertyName(computed("const k = 'a'; ({ [k]: 1 })").owner)).toBe("a");
+    expect(propertyName(computed("const k = 'a'; class C { [k]() {} }").owner)).toBe("a");
+    expect(memberName(computed("const k = 'a'; o[k]").owner)).toBeUndefined();
   });
 });
 

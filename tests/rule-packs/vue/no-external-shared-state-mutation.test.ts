@@ -69,9 +69,12 @@ export default function internalReset() { internal.count = 0 }`,
     "src/b.ts": writer,
   });
   expect(result.diagnostics.map(({ why }) => why)).toEqual([
-    expect.stringMatching(/default export.*store\.reset\(\).*store\.clear\(\)/),
+    expect.stringMatching(/default export.*store\.clear\(\)/),
   ]);
-  expect(result.diagnostics[0]!.why).not.toMatch(/next|later|internalReset|store\.key/);
+  // `[key]` is `reset`, which only restores the initial count, as a literal `reset()` would.
+  expect(result.diagnostics[0]!.why).not.toMatch(
+    /next|later|internalReset|store\.key|store\.reset/,
+  );
 });
 
 test("VUE0048 follows destructuring targets, not keys or default reads", async () => {

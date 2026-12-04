@@ -83,7 +83,7 @@ export function walk(
   for (let entry = stack.pop(); entry; entry = stack.pop()) {
     const [node, parent] = entry;
     if (visit(node, parent) === false) continue;
-    const children = childrenOf(node);
+    const children = childrenOf(node).sort((left, right) => left.start - right.start);
     for (let index = children.length - 1; index >= 0; index--) stack.push([children[index], node]);
   }
 }
@@ -96,7 +96,7 @@ function childrenOf(node: Node): Node[] {
       for (const child of value) if (isNode(child)) children.push(child);
     } else if (isNode(value)) children.push(value);
   }
-  return children.sort((left, right) => left.start - right.start);
+  return children;
 }
 
 type Wrapper = NodeOf<
@@ -155,17 +155,190 @@ export function staticString(
   return undefined;
 }
 
+/** Object properties, class members and type members: the nodes that have a `key`. */
+const KEYED_MEMBERS = new Set([
+  "Property",
+  "MethodDefinition",
+  "TSAbstractMethodDefinition",
+  "PropertyDefinition",
+  "TSAbstractPropertyDefinition",
+  "AccessorProperty",
+  "TSAbstractAccessorProperty",
+  "TSPropertySignature",
+  "TSMethodSignature",
+] as const);
+type KeyedMember = NodeOf<typeof KEYED_MEMBERS extends Set<infer T> ? T : never>;
+
+function isKeyedMember(node: Node | null | undefined): node is KeyedMember {
+  const types: ReadonlySet<string> = KEYED_MEMBERS;
+  return !!node && types.has(node.type);
+}
+
 /**
- * The name a property key spells: `a` (unless computed), `"a"`, `["a"]` or `` [`a`] ``.
- * Number keys and computed identifiers have no static name here.
+ * Sets the parent links that key reading walks up (see `constString`): from each computed member
+ * key below `root` up to `root`. Linking every node would cost about 40 bytes a node.
+ */
+export function linkComputedKeys(root: Node): void {
+  const path: Node[] = [];
+  // `undefined` marks the end of the subtree of the node on top of `path`.
+  const stack: (Node | undefined)[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) {
+      path.pop();
+      continue;
+    }
+    if (isKeyedMember(node) && node.computed) {
+      let child: Node = node;
+      for (let index = path.length - 1; index >= 0; child = path[index--])
+        setParent(child, path[index]);
+      const keyNodes: Node[] = [node.key];
+      setParent(node.key, node);
+      for (let key = keyNodes.pop(); key; key = keyNodes.pop())
+        for (const part of childrenOf(key)) {
+          setParent(part, key);
+          keyNodes.push(part);
+        }
+    }
+    path.push(node);
+    stack.push(undefined, ...childrenOf(node));
+  }
+}
+
+/**
+ * The string `identifier` holds when it names a `const` bound to a string literal or a template
+ * literal without expressions, declared before it in its own or an enclosing scope. Imports, `let`,
+ * `var`, parameters, other values and shadowed names give `undefined`, and so does a node without
+ * parent links (see `linkComputedKeys`). Kept apart from core/internal's `resolveBinding`: that
+ * module reads values from this one as it loads, so this one cannot import it.
+ */
+function constString(identifier: NodeOf<"Identifier">): string | undefined {
+  const { name } = identifier;
+  const crossed: FunctionNode[] = [];
+  let child: Node = identifier;
+  for (let scope = parentOf(identifier); scope; child = scope, scope = parentOf(scope)) {
+    const binding = bindingIn(scope, child, name);
+    if (binding === null) return undefined;
+    if (binding) {
+      // Declared after the read: in the temporal dead zone, or read only by a later call.
+      if (binding.end > identifier.start) return undefined;
+      return crossed.some((fn) => hoistsVar(fn, name)) ? undefined : binding.value;
+    }
+    if (isFunctionNode(scope)) crossed.push(scope);
+  }
+  return undefined;
+}
+
+type ConstBinding = { value: string; end: number };
+
+/** `name`'s binding in `scope`: a const string, `null` for any other binding, `undefined` for none. */
+function bindingIn(scope: Node, child: Node, name: string): ConstBinding | null | undefined {
+  switch (scope.type) {
+    case "Program":
+    case "BlockStatement":
+    case "StaticBlock":
+    case "TSModuleBlock":
+      return constInStatements(scope.body, name);
+    case "SwitchStatement":
+      return child === scope.discriminant
+        ? undefined
+        : constInStatements(
+            scope.cases.flatMap((entry) => entry.consequent),
+            name,
+          );
+    case "ForStatement":
+      return declaratorNames(scope.init).includes(name) ? null : undefined;
+    case "ForInStatement":
+    case "ForOfStatement":
+      return declaratorNames(scope.left).includes(name) ? null : undefined;
+    case "CatchClause":
+      return patternNames(scope.param).includes(name) ? null : undefined;
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+      if (scope.params.some((param) => patternNames(param).includes(name))) return null;
+      return scope.type === "FunctionExpression" && scope.id?.name === name ? null : undefined;
+    case "ClassDeclaration":
+    case "ClassExpression":
+      return scope.id?.name === name ? null : undefined;
+    case "TSEnumBody":
+      // Inside an enum, a bare member name reads that member.
+      return scope.members.some((member) => propertyKey(member.id, false) === name)
+        ? null
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function declaratorNames(node: Node | null | undefined): string[] {
+  return node?.type === "VariableDeclaration"
+    ? node.declarations.flatMap((declarator) => patternNames(declarator.id))
+    : [];
+}
+
+function constInStatements(statements: readonly Node[], name: string) {
+  for (const statement of statements) {
+    const declaration =
+      statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+        ? statement.declaration
+        : statement;
+    switch (declaration?.type) {
+      case "VariableDeclaration":
+        for (const declarator of declaration.declarations) {
+          if (!patternNames(declarator.id).includes(name)) continue;
+          const value =
+            declaration.kind === "const" && declarator.id.type === "Identifier"
+              ? staticString(declarator.init, TYPE_AND_PARENS)
+              : undefined;
+          return value === undefined ? null : { value, end: declarator.end };
+        }
+        break;
+      case "FunctionDeclaration":
+      case "ClassDeclaration":
+      case "TSEnumDeclaration":
+      case "TSModuleDeclaration":
+      case "TSImportEqualsDeclaration":
+        if (declaration.id?.type === "Identifier" && declaration.id.name === name) return null;
+        break;
+      case "ImportDeclaration":
+        if (declaration.specifiers.some((specifier) => specifier.local.name === name)) return null;
+        break;
+    }
+  }
+  return undefined;
+}
+
+/** Whether `fn` declares `name` with `var` anywhere in its own body, outside nested functions. */
+function hoistsVar(fn: FunctionNode, name: string): boolean {
+  let found = false;
+  if (fn.body)
+    walk(fn.body, (node) => {
+      if (found || isFunctionNode(node) || node.type === "StaticBlock") return false;
+      found =
+        node.type === "VariableDeclaration" &&
+        node.kind === "var" &&
+        declaratorNames(node).includes(name);
+      return !found;
+    });
+  return found;
+}
+
+/**
+ * The name a property key spells: `a` (unless computed), `"a"`, `["a"]`, `` [`a`] ``, or `[a]`
+ * when `a` is a const string (see `constString`). Number keys have no static name here. A computed
+ * member read `o[a]` stays unknown: bundlers replace only static reads such as
+ * `import.meta.env.A`, so `import.meta.env[a]` does not read what a const `a` names.
  */
 export function propertyKey(
   key: Node | null | undefined,
   computed: boolean,
   wrappers?: WrapperSet,
 ): string | undefined {
-  if (key?.type === "Identifier") return computed ? undefined : key.name;
-  return staticString(key, wrappers);
+  if (key?.type === "Identifier" && !computed) return key.name;
+  const value = wrappers ? unwrapExpression(key, wrappers) : key;
+  if (value?.type !== "Identifier") return staticString(value);
+  return parentOf(key)?.type === "MemberExpression" ? undefined : constString(value);
 }
 
 /** `propertyKey`, but a number key has a name too: `"0"` for `a[0]`, so array elements differ. */
@@ -195,20 +368,7 @@ export function propertyName(
   node: Node | null | undefined,
   wrappers?: WrapperSet,
 ): string | undefined {
-  switch (node?.type) {
-    case "Property":
-    case "MethodDefinition":
-    case "TSAbstractMethodDefinition":
-    case "PropertyDefinition":
-    case "TSAbstractPropertyDefinition":
-    case "AccessorProperty":
-    case "TSAbstractAccessorProperty":
-    case "TSPropertySignature":
-    case "TSMethodSignature":
-      return propertyKey(node.key, node.computed, wrappers);
-    default:
-      return undefined;
-  }
+  return isKeyedMember(node) ? propertyKey(node.key, node.computed, wrappers) : undefined;
 }
 
 /** The static property name of a member expression: `a.b` and `a["b"]` give `b`. */
