@@ -1,5 +1,6 @@
 import type { ScriptScope } from "../../../../core/internal/script-scope.js";
-import type { AnyNode } from "./shared.js";
+import type { Expression } from "oxc-parser";
+import { isNode, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const CLIENT_FLAGS = new Set([
   "import.meta.client",
@@ -9,20 +10,20 @@ const CLIENT_FLAGS = new Set([
 ]);
 const SERVER_FLAGS = new Set(["import.meta.server", "import.meta.env.SSR", "process.server"]);
 
-export function isInlineCallback(call: AnyNode, child: AnyNode): boolean {
+export function isInlineCallback(call: NodeOf<"CallExpression">, child: Node): boolean {
   return (
-    call.arguments[0] === child &&
+    call.arguments.at(0) === child &&
     (child.type === "ArrowFunctionExpression" || child.type === "FunctionExpression")
   );
 }
 
-export function scriptParents(scope: ScriptScope): Map<AnyNode, AnyNode> {
-  const parents = new Map<AnyNode, AnyNode>();
-  const visit = (node: AnyNode) => {
+export function scriptParents(scope: ScriptScope): Map<Node, Node> {
+  const parents = new Map<Node, Node>();
+  const visit = (node: Node) => {
     for (const key of scope.visitorKeys[node.type] ?? []) {
-      const value = node[key];
+      const value: unknown = Reflect.get(node, key);
       for (const child of Array.isArray(value) ? value : [value]) {
-        if (!child?.type) continue;
+        if (!isNode(child)) continue;
         parents.set(child, node);
         visit(child);
       }
@@ -33,14 +34,14 @@ export function scriptParents(scope: ScriptScope): Map<AnyNode, AnyNode> {
 }
 
 export function excludesRuntime(
-  parents: Map<AnyNode, AnyNode>,
-  node: AnyNode,
+  parents: ReadonlyMap<Node, Node>,
+  node: Node,
   scope: ScriptScope,
   runtime: "client" | "server",
-  callbackExcluded?: (call: AnyNode, child: AnyNode) => boolean,
-  options?: { knownFalse?: (test: AnyNode) => boolean; buildTime?: boolean },
+  callbackExcluded?: (call: NodeOf<"CallExpression">, child: Node) => boolean,
+  options?: { knownFalse?: (test: Expression) => boolean; buildTime?: boolean },
 ): boolean {
-  const truth = (test: AnyNode): boolean | undefined => {
+  const truth = (test: Expression): boolean | undefined => {
     if (options?.knownFalse?.(test)) return false;
     if (test.type === "Literal") return Boolean(test.value);
     if (test.type === "UnaryExpression" && test.operator === "!") {
@@ -66,12 +67,13 @@ export function excludesRuntime(
     ) {
       const [typeOf, literal] =
         test.left.type === "UnaryExpression" ? [test.left, test.right] : [test.right, test.left];
-      const global = typeOf.argument;
       if (
+        typeOf.type === "UnaryExpression" &&
         typeOf.operator === "typeof" &&
-        global?.type === "Identifier" &&
-        ["window", "document"].includes(global.name) &&
-        scope.references.get(global)?.resolved == null &&
+        typeOf.argument.type === "Identifier" &&
+        ["window", "document"].includes(typeOf.argument.name) &&
+        scope.references.get(typeOf.argument)?.resolved == null &&
+        literal.type === "Literal" &&
         literal.value === "undefined"
       )
         return test.operator.startsWith("=") === (runtime === "server");
@@ -80,7 +82,7 @@ export function excludesRuntime(
     if (name && CLIENT_FLAGS.has(name)) return runtime === "client";
     if (name && SERVER_FLAGS.has(name)) return runtime === "server";
   };
-  const exits = (statement: AnyNode): boolean => {
+  const exits = (statement: Node): boolean => {
     if (statement.type === "ReturnStatement" || statement.type === "ThrowStatement") return true;
     if (statement.type === "BlockStatement") return statement.body.some(exits);
     if (statement.type !== "IfStatement") return false;
@@ -98,7 +100,7 @@ export function excludesRuntime(
       if (parent.operator === "&&" && truth(parent.left) === false) return true;
       if (parent.operator === "||" && truth(parent.left) === true) return true;
     } else if (parent.type === "BlockStatement" || parent.type === "Program") {
-      const index = parent.body.indexOf(child);
+      const index = parent.body.findIndex((statement) => statement === child);
       if (index > 0 && parent.body.slice(0, index).some(exits)) return true;
     } else if (parent.type === "CallExpression" && callbackExcluded?.(parent, child)) {
       return true;
@@ -107,7 +109,7 @@ export function excludesRuntime(
   return false;
 }
 
-function memberPath(node: AnyNode, scope: ScriptScope): string | undefined {
+function memberPath(node: Node, scope: ScriptScope): string | undefined {
   if (node.type === "Identifier")
     return scope.references.get(node)?.resolved == null ? node.name : undefined;
   if (node.type === "MetaProperty") return `${node.meta.name}.${node.property.name}`;
