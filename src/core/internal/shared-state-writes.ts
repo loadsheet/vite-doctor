@@ -14,7 +14,7 @@ import {
 import type { ScopeVariable, ScriptScope } from "./script-scope.js";
 import {
   isModuleVariable,
-  isTransparent,
+  isTypeOrParenWrapper,
   loadSource,
   moduleValueNames,
   NUXT_IMPORTS,
@@ -512,7 +512,7 @@ function classifyWrite(
   let parent: Node | undefined;
   for (;;) {
     parent = parents(node);
-    while (parent && isTransparent(parent)) {
+    while (parent && isTypeOrParenWrapper(parent)) {
       node = parent;
       parent = parents(node);
     }

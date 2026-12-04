@@ -30,7 +30,7 @@ type StaticValue = string | number | boolean | bigint | null | typeof UNKNOWN_VA
 const WRAPPER_TYPES: ReadonlySet<string> = TYPE_AND_PARENS;
 
 /** The map's value for `key`, made by `create` and stored on first use. */
-export function entryOf<K, V>(
+export function memoEntry<K, V>(
   map: { get(key: K): V | undefined; set(key: K, value: V): unknown },
   key: K,
   create: () => V,
@@ -112,7 +112,7 @@ export function resolveBinding(
 }
 
 /** Whether `node` declares a variable in a `const` declaration. */
-export function isConstDeclarator(
+export function isConstVariableDeclarator(
   node: Node | null | undefined,
 ): node is NodeOf<"VariableDeclarator"> {
   if (node?.type !== "VariableDeclarator") return false;
@@ -127,7 +127,7 @@ export function constIdentifierBinding(
 ): NodeOf<"VariableDeclarator"> | null {
   if (node.type !== "Identifier") return null;
   const binding = resolveBinding(node, programBinding);
-  return isConstDeclarator(binding) && binding.id.type === "Identifier" ? binding : null;
+  return isConstVariableDeclarator(binding) && binding.id.type === "Identifier" ? binding : null;
 }
 
 /** The function `expression` names through `const` aliases, or null. */
@@ -142,7 +142,7 @@ export function localFunction(
     if (!binding || seen.has(binding)) return null;
     if (binding.type === "FunctionDeclaration" || binding.type === "FunctionExpression")
       return binding;
-    if (!isConstDeclarator(binding) || binding.id.type !== "Identifier") return null;
+    if (!isConstVariableDeclarator(binding) || binding.id.type !== "Identifier") return null;
     seen.add(binding);
     node = unwrapExpression(binding.init, TYPE_AND_PARENS);
   }

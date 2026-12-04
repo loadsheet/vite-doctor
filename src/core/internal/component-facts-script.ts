@@ -148,7 +148,7 @@ export function readScriptDeclarations(
     normalOptions: descriptor.script?.src || (descriptor.script && !program) ? null : undefined,
     setupOptions: descriptor.scriptSetup && !program ? null : undefined,
   };
-  scanStatements(
+  scanScriptStatements(
     scan,
     facts,
     body,
@@ -190,7 +190,7 @@ function typeDeclarations(body: readonly Node[]): TypeTable {
 }
 
 /** Reads each statement into `facts` and `scan`. */
-function scanStatements(
+function scanScriptStatements(
   scan: ScriptScan,
   facts: ComponentFacts,
   body: readonly Node[],

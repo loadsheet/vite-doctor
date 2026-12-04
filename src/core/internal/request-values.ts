@@ -134,7 +134,7 @@ export function resolveLexicalBinding(
   programBinding: ProgramBinding = findStatementBinding,
 ): Node | null {
   // A probe that only carries `name` and `__doctorParent` resolves like an identifier does.
-  return hasName(node) ? resolveBinding(node, programBinding) : null;
+  return isNamedNode(node) ? resolveBinding(node, programBinding) : null;
 }
 
 /** Whether the right side of `node`, a logical expression, never runs: `0 && x`, `1 || x`. */
@@ -145,7 +145,7 @@ export function logicalRightIsSkipped(
   return shortCircuits(node.operator, staticValue(node.left, programBinding, 0));
 }
 
-function hasName(node: Node): node is Node & { name: string } {
+function isNamedNode(node: Node): node is Node & { name: string } {
   return "name" in node && typeof node.name === "string";
 }
 

@@ -102,15 +102,15 @@ export function moduleValueNames(scope: ScriptScope | undefined): Set<string> {
         variable.defs.some(
           (definition) =>
             definition.type !== "ImportBinding" ||
-            (!isTypeImport(scopeNode(definition.parent)) &&
-              !isTypeImport(scopeNode(definition.node))),
+            (!isTypeOnlyImport(scopeNode(definition.parent)) &&
+              !isTypeOnlyImport(scopeNode(definition.node))),
         )
       )
         names.add(variable.name);
   return names;
 }
 
-function isTypeImport(node: Node | undefined): boolean {
+function isTypeOnlyImport(node: Node | undefined): boolean {
   return !!node && "importKind" in node && node.importKind === "type";
 }
 
@@ -166,7 +166,7 @@ export interface ExportSlot {
 // TYPE_AND_PARENS holds the wrapper types of `Node["type"]`; widened so that `has` takes any node.
 const TRANSPARENT_TYPES: ReadonlySet<string> = TYPE_AND_PARENS;
 
-export function isTransparent(node: Node): boolean {
+export function isTypeOrParenWrapper(node: Node): boolean {
   return TRANSPARENT_TYPES.has(node.type);
 }
 
@@ -221,7 +221,7 @@ export function scanImports(
     )
       forward(exportedName(parent.exported), namespace);
     let outer = parent;
-    while (outer && isTransparent(outer)) outer = parents(outer);
+    while (outer && isTypeOrParenWrapper(outer)) outer = parents(outer);
     if (
       outer?.type === "ExportDefaultDeclaration" &&
       unwrapExpression(outer.declaration, TYPE_AND_PARENS) === id

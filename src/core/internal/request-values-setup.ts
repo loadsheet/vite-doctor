@@ -10,7 +10,7 @@ import {
 import {
   constIdentifierBinding,
   enclosingExpression,
-  entryOf,
+  memoEntry,
   localFunction,
   PROMISE_METHODS,
   staticValue,
@@ -45,7 +45,7 @@ export interface MemberWrites {
 }
 
 /** What `value` the write gives the member, if the operation names one. */
-export function writtenValue(write: WriteOperation): Node | undefined {
+export function memberWriteValue(write: WriteOperation): Node | undefined {
   switch (write.type) {
     case "CallExpression":
     case "NewExpression":
@@ -193,7 +193,7 @@ function collectOperations(
       if (operation.end <= reference.start && operation.end > object.end)
         setup.setupOperations.push(operation);
     } else if (isFunctionNode(scope)) {
-      entryOf(setup.functionOperations, scope, () => []).push(operation);
+      memoEntry(setup.functionOperations, scope, () => []).push(operation);
     }
   }
   return setup;
@@ -303,7 +303,7 @@ function collectCallWrites(setup: Setup, call: CallOperation, afterYield: boolea
     }
     const fn = resolvedFunction ?? localFunction(invocation.callee, sources.programBinding);
     if (!fn || fn.generator) continue;
-    entryOf(callSites, fn, () => new Set()).add(invocation);
+    memoEntry(callSites, fn, () => new Set()).add(invocation);
     const forwarded = directParameterCall(fn);
     if (forwarded && !invocation.arguments.some((argument) => argument.type === "SpreadElement")) {
       const callback = localFunction(
@@ -311,7 +311,7 @@ function collectCallWrites(setup: Setup, call: CallOperation, afterYield: boolea
         sources.programBinding,
       );
       if (callback && functionOperations.get(fn)?.includes(forwarded.call)) {
-        const callbacks = entryOf(forwardedCalls, forwarded.call, () => new Set());
+        const callbacks = memoEntry(forwardedCalls, forwarded.call, () => new Set());
         if (!callbacks.has(callback)) {
           callbacks.add(callback);
           pending.push({ invocation: forwarded.call, resolvedFunction: callback });

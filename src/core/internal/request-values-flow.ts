@@ -13,15 +13,15 @@ import {
 import {
   constIdentifierBinding,
   enclosingExpression,
-  entryOf,
-  isConstDeclarator,
+  memoEntry,
+  isConstVariableDeclarator,
   nearerBinding,
   PROMISE_METHODS,
   UNKNOWN_VALUE,
   writeScope,
   type FlowSources,
 } from "./request-values-bindings.js";
-import { setupMemberWrites, writtenValue } from "./request-values-setup.js";
+import { setupMemberWrites, memberWriteValue } from "./request-values-setup.js";
 import { logicalRightIsSkipped, staticMemberName } from "./request-values.js";
 import { patternNames, scriptNodesOfType } from "./script-index.js";
 
@@ -156,7 +156,9 @@ function asyncFunction(
 ): FunctionNode | null {
   const node = unwrapExpression(expression, TYPE_AND_PARENS);
   const binding = node?.type === "Identifier" ? sources.asyncCallBinding?.(node) : node;
-  const fn = isConstDeclarator(binding) ? unwrapExpression(binding.init, TYPE_AND_PARENS) : binding;
+  const fn = isConstVariableDeclarator(binding)
+    ? unwrapExpression(binding.init, TYPE_AND_PARENS)
+    : binding;
   return isFunctionNode(fn) ? fn : null;
 }
 
@@ -254,7 +256,7 @@ function localHoldsRequestValue(
 function traceInitializer(init: Node, sources: FlowSources, depth: number): boolean {
   const memo = sources.tracingProjection ? undefined : sources.initializerResults;
   if (!memo) return flows(init, sources, depth);
-  const results = entryOf(memo, init, () => new Map<number, boolean>());
+  const results = memoEntry(memo, init, () => new Map<number, boolean>());
   const previous = results.get(depth);
   if (previous !== undefined) return previous;
   const result = flows(init, sources, depth);
@@ -359,7 +361,7 @@ function projectMember(
       const previous = value ?? (initial === UNKNOWN_VALUE ? object : initial);
       if (previous) values.set(previous, steps);
       for (const write of possibleWrites) {
-        const candidate = writtenValue(write);
+        const candidate = memberWriteValue(write);
         if (candidate) values.set(candidate, steps);
       }
       return {
