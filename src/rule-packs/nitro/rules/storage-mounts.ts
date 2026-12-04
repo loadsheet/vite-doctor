@@ -59,6 +59,7 @@ const NITRO_2_NON_NODE = /^(?:cloudflare(?:-|$)|deno$|deno-deploy$|vercel-edge$)
 const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MODULE_SCRIPT = /\.(?:[cm]?js|[cm]?ts)$/;
 const MAX_MODULE_FILES = 400;
+const VITEHUB_GENERATED = /(?:^|\/)(?:\.vitehub\/nitro|\.nuxt\/vitehub)\/[^/]+\/[^/]+\.[cm]?[jt]s$/;
 
 /**
  * The storage mounts a production build gets from config, recorded in the Project Inventory as
@@ -133,11 +134,21 @@ function readResolvedMounts(
   for (const plugin of nitro?.plugins ?? []) {
     const id = relative(ctx.project.root, plugin);
     // Nitro's own virtual plugins, such as `#nitro/virtual/tracing`, have no file and mount nothing.
-    if (id.startsWith("#nitro/")) continue;
+    if (id.startsWith("#nitro/") || isUnwrittenViteHubPlugin(ctx, plugin)) continue;
     const files = moduleFiles(ctx, plugin);
     if (!files || files.some((file) => mayMountStorage(ctx, file))) gaps.push(id);
   }
   return gaps;
+}
+
+/**
+ * `nuxt prepare` writes the manifest that registers ViteHub's generated plugins, but ViteHub writes
+ * the plugin files later, when it builds. Each one installs runtime config for a feature and
+ * mounts nothing, because ViteHub declares its mounts in Nitro config, which the manifest
+ * resolves. A plugin that exists is still read like any other.
+ */
+function isUnwrittenViteHubPlugin(ctx: RuleContext, file: string): boolean {
+  return VITEHUB_GENERATED.test(relative(ctx.project.root, file)) && !ctx.fs.exists(file);
 }
 
 /** Mounts read statically from Nitro config, for projects without a current Nuxt manifest. */
