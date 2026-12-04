@@ -106,7 +106,7 @@ export default defineConfig({
       {
         // Typed core code. Core reads files itself, so this block omits the ctx.fs import rules.
         files: [
-          "src/core/internal/{project,project-files,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-session,source-inventory,workspace-graph,workspace-nuxt,workspace-packages}.ts",
+          "src/core/internal/{nuxt-config,project,project-files,project-source,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-rule-config,scan-session,source-inventory,workspace-dependencies,workspace-graph,workspace-graph-index,workspace-nuxt,workspace-packages}.ts",
         ],
         rules: {
           "typescript/no-explicit-any": "error",
