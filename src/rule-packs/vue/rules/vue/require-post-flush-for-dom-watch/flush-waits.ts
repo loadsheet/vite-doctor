@@ -1,52 +1,54 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
-import type { ScopeVariable } from "../../../../../core/internal/script-scope.js";
-import { type Analysis, vueFunction } from "./analysis.js";
+import { isFunctionNode, scopeNode, type Node } from "../../../../../core/ast.js";
+import { type Analysis, bindingOf, vueFunction } from "./analysis.js";
 import { staticProperty } from "./paths.js";
-
-export const FUNCTION_TYPES = [
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-];
 
 const TIMERS = ["setTimeout", "requestAnimationFrame"];
 
-export type BindingOf = (identifier: AnyNode) => ScopeVariable | null | undefined;
-
-function soleExpression(fn: AnyNode): AnyNode {
-  if (!FUNCTION_TYPES.includes(fn?.type) || fn.async || fn.generator) return undefined;
-  const body = fn.body;
+/** The one expression a plain function evaluates: its expression body or its only statement. */
+function soleExpression(fn: Node | null | undefined) {
+  if (!isFunctionNode(fn) || fn.async || fn.generator) return undefined;
+  const { body } = fn;
+  if (!body) return undefined;
   if (body.type !== "BlockStatement") return body;
   if (body.body.length !== 1) return undefined;
   const [statement] = body.body;
   if (statement.type === "ExpressionStatement") return statement.expression;
   if (statement.type === "ReturnStatement") return statement.argument;
+  return undefined;
 }
 
-function isTimerPromise(node: AnyNode, bindingOf: BindingOf): boolean {
-  if (node?.type !== "NewExpression" || node.callee?.name !== "Promise" || bindingOf(node.callee))
+/** `new Promise((resolve) => setTimeout(resolve))`, or the same with `requestAnimationFrame`. */
+function isTimerPromise(analysis: Analysis, node: Node | null | undefined): boolean {
+  if (
+    node?.type !== "NewExpression" ||
+    node.callee.type !== "Identifier" ||
+    node.callee.name !== "Promise" ||
+    bindingOf(analysis, node.callee)
+  )
     return false;
-  const executor = node.arguments[0];
-  const resolve = executor?.params?.[0];
+  const executor = node.arguments.at(0);
+  if (!isFunctionNode(executor)) return false;
+  const resolve = executor.params.at(0);
   if (
     resolve?.type !== "Identifier" ||
-    !executor.params.every((param: AnyNode) => param.type === "Identifier")
+    !executor.params.every((param) => param.type === "Identifier")
   )
     return false;
   const timer = soleExpression(executor);
   if (timer?.type !== "CallExpression" || timer.optional) return false;
   const { callee } = timer;
   const name =
-    callee.type === "Identifier" && !bindingOf(callee)
+    callee.type === "Identifier" && !bindingOf(analysis, callee)
       ? callee.name
       : callee.type === "MemberExpression" &&
           !callee.optional &&
+          callee.object.type === "Identifier" &&
           callee.object.name === "window" &&
-          !bindingOf(callee.object)
+          !bindingOf(analysis, callee.object)
         ? staticProperty(callee)
         : undefined;
   if (!name || !TIMERS.includes(name)) return false;
-  const callback = timer.arguments[0];
+  const callback = timer.arguments.at(0);
   const forwarded = soleExpression(callback);
   const resolver =
     callback?.type === "Identifier"
@@ -54,15 +56,17 @@ function isTimerPromise(node: AnyNode, bindingOf: BindingOf): boolean {
       : forwarded?.type === "CallExpression" && !forwarded.optional
         ? forwarded.callee
         : undefined;
-  const binding = bindingOf(resolver);
+  const binding = bindingOf(analysis, resolver);
   return (
-    !!binding && binding.defs.some((def) => def.name === resolve) && binding.references.length === 1
+    !!binding &&
+    binding.defs.some((def) => scopeNode(def.name) === resolve) &&
+    binding.references.length === 1
   );
 }
 
-export function waitsForFlush(analysis: Analysis, node: AnyNode): boolean {
+export function waitsForFlush(analysis: Analysis, node: Node | null | undefined): boolean {
   return (
     (node?.type === "CallExpression" && vueFunction(analysis, node.callee, ["nextTick"])) ||
-    isTimerPromise(node, (identifier) => analysis.references.get(identifier)?.resolved)
+    isTimerPromise(analysis, node)
   );
 }

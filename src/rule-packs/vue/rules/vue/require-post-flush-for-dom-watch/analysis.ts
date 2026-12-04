@@ -1,6 +1,7 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import type { ScopeVariable, ScriptScope } from "../../../../../core/internal/script-scope.js";
+import { isNode, scopeNode, type Node } from "../../../../../core/ast.js";
+import { memberName, propertyName } from "../vue-api.js";
 import type { ConditionPaths } from "./template-refs.js";
 
 /** What one file's watcher analysis shares between its steps. */
@@ -11,38 +12,55 @@ export interface Analysis {
   vIfRefs: Map<string, ConditionPaths>;
   setupBindings: Set<ScopeVariable>;
   watchedPaths: Set<string>;
-  reactiveSources: Map<string, { object: AnyNode; depth: number }>;
+  reactiveSources: Map<string, { object: Node | null | undefined; depth: number }>;
   earlyTemplateRef: string | undefined;
-  earlyDomReads: Set<AnyNode>;
-  lateDomReads: Set<AnyNode>;
+  earlyDomReads: Set<Node>;
+  lateDomReads: Set<Node>;
 }
 
-export function vueFunction(analysis: Analysis, node: AnyNode, names: string[]): boolean {
+/** The nodes below `node`, in the scope AST's visitor-key order. */
+export function childNodes(analysis: Analysis, node: Node): Node[] {
+  const children: Node[] = [];
+  for (const key of analysis.visitorKeys[node.type] ?? []) {
+    const value: unknown = Reflect.get(node, key);
+    for (const child of Array.isArray(value) ? value : [value])
+      if (isNode(child)) children.push(child);
+  }
+  return children;
+}
+
+/** The variable an identifier in the scope AST refers to. */
+export function bindingOf(analysis: Analysis, node: Node | null | undefined) {
+  return analysis.references.get(node)?.resolved;
+}
+
+/** Whether `node` names one of the Vue APIs `names`, imported from Vue or left unbound. */
+export function vueFunction(
+  analysis: Analysis,
+  node: Node | null | undefined,
+  names: string[],
+): boolean {
   const namespace = node?.type === "MemberExpression";
-  const name = namespace ? (node.computed ? node.property.value : node.property.name) : node?.name;
   const target = namespace ? node.object : node;
   if (target?.type !== "Identifier") return false;
-  const variable = analysis.references.get(target)?.resolved;
-  if (!variable) return !namespace && names.includes(name);
+  const name = namespace ? memberName(node) : target.name;
+  const has = name !== undefined && names.includes(name);
+  const variable = bindingOf(analysis, target);
+  if (!variable) return !namespace && has;
   return variable.defs.some((definition) => {
+    if (definition.type !== "ImportBinding") return false;
+    const declaration = scopeNode(definition.parent);
     if (
-      definition.type !== "ImportBinding" ||
-      definition.parent.type !== "ImportDeclaration" ||
-      definition.parent.importKind === "type" ||
-      (definition.parent.source.value !== "vue" &&
-        !(
-          analysis.ctx.project.framework === "nuxt" && definition.parent.source.value === "#imports"
-        ))
+      declaration.type !== "ImportDeclaration" ||
+      declaration.importKind === "type" ||
+      (declaration.source.value !== "vue" &&
+        !(analysis.ctx.project.framework === "nuxt" && declaration.source.value === "#imports"))
     )
       return false;
-    return namespace
-      ? definition.node.type === "ImportNamespaceSpecifier" && names.includes(name)
-      : definition.node.type === "ImportSpecifier" &&
-          definition.node.importKind !== "type" &&
-          names.includes(
-            definition.node.imported.type === "Identifier"
-              ? definition.node.imported.name
-              : String(definition.node.imported.value),
-          );
+    const specifier = scopeNode(definition.node);
+    if (namespace) return specifier.type === "ImportNamespaceSpecifier" && has;
+    if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") return false;
+    const imported = propertyName(specifier.imported);
+    return imported !== undefined && names.includes(imported);
   });
 }

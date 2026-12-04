@@ -1,9 +1,9 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../../core/index.js";
 import { fileScriptScope, scriptMayName } from "../../../../../core/internal/script-scope.js";
 import { createRule, isNuxtVueRuntimePath, namePattern, report } from "../shared.js";
-import { type Analysis, vueFunction } from "./analysis.js";
+import { isFunctionNode, scopeProgram, type Node } from "../../../../../core/ast.js";
+import { type Analysis, childNodes, vueFunction } from "./analysis.js";
 import { measuresAcrossFlush } from "./dom-reads.js";
 import { scan } from "./flush-scan.js";
 import { templateRefsUnderVIf } from "./template-refs.js";
@@ -27,7 +27,7 @@ export const requirePostFlushForDomWatch = createRule({
     if (!scriptMayName(ctx, WATCH_NAMES)) return;
     let unsafeWatchers: Map<number, EarlyRead> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const read = (unsafeWatchers ??= watchersWithEarlyDomReads(ctx)).get(node.start);
         if (!read) return;
         report(
@@ -54,7 +54,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
   const scope = fileScriptScope(ctx);
   if (!scope) return new Map();
   try {
-    const { ast } = scope;
+    // Boundary: SfcHandle types the compiler-sfc descriptor as unknown.
     const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
     const analysis: Analysis = {
       ctx,
@@ -75,39 +75,42 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
           ),
       ),
       watchedPaths: new Set<string>(),
-      reactiveSources: new Map<string, { object: AnyNode; depth: number }>(),
+      reactiveSources: new Map(),
       earlyTemplateRef: undefined,
-      earlyDomReads: new Set<AnyNode>(),
-      lateDomReads: new Set<AnyNode>(),
+      earlyDomReads: new Set(),
+      lateDomReads: new Set(),
     };
     const result = new Map<number, EarlyRead>();
-    const visit = (node: AnyNode) => {
-      if (!node?.type) return;
+    const visit = (node: Node) => {
       if (node.type === "CallExpression" && vueFunction(analysis, node.callee, ["watch"])) {
-        const callback = node.arguments[1];
-        analysis.watchedPaths.clear();
-        analysis.reactiveSources.clear();
-        if (analysis.vIfRefs.size) collectSource(analysis, node.arguments[0], node.arguments[2]);
-        analysis.earlyTemplateRef = undefined;
-        analysis.earlyDomReads.clear();
-        analysis.lateDomReads.clear();
+        const [source, callback, options] = [0, 1, 2].map((index) => node.arguments.at(index));
+        startWatcher(analysis);
+        if (analysis.vIfRefs.size) collectSource(analysis, source, options);
         if (
-          callback?.body &&
-          !hasPostFlush(node.arguments[2]) &&
+          // Scans any callback with a body: a function or a class.
+          (isFunctionNode(callback) || callback?.type === "ClassExpression") &&
+          callback.body &&
+          !hasPostFlush(options) &&
           scan(analysis, callback.body).found &&
           (analysis.earlyTemplateRef || !measuresAcrossFlush(analysis, callback.body))
         )
-          result.set(node.range[0], { templateRef: analysis.earlyTemplateRef });
+          result.set(node.start, { templateRef: analysis.earlyTemplateRef });
       }
-      for (const key of analysis.visitorKeys[node.type] ?? []) {
-        const value = node[key];
-        if (Array.isArray(value)) value.forEach(visit);
-        else visit(value);
-      }
+      for (const child of childNodes(analysis, node)) visit(child);
     };
-    visit(ast);
+    visit(scopeProgram(scope));
     return result;
   } catch {
+    // A script shape the analysis cannot follow reports nothing rather than failing the file.
     return new Map();
   }
+}
+
+/** Forgets what the previous watcher's source and callback read. */
+function startWatcher(analysis: Analysis) {
+  analysis.watchedPaths.clear();
+  analysis.reactiveSources.clear();
+  analysis.earlyTemplateRef = undefined;
+  analysis.earlyDomReads.clear();
+  analysis.lateDomReads.clear();
 }

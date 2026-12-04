@@ -1,15 +1,10 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
-import type {
-  RuleContext,
-  TemplateElementNode,
-  TemplateParentNode,
-} from "../../../../../core/index.js";
+import type { RuleContext, TemplateParentNode } from "../../../../../core/index.js";
 import {
   templateDirectiveBindings,
   templateExpressionReferences,
   TemplateNodeType,
 } from "../../../../../core/rule-authoring.js";
-import { parentOf } from "../../../../../core/ast.js";
+import { parentOf, type Node } from "../../../../../core/ast.js";
 import { pathKey, staticPath } from "./paths.js";
 
 export type ConditionPaths = Map<string, { name: string; parts: string[] }>;
@@ -19,9 +14,8 @@ export function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPat
   const root = ctx.file.templateAst;
   if (!root) return refs;
   const walk = (node: TemplateParentNode, conditions: ConditionPaths, aliases: Set<string>) => {
-    for (const child of node.children ?? []) {
-      if (child.type !== TemplateNodeType.ELEMENT) continue;
-      const element = child as TemplateElementNode;
+    for (const element of node.children) {
+      if (element.type !== TemplateNodeType.ELEMENT) continue;
       const local = new Set(aliases);
       for (const prop of element.props) {
         if (prop.type === TemplateNodeType.DIRECTIVE)
@@ -36,12 +30,13 @@ export function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPat
         scoped = new Map(scoped);
         for (const { id, mode } of templateExpressionReferences(expression)) {
           if (mode === "w" || local.has(id.name)) continue;
-          let member: AnyNode = id;
-          while (
-            parentOf(member)?.type === "MemberExpression" &&
-            parentOf(member).object === member
+          let member: Node = id;
+          for (
+            let parent = parentOf(member);
+            parent?.type === "MemberExpression" && parent.object === member;
+            parent = parentOf(member)
           )
-            member = parentOf(member);
+            member = parent;
           const path = staticPath(member);
           if (path) scoped.set(pathKey(id.name, path.parts), { name: id.name, parts: path.parts });
         }

@@ -1,12 +1,21 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
-import { scopeNode } from "../../../../../core/ast.js";
+import { isFunctionNode, scopeNode, type Node } from "../../../../../core/ast.js";
 import { unwrapTs } from "../vue-api.js";
-import { type Analysis, vueFunction } from "./analysis.js";
-import { FUNCTION_TYPES } from "./flush-waits.js";
-import { pathKey, staticPath, staticProperty } from "./paths.js";
+import { type Analysis, bindingOf, childNodes, vueFunction } from "./analysis.js";
+import { literalKey, pathKey, staticPath, staticProperty } from "./paths.js";
 
-function tracksReactivePath(analysis: Analysis, object: AnyNode, parts: string[]): boolean {
+/** The initializer of a variable definition's declarator, if it has one. */
+function declaredInit(definitionNode: { type: string } | undefined) {
+  const declarator = scopeNode(definitionNode);
+  return declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
+}
+
+function tracksReactivePath(
+  analysis: Analysis,
+  source: Node | null | undefined,
+  parts: string[],
+): boolean {
   let shallow = false;
+  let object = source;
   for (const part of parts) {
     object = unwrapTs(object);
     if (
@@ -14,7 +23,7 @@ function tracksReactivePath(analysis: Analysis, object: AnyNode, parts: string[]
       vueFunction(analysis, object.callee, ["shallowReactive", "reactive"])
     ) {
       shallow = vueFunction(analysis, object.callee, ["shallowReactive"]);
-      object = unwrapTs(object.arguments[0]);
+      object = unwrapTs(object.arguments.at(0));
     } else if (shallow) {
       return false;
     }
@@ -24,27 +33,24 @@ function tracksReactivePath(analysis: Analysis, object: AnyNode, parts: string[]
   return true;
 }
 
+/** Records the setup bindings and reactive objects a `watch` source reads. */
 export function collectSource(
   analysis: Analysis,
-  node: AnyNode,
-  options: AnyNode,
+  node: Node | null | undefined,
+  options: Node | undefined,
   getter = false,
   multi = false,
 ) {
-  if (!node?.type) return;
+  if (!node) return;
   const path = staticPath(node);
   if (path) {
     const reference = analysis.references.get(path.root);
     const binding = reference?.resolved;
     if (reference?.isRead() && binding && analysis.setupBindings.has(binding)) {
-      const declaration = binding.defs[0]?.node;
-      const init =
-        declaration?.type === "VariableDeclarator"
-          ? unwrapTs(scopeNode(declaration.init))
-          : undefined;
+      const init = unwrapTs(declaredInit(binding.defs.at(0)?.node));
       const unwrapped =
         getter &&
-        path.parts[0] === "value" &&
+        path.parts.at(0) === "value" &&
         init?.type === "CallExpression" &&
         vueFunction(analysis, init.callee, ["ref", "shallowRef", "computed"]);
       if (getter || path.parts.length === 0)
@@ -58,7 +64,7 @@ export function collectSource(
         vueFunction(analysis, init.callee, ["reactive"]) &&
         !binding.references.some((reference) => reference.isWrite() && !reference.init)
       ) {
-        const object = unwrapTs(init.arguments[0]);
+        const object = unwrapTs(init.arguments.at(0));
         const shallow =
           object?.type === "CallExpression" &&
           vueFunction(analysis, object.callee, ["shallowReactive"]);
@@ -71,36 +77,36 @@ export function collectSource(
     return;
   }
   if (node.type === "MemberExpression") return;
-  if (FUNCTION_TYPES.includes(node.type)) {
+  if (isFunctionNode(node)) {
     if (!getter) collectSource(analysis, node.body, options, true);
     return;
   }
   if (!getter && node.type !== "ArrayExpression") return;
-  for (const key of analysis.visitorKeys[node.type] ?? []) {
-    const children = Array.isArray(node[key]) ? node[key] : [node[key]];
-    for (const child of children) collectSource(analysis, child, options, getter, !getter);
-  }
+  for (const child of childNodes(analysis, node))
+    collectSource(analysis, child, options, getter, !getter);
 }
 
-export function watchedTemplateRef(analysis: Analysis, node: AnyNode): string | undefined {
+/** The template ref `node` (`box.value`) reads when its element sits under a watched `v-if`. */
+export function watchedTemplateRef(analysis: Analysis, node: Node): string | undefined {
   if (analysis.vIfRefs.size === 0 || node.type !== "MemberExpression") return;
-  if (staticProperty(node) !== "value" || node.object.type !== "Identifier") return;
-  const binding = analysis.references.get(node.object)?.resolved;
+  const { object } = node;
+  if (staticProperty(node) !== "value" || object.type !== "Identifier") return;
+  const binding = bindingOf(analysis, object);
   if (
     !binding ||
     !analysis.setupBindings.has(binding) ||
     binding.references.some((ref) => ref.isWrite() && !ref.init)
   )
     return;
-  const declarator = binding.defs[0]?.node;
-  const init = declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
+  const init = declaredInit(binding.defs.at(0)?.node);
   if (init?.type !== "CallExpression") return;
+  const argument = init.arguments.at(0);
   const refName = vueFunction(analysis, init.callee, ["useTemplateRef"])
-    ? init.arguments[0]?.type === "Literal" && typeof init.arguments[0].value === "string"
-      ? init.arguments[0].value
+    ? argument?.type === "Literal" && typeof argument.value === "string"
+      ? argument.value
       : undefined
     : vueFunction(analysis, init.callee, ["ref", "shallowRef"])
-      ? node.object.name
+      ? object.name
       : undefined;
   const conditions = refName ? analysis.vIfRefs.get(refName) : undefined;
   if (!conditions) return;
@@ -110,17 +116,18 @@ export function watchedTemplateRef(analysis: Analysis, node: AnyNode): string | 
       analysis.watchedPaths.has(key) ||
       (source && parts.length <= source.depth && tracksReactivePath(analysis, source.object, parts))
     )
-      return node.object.name;
+      return object.name;
   }
 }
 
-function literalEntry(object: AnyNode, name: string): AnyNode {
+/** The value `object` (an array or object literal) holds at key `name`, when it is static. */
+function literalEntry(object: Node | null | undefined, name: string): Node | null | undefined {
   if (object?.type === "ArrayExpression") {
     if (!/^(?:0|[1-9]\d*)$/.test(name)) return;
     const index = Number(name);
     if (index >= object.elements.length) return;
     for (let offset = 0; offset <= index; offset++) {
-      const element = object.elements[offset];
+      const element = object.elements.at(offset);
       if (element?.type === "SpreadElement") return;
       if (offset === index) return element;
     }
@@ -128,18 +135,17 @@ function literalEntry(object: AnyNode, name: string): AnyNode {
   }
   if (object?.type !== "ObjectExpression") return;
   for (let index = object.properties.length - 1; index >= 0; index--) {
-    const property = object.properties[index];
-    if (property.type !== "Property" || (property.computed && property.key.type !== "Literal"))
+    const property = object.properties.at(index);
+    if (property?.type !== "Property" || (property.computed && property.key.type !== "Literal"))
       return;
-    const key = property.key.type === "Identifier" ? property.key.name : property.key.value;
-    if (String(key) === name)
+    if (String(literalKey(property)) === name)
       return property.kind === "init" && (name !== "__proto__" || property.computed)
         ? property.value
         : undefined;
   }
 }
 
-function reactiveWatchDepth(options: AnyNode, multi: boolean, shallow: boolean): number {
+function reactiveWatchDepth(options: Node | undefined, multi: boolean, shallow: boolean): number {
   const defaultDepth = shallow ? 1 : Infinity;
   if (!options) return defaultDepth;
   if (options.type !== "ObjectExpression") return 0;
@@ -147,10 +153,7 @@ function reactiveWatchDepth(options: AnyNode, multi: boolean, shallow: boolean):
   for (const property of options.properties) {
     if (property.type === "SpreadElement" || (property.computed && property.key.type !== "Literal"))
       depth = 0;
-    else if (
-      (property.computed ? property.key.value : (property.key.name ?? property.key.value)) ===
-      "deep"
-    ) {
+    else if (literalKey(property) === "deep") {
       const value = property.value.type === "Literal" ? property.value.value : undefined;
       if (value === true) depth = Infinity;
       else if (value === false || value === 0) depth = 1;
@@ -160,15 +163,12 @@ function reactiveWatchDepth(options: AnyNode, multi: boolean, shallow: boolean):
   return depth;
 }
 
-export function hasPostFlush(options: AnyNode): boolean {
+export function hasPostFlush(options: Node | undefined): boolean {
   if (options?.type !== "ObjectExpression") return false;
   let post = false;
   for (const property of options.properties) {
     if (property.type === "SpreadElement") post = false;
-    else if (
-      (property.computed ? property.key.value : (property.key.name ?? property.key.value)) ===
-      "flush"
-    )
+    else if (literalKey(property) === "flush")
       post = property.value.type === "Literal" && property.value.value === "post";
     else if (property.computed && property.key.type !== "Literal") post = false;
   }

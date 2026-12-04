@@ -87,6 +87,8 @@ export default defineConfig({
           "src/rule-packs/vue/rules/vue/{require-use-prefix,resource-cleanup-evidence,ssr-values}/*.ts",
           "src/rule-packs/vue/rules/vue/{component-state,component-usage,data-allow-mismatch-surgical,define-props-watch-getter,first-render,html-button-has-type,html-nesting,i18n,i18n-imports,i18n-locales,i18n-usage,index}.ts",
           "src/rule-packs/vue/rules/vue/html-source/*.ts",
+          "src/rule-packs/vue/rules/vue/{no-setup-state-from-browser-read,no-shallow-ref-deep-mutation,no-unpassed-props,no-unused-props,no-useless-template-attributes,no-v-if-with-v-for,no-watch-use-attrs,prefer-composable-ref-return,prefer-computed-over-watch-assign,prefer-define-model,prefer-props-destructure-defaults,prefer-same-name-prop-shorthand,prefer-stable-list-props,prefer-true-attribute-shorthand,prefer-type-props,prefer-use-event-listener,prefer-use-id-for-stable-ids,prefer-use-template-ref,require-lifecycle-cleanup,require-toggle-inside-transition}.ts",
+          "src/rule-packs/vue/rules/vue/{require-explicit-emits,require-post-flush-for-dom-watch}/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",
