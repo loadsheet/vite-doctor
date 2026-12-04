@@ -3,7 +3,9 @@ import { isClientPluginRegistration } from "./client-only-files.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- uses the authored source boundary; routing Rules disable caching.
 import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
-import { walkScriptLocal, type AnyNode } from "../../../../core/rule-authoring.js";
+import { walkScriptLocal } from "../../../../core/rule-authoring.js";
+import type { Program } from "oxc-parser";
+import { isNodeOf } from "../../../../core/ast.js";
 import { dirname, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
@@ -257,36 +259,45 @@ async function createsVueRouter(ctx: RuleContext): Promise<boolean> {
     const ast = entry.path.endsWith(".vue")
       ? (await parseSfcFile(entry.path, text)).getScriptAst()
       : parseScript(entry.path, text);
-    if (!ast) continue;
+    if (!isNodeOf(ast, "Program")) continue;
     const bindings = new Set<string>();
-    for (const node of (ast.body ?? []) as AnyNode[]) {
+    for (const node of ast.body) {
       if (
         node.type !== "ImportDeclaration" ||
-        node.source?.value !== "vue-router" ||
+        node.source.value !== "vue-router" ||
         node.importKind === "type"
       )
         continue;
-      for (const specifier of node.specifiers ?? []) {
-        if (specifier.importKind !== "type" && specifier.imported?.name === "createRouter")
+      for (const specifier of node.specifiers) {
+        if (
+          specifier.type === "ImportSpecifier" &&
+          specifier.importKind !== "type" &&
+          specifier.imported.type === "Identifier" &&
+          specifier.imported.name === "createRouter"
+        )
           bindings.add(specifier.local.name);
       }
     }
-    let found = false;
-    walkScriptLocal(ast, (node) => {
-      if (
-        node.type === "CallExpression" &&
-        node.callee?.type === "Identifier" &&
-        bindings.has(node.callee.name)
-      )
-        found = true;
-    });
-    if (found) {
+    if (callsAny(ast, bindings)) {
       ctx.cache.set(key, true);
       return true;
     }
   }
   ctx.cache.set(key, false);
   return false;
+}
+
+function callsAny(ast: Program, names: ReadonlySet<string>): boolean {
+  let found = false;
+  walkScriptLocal(ast, (node) => {
+    if (
+      node.type === "CallExpression" &&
+      node.callee.type === "Identifier" &&
+      names.has(node.callee.name)
+    )
+      found = true;
+  });
+  return found;
 }
 
 function owningNuxtAppSource(ctx: RuleContext, file: string) {
@@ -357,7 +368,7 @@ function isRuntimeAppPath(source: NuxtAppSource, file: string, appPath: string) 
   return !!first && NUXT_APP_DIRS.has(first);
 }
 
-function isInside(file: string, dir: string) {
+export function isInside(file: string, dir: string) {
   return file === dir || file.startsWith(`${dir}/`);
 }
 
