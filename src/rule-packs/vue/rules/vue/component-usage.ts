@@ -1,4 +1,4 @@
-import { camelize } from "../../../../core/internal/component-facts.js";
+import { camelize, pascalCase } from "../../../../core/internal/component-facts.js";
 import { dirname, join } from "pathe";
 import type {
   ComponentFacts,
@@ -14,8 +14,7 @@ const MEMBER = /^([A-Za-z_$][\w$]*)\??\.([A-Za-z_$][\w$]*)$/;
 /** Vue's prop name normalization: `active-id` and `activeId` name the same prop. */
 export function displayName(node: ComponentNode): string {
   const base = node.relativePath
-    .split("/")
-    .pop()!
+    .slice(node.relativePath.lastIndexOf("/") + 1)
     .replace(/(?:\.(?:client|server))?(?:\.(?:global|island))*\.vue$/, "");
   return base === "index" ? (node.relativePath.split("/").at(-2) ?? base) : base;
 }
@@ -36,7 +35,7 @@ export function propReference(facts: ComponentFacts, expression: string): string
   const [, object, property] = member;
   const viaProps =
     object === "$props" || (facts.propsBinding !== undefined && object === facts.propsBinding);
-  return viaProps && declared.has(property!) ? property : undefined;
+  return viaProps && declared.has(property) ? property : undefined;
 }
 
 export function isPropsObject(facts: ComponentFacts, expression: string): boolean {
@@ -61,11 +60,13 @@ export function reemittedEvent(
   if (arrow) {
     rest = Boolean(arrow[1]);
     parameter = arrow[2];
-    body = arrow[3]!.trim();
+    body = arrow[3].trim();
   }
   const call = body.match(EMIT_CALL);
   if (!call) return undefined;
-  const [, callee, , event, spread, argument] = call;
+  const [, callee, , event, spread] = call;
+  // The forwarded argument is optional in EMIT_CALL.
+  const argument = call.at(5);
   if (callee !== "$emit" && callee !== facts.emitBinding) return undefined;
   if (argument !== undefined) {
     const forwards = arrow
@@ -73,7 +74,7 @@ export function reemittedEvent(
       : argument === "$event" && !spread;
     if (!forwards) return undefined;
   } else if (arrow && parameter) return undefined;
-  return facts.emits?.includes(event!) ? event : undefined;
+  return facts.emits?.includes(event) ? event : undefined;
 }
 
 /** Props a usage passes, camelized: static attributes, bindings, and `v-model` props. */
@@ -96,8 +97,9 @@ export function isPackageComponent(ctx: RuleContext, file: string): boolean {
   for (;;) {
     const manifest = ctx.fs.readJson(join(directory, "package.json"));
     if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
-      const fields = manifest as Record<string, unknown>;
-      return ["exports", "main", "module"].some((field) => fields[field] !== undefined);
+      return ["exports", "main", "module"].some(
+        (field) => Reflect.get(manifest, field) !== undefined,
+      );
     }
     const parent = dirname(directory);
     if (parent === directory || !directory.startsWith(ctx.project.root)) return false;
@@ -107,7 +109,7 @@ export function isPackageComponent(ctx: RuleContext, file: string): boolean {
 
 /** Unresolved tags, PascalCase without a Nuxt `Lazy` prefix. */
 export function unresolvedTagNames(graph: ComponentUsageGraph): Set<string> {
-  return new Set(graph.unresolved.map((edge) => pascalCase(edge.usage.tag)));
+  return new Set(graph.unresolved.map((edge) => componentName(edge.usage.tag)));
 }
 
 /**
@@ -115,12 +117,12 @@ export function unresolvedTagNames(graph: ComponentUsageGraph): Set<string> {
  * as a global registration or a Nuxt directory-prefixed auto-import.
  */
 export function mayRenderUnresolved(node: ComponentNode, unresolved: Set<string>): boolean {
-  const name = pascalCase(displayName(node));
+  const name = componentName(displayName(node));
   for (const tag of unresolved) if (tag.endsWith(name)) return true;
   return false;
 }
 
-function pascalCase(tag: string): string {
-  const camel = camelize(tag);
-  return (camel.charAt(0).toUpperCase() + camel.slice(1)).replace(/^Lazy(?=[A-Z])/, "");
+/** The component name a tag renders: PascalCase without a Nuxt `Lazy` prefix. */
+export function componentName(tag: string): string {
+  return pascalCase(tag).replace(/^Lazy(?=[A-Z])/, "");
 }
