@@ -105,437 +105,22 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       earlyDomReads: new Set<AnyNode>(),
       lateDomReads: new Set<AnyNode>(),
     };
-    const vueFunction = (node: AnyNode, names: string[]): boolean => {
-      const namespace = node?.type === "MemberExpression";
-      const name = namespace
-        ? node.computed
-          ? node.property.value
-          : node.property.name
-        : node?.name;
-      const target = namespace ? node.object : node;
-      if (target?.type !== "Identifier") return false;
-      const variable = analysis.references.get(target)?.resolved;
-      if (!variable) return !namespace && names.includes(name);
-      return variable.defs.some((definition) => {
-        if (
-          definition.type !== "ImportBinding" ||
-          definition.parent.type !== "ImportDeclaration" ||
-          definition.parent.importKind === "type" ||
-          (definition.parent.source.value !== "vue" &&
-            !(
-              analysis.ctx.project.framework === "nuxt" &&
-              definition.parent.source.value === "#imports"
-            ))
-        )
-          return false;
-        return namespace
-          ? definition.node.type === "ImportNamespaceSpecifier" && names.includes(name)
-          : definition.node.type === "ImportSpecifier" &&
-              definition.node.importKind !== "type" &&
-              names.includes(
-                definition.node.imported.type === "Identifier"
-                  ? definition.node.imported.name
-                  : String(definition.node.imported.value),
-              );
-      });
-    };
-    type FlushState = {
-      ready: boolean;
-      found: boolean;
-      continues: boolean;
-      breaks: boolean;
-      breakReady: boolean;
-      abruptReady: boolean;
-      loopContinues: boolean;
-      continueReady: boolean;
-    };
-    const scan = (node: AnyNode, ready = false, parent?: AnyNode): FlushState => {
-      const state = {
-        ready,
-        found: false,
-        continues: true,
-        breaks: false,
-        breakReady: true,
-        abruptReady: true,
-        loopContinues: false,
-        continueReady: true,
-      };
-      if (
-        !node?.type ||
-        ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
-      )
-        return state;
-      if (node.type === "AwaitExpression") {
-        const argument = scan(node.argument, ready, node);
-        return { ...argument, ready: argument.ready || waitsForFlush(node.argument) };
-      }
-      if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-        const condition = scan(node.test, ready, node);
-        if (node.test.type === "Literal" && typeof node.test.value === "boolean") {
-          const branch = scan(
-            node.test.value ? node.consequent : node.alternate,
-            condition.ready,
-            node,
-          );
-          return { ...branch, found: condition.found || branch.found };
-        }
-        const consequent = scan(node.consequent, condition.ready, node);
-        const alternate = scan(node.alternate, condition.ready, node);
-        return {
-          ready:
-            (!consequent.continues || consequent.ready) &&
-            (!alternate.continues || alternate.ready),
-          found: condition.found || consequent.found || alternate.found,
-          continues: consequent.continues || alternate.continues,
-          breaks: consequent.breaks || alternate.breaks,
-          breakReady: consequent.breakReady && alternate.breakReady,
-          abruptReady: consequent.abruptReady && alternate.abruptReady,
-          loopContinues: consequent.loopContinues || alternate.loopContinues,
-          continueReady: consequent.continueReady && alternate.continueReady,
-        };
-      }
-      if (node.type === "LogicalExpression") {
-        const left = scan(node.left, ready, node);
-        if (node.left.type === "Literal") {
-          const value = node.left.value;
-          const entersRight =
-            node.operator === "&&"
-              ? Boolean(value)
-              : node.operator === "||"
-                ? !value
-                : value == null;
-          if (!entersRight) return left;
-          const right = scan(node.right, left.ready, node);
-          return { ...right, found: left.found || right.found };
-        }
-        const right = scan(node.right, left.ready, node);
-        return { ...left, found: left.found || right.found };
-      }
-      if (node.type === "ForStatement" || node.type === "WhileStatement") {
-        const initializer = scan(node.init, ready, node);
-        const condition = scan(node.test, initializer.ready, node);
-        const body = scan(node.body, condition.ready, node);
-        const update = body.continues ? scan(node.update, body.ready, node) : body;
-        return {
-          ready: condition.ready,
-          found: initializer.found || condition.found || body.found || update.found,
-          continues: true,
-          breaks: false,
-          breakReady: true,
-          abruptReady: body.abruptReady && condition.abruptReady && update.abruptReady,
-          loopContinues: false,
-          continueReady: true,
-        };
-      }
-      if (node.type === "DoWhileStatement") {
-        const body = scan(node.body, ready, node);
-        const reachesCondition = body.continues || body.loopContinues;
-        const condition = reachesCondition
-          ? scan(node.test, (!body.continues || body.ready) && body.continueReady, node)
-          : body;
-        return {
-          ready: (!reachesCondition || condition.ready) && body.breakReady,
-          found: body.found || condition.found,
-          continues: reachesCondition || body.breaks,
-          breaks: false,
-          breakReady: true,
-          abruptReady: body.abruptReady && condition.abruptReady,
-          loopContinues: false,
-          continueReady: true,
-        };
-      }
-      if (node.type === "SwitchStatement") {
-        const discriminant = scan(node.discriminant, ready, node);
-        const result = { ...discriminant, ready: true, continues: false };
-        const cases = node.cases as AnyNode[];
-        for (let start = 0; start < cases.length; start++) {
-          let pathReady = discriminant.ready;
-          for (let index = start; index < cases.length; index++) {
-            const branch = cases[index];
-            const test = scan(branch.test, discriminant.ready, branch);
-            const path = scan(
-              { type: "BlockStatement", body: branch.consequent },
-              pathReady,
-              branch,
-            );
-            result.found ||= test.found || path.found;
-            result.abruptReady &&= path.abruptReady;
-            result.loopContinues ||= path.loopContinues;
-            result.continueReady &&= path.continueReady;
-            if (path.breaks) {
-              result.continues = true;
-              result.ready &&= path.breakReady;
-            }
-            if (!path.continues) break;
-            pathReady = path.ready;
-            if (index === cases.length - 1) {
-              result.continues = true;
-              result.ready &&= pathReady;
-            }
-          }
-        }
-        if (!cases.some((branch) => !branch.test)) {
-          result.continues = true;
-          result.ready &&= discriminant.ready;
-        }
-        return result;
-      }
-      if (node.type === "TryStatement") {
-        const block = scan(node.block, ready, node);
-        const handler = node.handler ? scan(node.handler, ready, node) : block;
-        const normalReady =
-          (!block.continues || block.ready) && (!handler.continues || handler.ready);
-        const finalizer = scan(
-          node.finalizer,
-          normalReady &&
-            block.abruptReady &&
-            handler.abruptReady &&
-            block.breakReady &&
-            handler.breakReady &&
-            block.continueReady &&
-            handler.continueReady,
-          node,
-        );
-        const normalFinalizer = scan(node.finalizer, normalReady, node);
-        return {
-          ready: normalFinalizer.ready,
-          found: block.found || handler.found || finalizer.found,
-          continues: finalizer.continues && (block.continues || handler.continues),
-          breaks: finalizer.breaks || (finalizer.continues && (block.breaks || handler.breaks)),
-          breakReady:
-            finalizer.breakReady &&
-            scan(node.finalizer, block.breakReady && handler.breakReady, node).ready,
-          abruptReady:
-            finalizer.abruptReady &&
-            scan(node.finalizer, block.abruptReady && handler.abruptReady, node).ready,
-          loopContinues:
-            finalizer.loopContinues ||
-            (finalizer.continues && (block.loopContinues || handler.loopContinues)),
-          continueReady:
-            finalizer.continueReady &&
-            scan(node.finalizer, block.continueReady && handler.continueReady, node).ready,
-        };
-      }
-      for (const key of analysis.visitorKeys[node.type] ?? []) {
-        const children = Array.isArray(node[key]) ? node[key] : [node[key]];
-        for (const child of children) {
-          if (!state.continues) break;
-          const next = scan(child, state.ready, node);
-          state.ready = next.ready;
-          state.found ||= next.found;
-          state.continues = next.continues;
-          state.breaks ||= next.breaks;
-          state.breakReady &&= next.breakReady;
-          state.abruptReady &&= next.abruptReady;
-          state.loopContinues ||= next.loopContinues;
-          state.continueReady &&= next.continueReady;
-        }
-      }
-      if (!state.ready) {
-        const templateRef = watchedTemplateRef(node);
-        if (templateRef) analysis.earlyTemplateRef ??= templateRef;
-        if (isDomRead(node, parent)) analysis.earlyDomReads.add(node);
-        if (templateRef || analysis.earlyDomReads.has(node)) state.found = true;
-      } else if (isDomRead(node, parent)) {
-        analysis.lateDomReads.add(node);
-      }
-      if (
-        ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
-          node.type,
-        )
-      )
-        state.continues = false;
-      if (node.type === "BreakStatement") {
-        state.breaks = true;
-        state.breakReady = state.ready;
-      }
-      if (node.type === "ContinueStatement") {
-        state.loopContinues = true;
-        state.continueReady = state.ready;
-      }
-      if (["ReturnStatement", "ThrowStatement"].includes(node.type))
-        state.abruptReady = state.ready;
-      if (
-        ["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement"].includes(node.type)
-      )
-        return {
-          ...state,
-          ready,
-          continues: true,
-          breaks: false,
-          breakReady: true,
-          loopContinues: false,
-          continueReady: true,
-        };
-      return state;
-    };
-    const waitsForFlush = (node: AnyNode): boolean =>
-      (node?.type === "CallExpression" && vueFunction(node.callee, ["nextTick"])) ||
-      isTimerPromise(node, (identifier) => analysis.references.get(identifier)?.resolved);
-    const measuresAcrossFlush = (body: AnyNode): boolean => {
-      if (body.type !== "BlockStatement" || analysis.earlyDomReads.size === 0) return false;
-      const statements: AnyNode[] = body.body;
-      const flush = statements.findIndex(
-        ({ expression }) =>
-          expression?.type === "AwaitExpression" && waitsForFlush(expression.argument),
-      );
-      if (flush === -1) return false;
-      const bindingOf = (node: AnyNode) => analysis.references.get(node)?.resolved;
-      const captures = statements.map(measurementCapture);
-      return [...analysis.earlyDomReads].every((read) => {
-        const index = captures.findIndex((capture) => capture?.read === read);
-        if (index < 0 || index >= flush) return false;
-        const before = captures[index]!;
-        const binding = bindingOf(before.target.root);
-        if (
-          !binding ||
-          binding.references.some((reference) => reference.isWrite() && !reference.init)
-        )
-          return false;
-        return captures.some((after, afterIndex) => {
-          if (
-            !after ||
-            afterIndex <= flush ||
-            !analysis.lateDomReads.has(after.read) ||
-            before.metric !== after.metric
-          )
-            return false;
-          const between = statements.slice(index + 1, afterIndex);
-          if (
-            !between.every(
-              (statement) =>
-                statement.type === "VariableDeclaration" ||
-                statement.type === "ExpressionStatement",
-            )
-          )
-            return false;
-          if (binding === bindingOf(after.target.root) && before.target.path === after.target.path)
-            return true;
-          return (
-            before.metric === "rect.height" &&
-            before.target.path === "[]" &&
-            statements
-              .slice(index + 1, flush)
-              .some((statement) => pinsMeasuredHeight(statement, before, bindingOf))
-          );
-        });
-      });
-    };
-    const tracksReactivePath = (object: AnyNode, parts: string[]): boolean => {
-      let shallow = false;
-      for (const part of parts) {
-        object = unwrapTs(object);
-        if (
-          object?.type === "CallExpression" &&
-          vueFunction(object.callee, ["shallowReactive", "reactive"])
-        ) {
-          shallow = vueFunction(object.callee, ["shallowReactive"]);
-          object = unwrapTs(object.arguments[0]);
-        } else if (shallow) {
-          return false;
-        }
-        object = literalEntry(object, part);
-        if (!object) return false;
-      }
-      return true;
-    };
-    const collectSource = (node: AnyNode, options: AnyNode, getter = false, multi = false) => {
-      if (!node?.type) return;
-      const path = staticPath(node);
-      if (path) {
-        const reference = analysis.references.get(path.root);
-        const binding = reference?.resolved;
-        if (reference?.isRead() && binding && analysis.setupBindings.has(binding)) {
-          const declaration = binding.defs[0]?.node;
-          const init =
-            declaration?.type === "VariableDeclarator"
-              ? unwrapTs(scopeNode(declaration.init))
-              : undefined;
-          const unwrapped =
-            getter &&
-            path.parts[0] === "value" &&
-            init?.type === "CallExpression" &&
-            vueFunction(init.callee, ["ref", "shallowRef", "computed"]);
-          if (getter || path.parts.length === 0)
-            analysis.watchedPaths.add(
-              pathKey(binding.name, unwrapped ? path.parts.slice(1) : path.parts),
-            );
-          if (
-            !getter &&
-            path.parts.length === 0 &&
-            init?.type === "CallExpression" &&
-            vueFunction(init.callee, ["reactive"]) &&
-            !binding.references.some((reference) => reference.isWrite() && !reference.init)
-          ) {
-            const object = unwrapTs(init.arguments[0]);
-            const shallow =
-              object?.type === "CallExpression" && vueFunction(object.callee, ["shallowReactive"]);
-            analysis.reactiveSources.set(binding.name, {
-              object,
-              depth: reactiveWatchDepth(options, multi, shallow),
-            });
-          }
-        }
-        return;
-      }
-      if (node.type === "MemberExpression") return;
-      if (FUNCTION_TYPES.includes(node.type)) {
-        if (!getter) collectSource(node.body, options, true);
-        return;
-      }
-      if (!getter && node.type !== "ArrayExpression") return;
-      for (const key of analysis.visitorKeys[node.type] ?? []) {
-        const children = Array.isArray(node[key]) ? node[key] : [node[key]];
-        for (const child of children) collectSource(child, options, getter, !getter);
-      }
-    };
-    const watchedTemplateRef = (node: AnyNode): string | undefined => {
-      if (analysis.vIfRefs.size === 0 || node.type !== "MemberExpression") return;
-      if (staticProperty(node) !== "value" || node.object.type !== "Identifier") return;
-      const binding = analysis.references.get(node.object)?.resolved;
-      if (
-        !binding ||
-        !analysis.setupBindings.has(binding) ||
-        binding.references.some((ref) => ref.isWrite() && !ref.init)
-      )
-        return;
-      const declarator = binding.defs[0]?.node;
-      const init = declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
-      if (init?.type !== "CallExpression") return;
-      const refName = vueFunction(init.callee, ["useTemplateRef"])
-        ? init.arguments[0]?.type === "Literal" && typeof init.arguments[0].value === "string"
-          ? init.arguments[0].value
-          : undefined
-        : vueFunction(init.callee, ["ref", "shallowRef"])
-          ? node.object.name
-          : undefined;
-      const conditions = refName ? analysis.vIfRefs.get(refName) : undefined;
-      if (!conditions) return;
-      for (const [key, { name, parts }] of conditions) {
-        const source = analysis.reactiveSources.get(name);
-        if (
-          analysis.watchedPaths.has(key) ||
-          (source && parts.length <= source.depth && tracksReactivePath(source.object, parts))
-        )
-          return node.object.name;
-      }
-    };
     const result = new Map<number, EarlyRead>();
     const visit = (node: AnyNode) => {
       if (!node?.type) return;
-      if (node.type === "CallExpression" && vueFunction(node.callee, ["watch"])) {
+      if (node.type === "CallExpression" && vueFunction(analysis, node.callee, ["watch"])) {
         const callback = node.arguments[1];
         analysis.watchedPaths.clear();
         analysis.reactiveSources.clear();
-        if (analysis.vIfRefs.size) collectSource(node.arguments[0], node.arguments[2]);
+        if (analysis.vIfRefs.size) collectSource(analysis, node.arguments[0], node.arguments[2]);
         analysis.earlyTemplateRef = undefined;
         analysis.earlyDomReads.clear();
         analysis.lateDomReads.clear();
         if (
           callback?.body &&
           !hasPostFlush(node.arguments[2]) &&
-          scan(callback.body).found &&
-          (analysis.earlyTemplateRef || !measuresAcrossFlush(callback.body))
+          scan(analysis, callback.body).found &&
+          (analysis.earlyTemplateRef || !measuresAcrossFlush(analysis, callback.body))
         )
           result.set(node.range[0], { templateRef: analysis.earlyTemplateRef });
       }
@@ -549,6 +134,422 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
     return result;
   } catch {
     return new Map();
+  }
+}
+
+type FlushState = {
+  ready: boolean;
+  found: boolean;
+  continues: boolean;
+  breaks: boolean;
+  breakReady: boolean;
+  abruptReady: boolean;
+  loopContinues: boolean;
+  continueReady: boolean;
+};
+
+function vueFunction(analysis: Analysis, node: AnyNode, names: string[]): boolean {
+  const namespace = node?.type === "MemberExpression";
+  const name = namespace ? (node.computed ? node.property.value : node.property.name) : node?.name;
+  const target = namespace ? node.object : node;
+  if (target?.type !== "Identifier") return false;
+  const variable = analysis.references.get(target)?.resolved;
+  if (!variable) return !namespace && names.includes(name);
+  return variable.defs.some((definition) => {
+    if (
+      definition.type !== "ImportBinding" ||
+      definition.parent.type !== "ImportDeclaration" ||
+      definition.parent.importKind === "type" ||
+      (definition.parent.source.value !== "vue" &&
+        !(
+          analysis.ctx.project.framework === "nuxt" && definition.parent.source.value === "#imports"
+        ))
+    )
+      return false;
+    return namespace
+      ? definition.node.type === "ImportNamespaceSpecifier" && names.includes(name)
+      : definition.node.type === "ImportSpecifier" &&
+          definition.node.importKind !== "type" &&
+          names.includes(
+            definition.node.imported.type === "Identifier"
+              ? definition.node.imported.name
+              : String(definition.node.imported.value),
+          );
+  });
+}
+
+function scan(analysis: Analysis, node: AnyNode, ready = false, parent?: AnyNode): FlushState {
+  const state = {
+    ready,
+    found: false,
+    continues: true,
+    breaks: false,
+    breakReady: true,
+    abruptReady: true,
+    loopContinues: false,
+    continueReady: true,
+  };
+  if (
+    !node?.type ||
+    ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
+  )
+    return state;
+  if (node.type === "AwaitExpression") {
+    const argument = scan(analysis, node.argument, ready, node);
+    return { ...argument, ready: argument.ready || waitsForFlush(analysis, node.argument) };
+  }
+  if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
+    const condition = scan(analysis, node.test, ready, node);
+    if (node.test.type === "Literal" && typeof node.test.value === "boolean") {
+      const branch = scan(
+        analysis,
+        node.test.value ? node.consequent : node.alternate,
+        condition.ready,
+        node,
+      );
+      return { ...branch, found: condition.found || branch.found };
+    }
+    const consequent = scan(analysis, node.consequent, condition.ready, node);
+    const alternate = scan(analysis, node.alternate, condition.ready, node);
+    return {
+      ready:
+        (!consequent.continues || consequent.ready) && (!alternate.continues || alternate.ready),
+      found: condition.found || consequent.found || alternate.found,
+      continues: consequent.continues || alternate.continues,
+      breaks: consequent.breaks || alternate.breaks,
+      breakReady: consequent.breakReady && alternate.breakReady,
+      abruptReady: consequent.abruptReady && alternate.abruptReady,
+      loopContinues: consequent.loopContinues || alternate.loopContinues,
+      continueReady: consequent.continueReady && alternate.continueReady,
+    };
+  }
+  if (node.type === "LogicalExpression") {
+    const left = scan(analysis, node.left, ready, node);
+    if (node.left.type === "Literal") {
+      const value = node.left.value;
+      const entersRight =
+        node.operator === "&&" ? Boolean(value) : node.operator === "||" ? !value : value == null;
+      if (!entersRight) return left;
+      const right = scan(analysis, node.right, left.ready, node);
+      return { ...right, found: left.found || right.found };
+    }
+    const right = scan(analysis, node.right, left.ready, node);
+    return { ...left, found: left.found || right.found };
+  }
+  if (node.type === "ForStatement" || node.type === "WhileStatement") {
+    const initializer = scan(analysis, node.init, ready, node);
+    const condition = scan(analysis, node.test, initializer.ready, node);
+    const body = scan(analysis, node.body, condition.ready, node);
+    const update = body.continues ? scan(analysis, node.update, body.ready, node) : body;
+    return {
+      ready: condition.ready,
+      found: initializer.found || condition.found || body.found || update.found,
+      continues: true,
+      breaks: false,
+      breakReady: true,
+      abruptReady: body.abruptReady && condition.abruptReady && update.abruptReady,
+      loopContinues: false,
+      continueReady: true,
+    };
+  }
+  if (node.type === "DoWhileStatement") {
+    const body = scan(analysis, node.body, ready, node);
+    const reachesCondition = body.continues || body.loopContinues;
+    const condition = reachesCondition
+      ? scan(analysis, node.test, (!body.continues || body.ready) && body.continueReady, node)
+      : body;
+    return {
+      ready: (!reachesCondition || condition.ready) && body.breakReady,
+      found: body.found || condition.found,
+      continues: reachesCondition || body.breaks,
+      breaks: false,
+      breakReady: true,
+      abruptReady: body.abruptReady && condition.abruptReady,
+      loopContinues: false,
+      continueReady: true,
+    };
+  }
+  if (node.type === "SwitchStatement") {
+    const discriminant = scan(analysis, node.discriminant, ready, node);
+    const result = { ...discriminant, ready: true, continues: false };
+    const cases = node.cases as AnyNode[];
+    for (let start = 0; start < cases.length; start++) {
+      let pathReady = discriminant.ready;
+      for (let index = start; index < cases.length; index++) {
+        const branch = cases[index];
+        const test = scan(analysis, branch.test, discriminant.ready, branch);
+        const path = scan(
+          analysis,
+          { type: "BlockStatement", body: branch.consequent },
+          pathReady,
+          branch,
+        );
+        result.found ||= test.found || path.found;
+        result.abruptReady &&= path.abruptReady;
+        result.loopContinues ||= path.loopContinues;
+        result.continueReady &&= path.continueReady;
+        if (path.breaks) {
+          result.continues = true;
+          result.ready &&= path.breakReady;
+        }
+        if (!path.continues) break;
+        pathReady = path.ready;
+        if (index === cases.length - 1) {
+          result.continues = true;
+          result.ready &&= pathReady;
+        }
+      }
+    }
+    if (!cases.some((branch) => !branch.test)) {
+      result.continues = true;
+      result.ready &&= discriminant.ready;
+    }
+    return result;
+  }
+  if (node.type === "TryStatement") {
+    const block = scan(analysis, node.block, ready, node);
+    const handler = node.handler ? scan(analysis, node.handler, ready, node) : block;
+    const normalReady = (!block.continues || block.ready) && (!handler.continues || handler.ready);
+    const finalizer = scan(
+      analysis,
+      node.finalizer,
+      normalReady &&
+        block.abruptReady &&
+        handler.abruptReady &&
+        block.breakReady &&
+        handler.breakReady &&
+        block.continueReady &&
+        handler.continueReady,
+      node,
+    );
+    const normalFinalizer = scan(analysis, node.finalizer, normalReady, node);
+    return {
+      ready: normalFinalizer.ready,
+      found: block.found || handler.found || finalizer.found,
+      continues: finalizer.continues && (block.continues || handler.continues),
+      breaks: finalizer.breaks || (finalizer.continues && (block.breaks || handler.breaks)),
+      breakReady:
+        finalizer.breakReady &&
+        scan(analysis, node.finalizer, block.breakReady && handler.breakReady, node).ready,
+      abruptReady:
+        finalizer.abruptReady &&
+        scan(analysis, node.finalizer, block.abruptReady && handler.abruptReady, node).ready,
+      loopContinues:
+        finalizer.loopContinues ||
+        (finalizer.continues && (block.loopContinues || handler.loopContinues)),
+      continueReady:
+        finalizer.continueReady &&
+        scan(analysis, node.finalizer, block.continueReady && handler.continueReady, node).ready,
+    };
+  }
+  for (const key of analysis.visitorKeys[node.type] ?? []) {
+    const children = Array.isArray(node[key]) ? node[key] : [node[key]];
+    for (const child of children) {
+      if (!state.continues) break;
+      const next = scan(analysis, child, state.ready, node);
+      state.ready = next.ready;
+      state.found ||= next.found;
+      state.continues = next.continues;
+      state.breaks ||= next.breaks;
+      state.breakReady &&= next.breakReady;
+      state.abruptReady &&= next.abruptReady;
+      state.loopContinues ||= next.loopContinues;
+      state.continueReady &&= next.continueReady;
+    }
+  }
+  if (!state.ready) {
+    const templateRef = watchedTemplateRef(analysis, node);
+    if (templateRef) analysis.earlyTemplateRef ??= templateRef;
+    if (isDomRead(node, parent)) analysis.earlyDomReads.add(node);
+    if (templateRef || analysis.earlyDomReads.has(node)) state.found = true;
+  } else if (isDomRead(node, parent)) {
+    analysis.lateDomReads.add(node);
+  }
+  if (
+    ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(node.type)
+  )
+    state.continues = false;
+  if (node.type === "BreakStatement") {
+    state.breaks = true;
+    state.breakReady = state.ready;
+  }
+  if (node.type === "ContinueStatement") {
+    state.loopContinues = true;
+    state.continueReady = state.ready;
+  }
+  if (["ReturnStatement", "ThrowStatement"].includes(node.type)) state.abruptReady = state.ready;
+  if (["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement"].includes(node.type))
+    return {
+      ...state,
+      ready,
+      continues: true,
+      breaks: false,
+      breakReady: true,
+      loopContinues: false,
+      continueReady: true,
+    };
+  return state;
+}
+
+function waitsForFlush(analysis: Analysis, node: AnyNode): boolean {
+  return (
+    (node?.type === "CallExpression" && vueFunction(analysis, node.callee, ["nextTick"])) ||
+    isTimerPromise(node, (identifier) => analysis.references.get(identifier)?.resolved)
+  );
+}
+
+function measuresAcrossFlush(analysis: Analysis, body: AnyNode): boolean {
+  if (body.type !== "BlockStatement" || analysis.earlyDomReads.size === 0) return false;
+  const statements: AnyNode[] = body.body;
+  const flush = statements.findIndex(
+    ({ expression }) =>
+      expression?.type === "AwaitExpression" && waitsForFlush(analysis, expression.argument),
+  );
+  if (flush === -1) return false;
+  const bindingOf = (node: AnyNode) => analysis.references.get(node)?.resolved;
+  const captures = statements.map(measurementCapture);
+  return [...analysis.earlyDomReads].every((read) => {
+    const index = captures.findIndex((capture) => capture?.read === read);
+    if (index < 0 || index >= flush) return false;
+    const before = captures[index]!;
+    const binding = bindingOf(before.target.root);
+    if (!binding || binding.references.some((reference) => reference.isWrite() && !reference.init))
+      return false;
+    return captures.some((after, afterIndex) => {
+      if (
+        !after ||
+        afterIndex <= flush ||
+        !analysis.lateDomReads.has(after.read) ||
+        before.metric !== after.metric
+      )
+        return false;
+      const between = statements.slice(index + 1, afterIndex);
+      if (
+        !between.every(
+          (statement) =>
+            statement.type === "VariableDeclaration" || statement.type === "ExpressionStatement",
+        )
+      )
+        return false;
+      if (binding === bindingOf(after.target.root) && before.target.path === after.target.path)
+        return true;
+      return (
+        before.metric === "rect.height" &&
+        before.target.path === "[]" &&
+        statements
+          .slice(index + 1, flush)
+          .some((statement) => pinsMeasuredHeight(statement, before, bindingOf))
+      );
+    });
+  });
+}
+
+function tracksReactivePath(analysis: Analysis, object: AnyNode, parts: string[]): boolean {
+  let shallow = false;
+  for (const part of parts) {
+    object = unwrapTs(object);
+    if (
+      object?.type === "CallExpression" &&
+      vueFunction(analysis, object.callee, ["shallowReactive", "reactive"])
+    ) {
+      shallow = vueFunction(analysis, object.callee, ["shallowReactive"]);
+      object = unwrapTs(object.arguments[0]);
+    } else if (shallow) {
+      return false;
+    }
+    object = literalEntry(object, part);
+    if (!object) return false;
+  }
+  return true;
+}
+
+function collectSource(
+  analysis: Analysis,
+  node: AnyNode,
+  options: AnyNode,
+  getter = false,
+  multi = false,
+) {
+  if (!node?.type) return;
+  const path = staticPath(node);
+  if (path) {
+    const reference = analysis.references.get(path.root);
+    const binding = reference?.resolved;
+    if (reference?.isRead() && binding && analysis.setupBindings.has(binding)) {
+      const declaration = binding.defs[0]?.node;
+      const init =
+        declaration?.type === "VariableDeclarator"
+          ? unwrapTs(scopeNode(declaration.init))
+          : undefined;
+      const unwrapped =
+        getter &&
+        path.parts[0] === "value" &&
+        init?.type === "CallExpression" &&
+        vueFunction(analysis, init.callee, ["ref", "shallowRef", "computed"]);
+      if (getter || path.parts.length === 0)
+        analysis.watchedPaths.add(
+          pathKey(binding.name, unwrapped ? path.parts.slice(1) : path.parts),
+        );
+      if (
+        !getter &&
+        path.parts.length === 0 &&
+        init?.type === "CallExpression" &&
+        vueFunction(analysis, init.callee, ["reactive"]) &&
+        !binding.references.some((reference) => reference.isWrite() && !reference.init)
+      ) {
+        const object = unwrapTs(init.arguments[0]);
+        const shallow =
+          object?.type === "CallExpression" &&
+          vueFunction(analysis, object.callee, ["shallowReactive"]);
+        analysis.reactiveSources.set(binding.name, {
+          object,
+          depth: reactiveWatchDepth(options, multi, shallow),
+        });
+      }
+    }
+    return;
+  }
+  if (node.type === "MemberExpression") return;
+  if (FUNCTION_TYPES.includes(node.type)) {
+    if (!getter) collectSource(analysis, node.body, options, true);
+    return;
+  }
+  if (!getter && node.type !== "ArrayExpression") return;
+  for (const key of analysis.visitorKeys[node.type] ?? []) {
+    const children = Array.isArray(node[key]) ? node[key] : [node[key]];
+    for (const child of children) collectSource(analysis, child, options, getter, !getter);
+  }
+}
+
+function watchedTemplateRef(analysis: Analysis, node: AnyNode): string | undefined {
+  if (analysis.vIfRefs.size === 0 || node.type !== "MemberExpression") return;
+  if (staticProperty(node) !== "value" || node.object.type !== "Identifier") return;
+  const binding = analysis.references.get(node.object)?.resolved;
+  if (
+    !binding ||
+    !analysis.setupBindings.has(binding) ||
+    binding.references.some((ref) => ref.isWrite() && !ref.init)
+  )
+    return;
+  const declarator = binding.defs[0]?.node;
+  const init = declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
+  if (init?.type !== "CallExpression") return;
+  const refName = vueFunction(analysis, init.callee, ["useTemplateRef"])
+    ? init.arguments[0]?.type === "Literal" && typeof init.arguments[0].value === "string"
+      ? init.arguments[0].value
+      : undefined
+    : vueFunction(analysis, init.callee, ["ref", "shallowRef"])
+      ? node.object.name
+      : undefined;
+  const conditions = refName ? analysis.vIfRefs.get(refName) : undefined;
+  if (!conditions) return;
+  for (const [key, { name, parts }] of conditions) {
+    const source = analysis.reactiveSources.get(name);
+    if (
+      analysis.watchedPaths.has(key) ||
+      (source && parts.length <= source.depth && tracksReactivePath(analysis, source.object, parts))
+    )
+      return node.object.name;
   }
 }
 
