@@ -4,7 +4,7 @@ import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import {
   autoRegisteredNuxtLayers,
   readExportedNuxtOption,
-} from "../../../../core/internal/runtime-graph.js";
+} from "../../../../core/internal/nuxt-config.js";
 
 export const NUXT_CONFIG_FILES = ["ts", "mts", "js", "mjs", "cjs", "cts"].map(
   (extension) => `nuxt.config.${extension}`,

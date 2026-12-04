@@ -4,7 +4,7 @@ import { minVersion, satisfies, valid, validRange } from "semver";
 import type { RuleContext } from "../../../../core/index.js";
 import { nuxtRegistrationFilter } from "../../../../core/internal/nuxt-inventory.js";
 import { preservesNuxtRoutes } from "../../../../core/internal/nuxt-route-evidence.js";
-import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import { readExportedNuxtOption } from "../../../../core/internal/nuxt-config.js";
 import { scopeDialect, scriptScope } from "../../../../core/internal/script-scope.js";
 import { sha256 } from "../../../../core/internal/utils.js";
 import { isAnalyzableScript } from "./composable-analysis.js";

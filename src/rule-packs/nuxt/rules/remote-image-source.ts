@@ -6,7 +6,7 @@ import type {
   TemplateParentNode,
   TemplateRootNode,
 } from "../../../core/index.js";
-import { autoRegisteredNuxtLayers } from "../../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../../core/internal/nuxt-config.js";
 import { TemplateNodeType } from "../../../core/internal/template.js";
 import {
   analyzeScript,

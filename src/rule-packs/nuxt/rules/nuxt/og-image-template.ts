@@ -1,7 +1,7 @@
 import { join, relative } from "pathe";
 import { literalValueOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import { readExportedNuxtOption } from "../../../../core/internal/nuxt-config.js";
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 
 const defaultTemplatePath = /^components\/(?:OgImage|OgImageTemplate|OgImageCommunity|og-image)\//;

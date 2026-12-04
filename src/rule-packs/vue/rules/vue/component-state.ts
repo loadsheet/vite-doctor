@@ -16,7 +16,7 @@ import { parseScriptScope, type ScriptScope } from "../../../../core/internal/sc
 import {
   autoRegisteredNuxtLayers,
   readExportedNuxtOption,
-} from "../../../../core/internal/runtime-graph.js";
+} from "../../../../core/internal/nuxt-config.js";
 import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
 import {
   findLocalStateWrites,

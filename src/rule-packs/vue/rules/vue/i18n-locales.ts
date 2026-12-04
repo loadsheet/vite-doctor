@@ -2,7 +2,7 @@ import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { basename, isAbsolute, resolve } from "pathe";
 import { subset, validRange } from "semver";
 import type { RuleFileSystem } from "../../../../core/index.js";
-import { autoRegisteredNuxtLayers } from "../../../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../../../core/internal/nuxt-config.js";
 import { parseScript } from "./script.js";
 import { escapeRegExp, isRecord } from "../../../../core/internal/utils.js";
 

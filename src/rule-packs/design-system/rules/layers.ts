@@ -5,7 +5,7 @@ import { staticString } from "../../../core/ast.js";
 import {
   autoRegisteredNuxtLayers,
   readExportedNuxtOption,
-} from "../../../core/internal/runtime-graph.js";
+} from "../../../core/internal/nuxt-config.js";
 import { baseUtility, colorUtility } from "./tailwind.js";
 
 /** What the package layers a Nuxt app extends declare, as far as Doctor could read them. */

@@ -1,7 +1,7 @@
 import { isAbsolute, join, relative, resolve } from "pathe";
 import { createRule, type RuleContext, type SourceRange } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
-import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import { readExportedNuxtOption } from "../../../../core/internal/nuxt-config.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import {
   nuxtInventoryOwner,
