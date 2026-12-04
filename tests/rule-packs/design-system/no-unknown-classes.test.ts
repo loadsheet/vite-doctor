@@ -53,6 +53,21 @@ window.document.querySelector('main')?.closest('.dom-hook');
   ]);
 });
 
+test("reads selector hooks from plain JavaScript files that declare functions with parameters", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "src/theme.css": theme,
+      "src/hooks.mjs": `
+function find(selector) { return window.document.querySelector(selector)?.closest('.js-hook'); }
+find('main');
+`,
+      "src/App.vue": '<template><div class="js-hook" /></template>',
+    },
+    "vite",
+  );
+  expect(diagnostics).toEqual([]);
+});
+
 test.each([
   '"style-fixture/themes/dark.css"',
   "url(style-fixture/themes/dark.css)",
