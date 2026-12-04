@@ -206,6 +206,32 @@ describe("propertyKey of a computed identifier", () => {
       undefined,
     ],
     ["a function shadowing a const", "const k = 'a'; { function k() {} ({ [k]: 1 }) }", undefined],
+    [
+      "a var nested in a static block shadowing a const",
+      "const k = 'a'; class C { static { if (x) { var k = 'b' } ({ [k]: 1 }) } }",
+      undefined,
+    ],
+    [
+      "a var nested in a namespace shadowing a const",
+      "const k = 'a'; namespace N { if (x) { var k = 'b' } ({ [k]: 1 }) }",
+      undefined,
+    ],
+    [
+      "a reopened namespace that inherits an exported const",
+      "const k = 'a'; namespace N { export const k = 'b' } namespace N { ({ [k]: 1 }) }",
+      undefined,
+    ],
+    ["a const in the namespace", "namespace N { const k = 'b'; ({ [k]: 1 }) }", "b"],
+    [
+      "a var in a namespace inside the function that reads a const",
+      "const k = 'a'; function f() { namespace N { var k = 'b' } return { [k]: 1 } }",
+      "a",
+    ],
+    [
+      "a var in a static block inside the function that reads a const",
+      "const k = 'a'; function f() { class C { static { var k = 'b' } } return { [k]: 1 } }",
+      "a",
+    ],
     ["a const declared after the read", "({ [k]: 1 }); const k = 'a'", undefined],
     [
       "a const declared after a function that reads it",

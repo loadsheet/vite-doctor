@@ -92,11 +92,25 @@ const attrs = (options: string, binding = importDeep) => {
   );
   return { ...setup, files: { ...setup.files, "keys.ts": keys } };
 };
+const headCall = (key: string) => `useHead({ ${key}: [{ name: 'description', content: 'Docs' }] })`;
 const head = (key: string, binding = "import { meta } from './keys'") =>
-  nuxt(preferSeoComposables, {
-    "app/keys.ts": keys,
-    ...app(`${binding}\nuseHead({ ${key}: [{ name: 'description', content: 'Docs' }] })`),
-  });
+  nuxt(preferSeoComposables, { "app/keys.ts": keys, ...app(`${binding}\n${headCall(key)}`) });
+const headIn = (script: string) => nuxt(preferSeoComposables, app(script));
+/** An SFC with a `<script>` and a `<script setup>` block, in `order`. */
+const twoScripts = (
+  rule: DoctorRule,
+  order: "script first" | "script setup first",
+  script: string,
+  setup: string,
+  path = "app.vue",
+): Setup => {
+  const blocks = [
+    `<script lang="ts">\n${script}\n</script>`,
+    `<script setup lang="ts">\n${setup}\n</script>`,
+  ];
+  if (order === "script setup first") blocks.reverse();
+  return { rule, files: { [path]: `${blocks.join("\n")}\n<template><div /></template>` } };
+};
 const status = (returned: string, assign = "event.res.status = 201") =>
   h3(
     noPreparedStatusWithResponse,
@@ -249,6 +263,66 @@ export default defineConfig({})`,
     head("[meta]", "const meta = `meta`"),
     ["NUXT0057"],
   ],
+  [
+    "S6 useHead key [k] under a var k in a static block",
+    headIn(`const k = 'meta'
+class C { static { if (true) { var k = 'other' } ${headCall("[k]")} } }`),
+    [],
+  ],
+  [
+    "S6 control: useHead key [k] in a static block reads the outer k",
+    headIn(`const k = 'meta'\nclass C { static { ${headCall("[k]")} } }`),
+    ["NUXT0057"],
+  ],
+  [
+    "S6 useHead key [k] under a var k in a namespace",
+    headIn(`const k = 'meta'
+namespace N { if (true) { var k = 'other' } ${headCall("[k]")} }`),
+    [],
+  ],
+  [
+    "S6 useHead key [k] in a namespace reopened after it exported k",
+    headIn(`const k = 'meta'
+namespace N { export const k = 'other' }
+namespace N { ${headCall("[k]")} }`),
+    [],
+  ],
+  [
+    "S6 control: useHead key [k] under a const k in the namespace",
+    headIn(`const k = 'other'\nnamespace N { const k = 'meta'; ${headCall("[k]")} }`),
+    ["NUXT0057"],
+  ],
+  ...(["script first", "script setup first"] as const).flatMap((order): Row[] => [
+    [
+      `VUE0032 [deep] in a <script> helper reads the module deep, ${order}`,
+      twoScripts(
+        v.noWatchUseAttrs,
+        order,
+        `import { useAttrs, watch } from 'vue'
+const deep = 'immediate'
+export function watchAttrs() {
+  const attrs = useAttrs()
+  watch(() => attrs, () => {}, { [deep]: true })
+}`,
+        "const deep = 'deep'\nwatchAttrs()",
+      ),
+      ["VUE0032"],
+    ],
+    [
+      `NUXT0057 [k] in a <script> helper reads the module k, ${order}`,
+      {
+        ...twoScripts(
+          preferSeoComposables,
+          order,
+          `const k = 'ignored'\nexport function seo() {\n  ${headCall("[k]")}\n}`,
+          "const k = 'meta'\nseo()",
+          "app/app.vue",
+        ),
+        framework: "nuxt",
+      },
+      [],
+    ],
+  ]),
   ["S7 return Response?.json() after status", status("Response?.json({ ok: true })"), ["H30012"]],
   ["S7 return <Response>new Response()", status("<Response>new Response('ok')"), ["H30012"]],
   [

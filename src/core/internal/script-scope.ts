@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import type { ScopeManager } from "@typescript-eslint/scope-manager";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { Program } from "oxc-parser";
-import { linkComputedKeys } from "../ast.js";
+import { linkComputedKeys, markJoinedScripts } from "../ast.js";
 import type { RuleContext, SourceFileHandle } from "../primitives.js";
 import { parseScriptSync } from "./script.js";
 import { createVueScriptForParsing } from "./sfc.js";
@@ -246,7 +246,11 @@ function fileScript(ctx: RuleContext): { text: string; dialect: ScopeDialect } {
 /** The scope of the file's script: the whole file, or an SFC's script blocks at their offsets. */
 export function fileScriptScope(ctx: RuleContext): ScriptScope | null {
   const script = fileScript(ctx);
-  return scriptScope(ctx, script.text, script.dialect);
+  const scope = scriptScope(ctx, script.text, script.dialect);
+  // SfcHandle types `descriptor` as unknown; the SFC loader stores a compiler-sfc descriptor there.
+  const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+  if (scope && descriptor?.script && descriptor.scriptSetup) markJoinedScripts(scope.ast);
+  return scope;
 }
 
 /** Whether the script source could spell a name matched by `pattern` (see `namePattern`). */

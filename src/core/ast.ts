@@ -209,12 +209,14 @@ export function linkComputedKeys(root: Node): void {
  * The string `identifier` holds when it names a `const` bound to a string literal or a template
  * literal without expressions, declared before it in its own or an enclosing scope. Imports, `let`,
  * `var`, parameters, other values and shadowed names give `undefined`, and so does a node without
- * parent links (see `linkComputedKeys`). Kept apart from core/internal's `resolveBinding`: that
+ * parent links (see `linkComputedKeys`), a name not bound in an enclosing namespace (another
+ * declaration of it may export the name), and a name that reaches the top of a program joining two
+ * Vue script blocks (see `markJoinedScripts`). Kept apart from core/internal's `resolveBinding`: that
  * module reads values from this one as it loads, so this one cannot import it.
  */
 function constString(identifier: NodeOf<"Identifier">): string | undefined {
   const { name } = identifier;
-  const crossed: FunctionNode[] = [];
+  const crossed: VarScope[] = [];
   let child: Node = identifier;
   for (let scope = parentOf(identifier); scope; child = scope, scope = parentOf(scope)) {
     const binding = bindingIn(scope, child, name);
@@ -224,9 +226,24 @@ function constString(identifier: NodeOf<"Identifier">): string | undefined {
       if (binding.end > identifier.start) return undefined;
       return crossed.some((fn) => hoistsVar(fn, name)) ? undefined : binding.value;
     }
-    if (isFunctionNode(scope)) crossed.push(scope);
+    if (scope.type === "TSModuleBlock") return undefined;
+    if (isFunctionNode(scope) || scope.type === "StaticBlock") crossed.push(scope);
   }
   return undefined;
+}
+
+/** The scopes a nested `var` declares into. */
+type VarScope = FunctionNode | NodeOf<"StaticBlock">;
+
+const joinedScripts = new WeakSet<Node>();
+
+/**
+ * Marks `program` as a Vue SFC's `<script>` and `<script setup>` joined into one body. A name at its
+ * top could belong to either block, and a `<script>` reads only its own, so `constString` leaves it
+ * unknown.
+ */
+export function markJoinedScripts(program: Node): void {
+  joinedScripts.add(program);
 }
 
 type ConstBinding = { value: string; end: number };
@@ -235,6 +252,7 @@ type ConstBinding = { value: string; end: number };
 function bindingIn(scope: Node, child: Node, name: string): ConstBinding | null | undefined {
   switch (scope.type) {
     case "Program":
+      return joinedScripts.has(scope) ? null : constInStatements(scope.body, name);
     case "BlockStatement":
     case "StaticBlock":
     case "TSModuleBlock":
@@ -309,18 +327,20 @@ function constInStatements(statements: readonly Node[], name: string) {
   return undefined;
 }
 
-/** Whether `fn` declares `name` with `var` anywhere in its own body, outside nested functions. */
-function hoistsVar(fn: FunctionNode, name: string): boolean {
+/** Whether `scope` declares `name` with `var` in its own body, outside nested var scopes. */
+function hoistsVar(scope: VarScope, name: string): boolean {
   let found = false;
-  if (fn.body)
-    walk(fn.body, (node) => {
-      if (found || isFunctionNode(node) || node.type === "StaticBlock") return false;
-      found =
-        node.type === "VariableDeclaration" &&
-        node.kind === "var" &&
-        declaratorNames(node).includes(name);
-      return !found;
-    });
+  walk(scope, (node) => {
+    if (found) return false;
+    if (node !== scope && (isFunctionNode(node) || node.type === "StaticBlock")) return false;
+    // A namespace's `var` stays inside it.
+    if (node.type === "TSModuleDeclaration") return false;
+    found =
+      node.type === "VariableDeclaration" &&
+      node.kind === "var" &&
+      declaratorNames(node).includes(name);
+    return !found;
+  });
   return found;
 }
 

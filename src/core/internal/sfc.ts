@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
+import { markJoinedScripts } from "../ast.js";
 import type { RuleFileSystem, SfcBlockHashes, SfcHandle, SourceRange } from "../primitives.js";
 import { loadTypeScript, loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
@@ -296,7 +297,8 @@ export function parseVueScriptsResult(
       program.comments.push(...ast.comments);
     }
   }
-  if (moduleStatements && setupImports) {
+  if (moduleStatements && setupImports && program) {
+    markJoinedScripts(program);
     const moduleScope = { type: "Program" as const, body: [...moduleStatements, ...setupImports] };
     for (const statement of moduleStatements) vueModuleScopes.set(statement, moduleScope);
   }
