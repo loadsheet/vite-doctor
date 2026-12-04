@@ -7,13 +7,13 @@ import {
 import {
   isFunctionNode,
   isNode,
+  memberName,
   scopeNode,
   scopeProgram,
   type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
 import { createRule, namePattern, report } from "./shared.js";
-import { memberName } from "./vue-api.js";
 
 const WATCH_EFFECT_NAMES = namePattern(["watchEffect"]);
 

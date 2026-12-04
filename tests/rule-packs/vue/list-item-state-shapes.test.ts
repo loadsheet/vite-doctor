@@ -246,12 +246,7 @@ const declaredShapes: [string, string, string, string][] = [
     "rows",
     "item.id",
   ],
-  [
-    "a literal with a computed key",
-    "const rows = ref([{ [id]: 1 }, { [id]: 2 }])",
-    "rows",
-    "item.id",
-  ],
+  ["a literal with a computed key", "const rows = ref([{ [id]: 1 }, { [id]: 2 }])", "rows", "none"],
   [
     "a literal with quoted keys",
     "const rows = ref([{ 'uuid': 1 }, { 'uuid': 2 }])",
@@ -294,7 +289,7 @@ const declaredShapes: [string, string, string, string][] = [
     "a props macro with a computed member",
     "defineProps<{ [rows]: { id: string }[] }>()",
     "rows",
-    "item.id",
+    "none",
   ],
   ["a props macro with a method member", "defineProps<{ rows(): void }>()", "rows", "none"],
   [

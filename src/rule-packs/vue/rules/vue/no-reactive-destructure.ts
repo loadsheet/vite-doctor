@@ -1,15 +1,8 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
-import {
-  constBinding,
-  indexedScript,
-  propertyName,
-  unwrapTs,
-  valueParent,
-  vueApiCall,
-} from "./vue-api.js";
-import type { Node, NodeOf } from "../../../../core/ast.js";
+import { constBinding, indexedScript, unwrapTs, valueParent, vueApiCall } from "./vue-api.js";
+import { propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/reactivity/no-reactive-destructure";
 const REACTIVE = new Set(["reactive", "shallowReactive"]);
@@ -106,7 +99,7 @@ function primitiveKeys(argument: Node | undefined): Set<string> {
   if (object?.type !== "ObjectExpression") return keys;
   for (const property of object.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init") continue;
-    const key = propertyName(property.key);
+    const key = propertyName(property);
     if (key && isPrimitive(unwrapTs(property.value))) keys.add(key);
   }
   return keys;
@@ -125,7 +118,7 @@ function destructuredKeys(pattern: NodeOf<"ObjectPattern">, primitives: Set<stri
   const keys: string[] = [];
   for (const property of pattern.properties) {
     if (property.type !== "Property" || property.computed) continue;
-    const key = propertyName(property.key);
+    const key = propertyName(property);
     if (key && primitives.has(key)) keys.push(key);
   }
   return keys;

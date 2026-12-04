@@ -8,14 +8,16 @@ import type {
   RuleContext,
 } from "../../../../core/index.js";
 import { createRule, walkScriptLocal } from "./shared.js";
-import { propertyName } from "./vue-api.js";
+
 import { diagnostics } from "../../diagnostics.js";
 import {
   isNodeOf,
+  moduleExportName,
   parentOf,
+  propertyName,
   staticString,
-  unwrapExpression,
   TYPE_AND_PARENS,
+  unwrapExpression,
   type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
@@ -126,7 +128,7 @@ function vueRouterImport(program: Program): string | undefined {
     for (const specifier of statement.specifiers) {
       if (
         specifier.type === "ImportSpecifier" &&
-        propertyName(specifier.imported) === "createRouter"
+        moduleExportName(specifier.imported) === "createRouter"
       )
         return specifier.local.name;
     }
@@ -138,7 +140,7 @@ function effectiveRoutes(options: ObjectExpression): Node | undefined {
   for (let index = options.properties.length - 1; index >= 0; index--) {
     const property = options.properties[index];
     if (property.type !== "Property" || property.computed) return undefined;
-    if (keyName(property) === "routes")
+    if (propertyName(property) === "routes")
       return property.kind === "init" ? property.value : undefined;
   }
   return undefined;
@@ -182,7 +184,7 @@ function routeRecords(
     if (node?.type !== "ObjectExpression") return null;
     const properties = new Map<string, Property>();
     for (const property of node.properties) {
-      const key = property.type === "Property" ? keyName(property) : undefined;
+      const key = property.type === "Property" ? propertyName(property) : undefined;
       if (!key || property.type !== "Property") return null;
       properties.set(key, property);
     }
@@ -224,7 +226,7 @@ function redirectTarget(node: Node | null | undefined): Target | null {
   if (node?.type !== "ObjectExpression") return null;
   const target: Record<string, unknown> = {};
   for (const property of node.properties) {
-    const key = property.type === "Property" ? keyName(property) : undefined;
+    const key = property.type === "Property" ? propertyName(property) : undefined;
     if (!key || property.type !== "Property") return null;
     // A value that is not a static string stays `null`, which makes the target unfollowable.
     if (key === "path" || key === "name")
@@ -368,16 +370,11 @@ function definePageMetaRedirect(program: Program): Node | undefined {
     found =
       meta?.type === "ObjectExpression"
         ? (meta.properties.find(
-            (property) => property.type === "Property" && keyName(property) === "redirect",
+            (property) => property.type === "Property" && propertyName(property) === "redirect",
           ) ?? node)
         : node;
   });
   return found;
-}
-
-/** A non-computed property key. Core's `propertyName` also names `{ ["a"]: 1 }`. */
-function keyName(property: Property): string | undefined {
-  return property.computed ? undefined : propertyName(property.key);
 }
 
 function isReference(node: NodeOf<"Identifier">): boolean {

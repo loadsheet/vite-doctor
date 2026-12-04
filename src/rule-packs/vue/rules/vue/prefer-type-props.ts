@@ -1,8 +1,7 @@
-import type { Node } from "../../../../core/ast.js";
+import { propertyName, type Node } from "../../../../core/ast.js";
 import { isRecord } from "../../../../core/internal/utils.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { propertyKey } from "./macro-types.js";
 
 export const preferTypeProps = createRule({
   meta: {
@@ -79,11 +78,11 @@ function typePropsFix(declaration: Node): string {
   const defaulted =
     declaration.type === "ObjectExpression"
       ? declaration.properties.flatMap((property) => {
-          const name = propertyKey(property);
+          const name = propertyName(property);
           if (!name || property.type !== "Property") return [];
           const options = property.value;
           return options.type === "ObjectExpression" &&
-            options.properties.some((option) => propertyKey(option) === "default")
+            options.properties.some((option) => propertyName(option) === "default")
             ? [name]
             : [];
         })

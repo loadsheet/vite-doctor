@@ -5,12 +5,14 @@ import { stateEmptyOnServer } from "../../../../nuxt/rules/nuxt/browser-global-c
 import {
   isFunctionNode,
   isNode,
-  type FunctionNode,
-  type Node,
-  type NodeOf,
+  memberName,
+  propertyName,
   scopeNode,
   setParent,
   unwrapExpression,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
   type WrapperSet,
 } from "../../../../../core/ast.js";
 
@@ -113,7 +115,7 @@ export function identity(
   state: ResourceState,
   expression: Node | null | undefined,
 ): string | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Identifier") {
     const variable = state.bindings.get(node);
     return variable ? `binding:${state.variableIds.get(variable)}` : `global:${node.name}`;
@@ -138,10 +140,10 @@ export function browserApi(
   state: ResourceState,
   expression: Node | null | undefined,
 ): string | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Identifier" && !state.bindings.get(node)) return node.name;
   if (node?.type !== "MemberExpression") return undefined;
-  const receiver = unwrap(node.object);
+  const receiver = unwrapExpression(node.object, RESOURCE_WRAPPERS);
   if (
     receiver.type === "Identifier" &&
     GLOBAL_RECEIVERS.has(receiver.name) &&
@@ -163,7 +165,7 @@ export function importedApi(
   expression: Node | null | undefined,
   sources: ReadonlySet<string>,
 ): string | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Identifier") {
     const variable = state.bindings.get(node);
     if (!variable) return node.name;
@@ -180,7 +182,7 @@ export function importedApi(
     }
   }
   if (node?.type === "MemberExpression") {
-    const variable = state.bindings.get(unwrap(node.object));
+    const variable = state.bindings.get(unwrapExpression(node.object, RESOURCE_WRAPPERS));
     if (
       variable?.defs.some(
         (definition) =>
@@ -253,7 +255,7 @@ export function isComponentSetup(state: ResourceState, fn: Node): boolean {
   const isSetupArgument = (node: Node) => {
     let argument = node;
     let call = parentNode(state, argument);
-    while (call && unwrap(call) === node) {
+    while (call && unwrapExpression(call, RESOURCE_WRAPPERS) === node) {
       argument = call;
       call = parentNode(state, argument);
     }
@@ -297,7 +299,7 @@ export function listenerTarget(
 export function assignedHandle(state: ResourceState, node: Node): string | undefined {
   let current = node;
   let parent = parentNode(state, current);
-  while (parent && unwrap(parent) === current) {
+  while (parent && unwrapExpression(parent, RESOURCE_WRAPPERS) === current) {
     current = parent;
     parent = parentNode(state, current);
   }
@@ -314,7 +316,7 @@ export function callback(
   deferred = false,
   seen = new Set<Variable>(),
 ): FunctionNode | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (isFunctionNode(node)) return node;
   if (node?.type !== "Identifier") return undefined;
   const variable = state.bindings.get(node);
@@ -356,16 +358,12 @@ export function bodyOf(scope: Node): Node | null {
 
 // The wrappers that never change a value, as core's `TYPE_PARENS_CHAIN` minus `satisfies`:
 // `x satisfies T` is not looked through here.
-const UNWRAPPED: WrapperSet = new Set([
+export const RESOURCE_WRAPPERS: WrapperSet = new Set([
   "TSAsExpression",
   "TSNonNullExpression",
   "TSTypeAssertion",
   "ChainExpression",
 ]);
-
-export function unwrap<T extends Node | null | undefined>(node: T) {
-  return unwrapExpression(node, UNWRAPPED);
-}
 
 const SKIPPED_KEYS = new Set(["parent", "__doctorParent", "comments", "tokens"]);
 
@@ -382,28 +380,10 @@ export function children(node: Node): Node[] {
   return found;
 }
 
-// Unlike core's `memberName`, a template literal property such as ``a[`b`]`` has no name here.
-export function memberName(node: NodeOf<"MemberExpression">): string | undefined {
-  const { property } = node;
-  if (!node.computed && property.type === "Identifier") return property.name;
-  if (property.type === "Literal" && typeof property.value === "string") return property.value;
-  return undefined;
-}
-
 export function isImportMeta(node: Node | null | undefined): boolean {
   return (
     node?.type === "MetaProperty" && node.meta.name === "import" && node.property.name === "meta"
   );
-}
-
-// Unlike core's `propertyName`, this reads only object properties, and a template literal key
-// has no name.
-export function propertyName(node: Node | null | undefined): string | undefined {
-  if (node?.type !== "Property") return undefined;
-  const { key } = node;
-  if (!node.computed && key.type === "Identifier") return key.name;
-  if (key.type === "Literal" && typeof key.value === "string") return key.value;
-  return undefined;
 }
 
 export function captureValue(node: Node | null | undefined): boolean | undefined {

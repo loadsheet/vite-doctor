@@ -1,5 +1,5 @@
 import type { TSSignature } from "oxc-parser";
-import { propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
 import { declarationOf } from "./list-item-state/nodes.js";
 
 type TypeDeclaration = NodeOf<"TSInterfaceDeclaration" | "TSTypeAliasDeclaration">;
@@ -97,14 +97,4 @@ export function literalStrings(type: Node | null | undefined): string[] | undefi
     values.push(...literal);
   }
   return values;
-}
-
-/**
- * The static name of an object property or a type member. Kept apart from core `propertyName`,
- * which also names class members and computed string keys such as `{ ["a"]: 1 }`.
- */
-export function propertyKey(property: Node | null | undefined): string | undefined {
-  if (!property || (property.type !== "Property" && !property.type.startsWith("TS")))
-    return undefined;
-  return "computed" in property && property.computed ? undefined : propertyName(property);
 }

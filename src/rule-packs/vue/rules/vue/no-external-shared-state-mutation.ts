@@ -1,5 +1,5 @@
-import { relative } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
+import { projectRelative } from "../../../../core/project-paths.js";
 import { analyzeScript } from "../../../../core/internal/script-scope.js";
 import {
   findLocalStateWrites,
@@ -91,7 +91,7 @@ function report(
   mutators: Mutator[],
   byFile: Map<string, SharedStateWrite[]>,
 ) {
-  const path = (target: string) => relative(ctx.project.root, target);
+  const path = projectRelative(ctx);
   const { name } = state.id;
   const factory = `${state.shape}()`;
   const total = [...byFile.values()].reduce((sum, list) => sum + list.length, 0);

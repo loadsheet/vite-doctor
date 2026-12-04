@@ -1,3 +1,4 @@
+import { capitalize } from "../../../../../core/internal/component-facts-template.js";
 import { camelize } from "../../../../../core/internal/component-facts.js";
 import { PARENS, staticString, type Node, type WrapperSet } from "../../../../../core/ast.js";
 
@@ -15,10 +16,6 @@ export const VALUE_WRAPPERS: WrapperSet = new Set([
 /** The string a literal or an expression-free template literal spells, through `VALUE_WRAPPERS`. */
 export function stringValue(node: Node | null | undefined): string | undefined {
   return staticString(node, VALUE_WRAPPERS);
-}
-
-export function capitalize(name: string): string {
-  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 export function hyphenate(name: string): string {

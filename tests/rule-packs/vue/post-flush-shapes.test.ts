@@ -37,7 +37,7 @@ test.each([
   [
     "a template-literal namespace member",
     "import * as Vue from 'vue'; Vue[`watch`](count, () => el.value.offsetWidth)",
-    [],
+    [DOM],
   ],
   ["a parenthesised callee", `(watch)(count, () => el.value.offsetWidth)`, [DOM]],
   ["an as-wrapped callee", `(watch as any)(count, () => el.value.offsetWidth)`, []],

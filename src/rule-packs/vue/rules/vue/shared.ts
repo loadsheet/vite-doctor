@@ -9,6 +9,7 @@ import {
   type TemplateAstNode,
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
+import { optionalImport } from "../../../../core/internal/sfc.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import { walkScriptLocal as walkEveryKey } from "../../../../core/rule-authoring.js";
 import {
@@ -20,9 +21,6 @@ import {
 } from "../../../../core/ast.js";
 
 export { createRule };
-
-// Boundary: a dynamic import of a computed specifier is untyped; callers name the module's type.
-const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
 
 export const BROWSER_GLOBALS = new Set([
   "window",
@@ -139,7 +137,7 @@ function isWatcherCallback(functionNode: FunctionNode): boolean {
   return property !== undefined && WATCHERS.has(property);
 }
 
-function nearestFunctionAncestor(node: Node): FunctionNode | undefined {
+export function nearestFunctionAncestor(node: Node): FunctionNode | undefined {
   for (let current = parentOf(node); current; current = parentOf(current))
     if (isFunctionNode(current)) return current;
   return undefined;

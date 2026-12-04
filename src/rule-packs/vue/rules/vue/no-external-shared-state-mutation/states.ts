@@ -2,13 +2,13 @@ import type { ModuleExportName } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "../../../../../core/internal/script-scope.js";
 import {
   declaredVariables,
+  moduleExportName,
   scopeNode,
   scopeProgram,
   TYPE_WRAPPERS,
   unwrapExpression,
   type NodeOf,
 } from "../../../../../core/ast.js";
-import { propertyName } from "../vue-api.js";
 
 type Shape = "reactive" | "ref";
 
@@ -86,10 +86,9 @@ function factoryShape(scope: ScriptScope, callee: NodeOf<"Identifier">): Shape |
     if (definition.type !== "ImportBinding") return undefined;
     if (definition.parent.type !== "ImportDeclaration") return undefined;
     if (!VUE_SOURCES.has(definition.parent.source.value)) return undefined;
-    const specifier = definition.node;
+    const specifier = scopeNode(definition.node);
     if (specifier.type !== "ImportSpecifier") return undefined;
-    const imported = propertyName(scopeNode(specifier.imported));
-    return imported === undefined ? undefined : FACTORIES.get(imported);
+    return FACTORIES.get(moduleExportName(specifier.imported));
   }
   return undefined;
 }

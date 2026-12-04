@@ -1,5 +1,10 @@
 import type { Program } from "oxc-parser";
-import type { FunctionNode, Node, NodeOf } from "../../../../../core/ast.js";
+import {
+  unwrapExpression,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { resolveName } from "./bindings.js";
 import {
@@ -8,7 +13,7 @@ import {
   missingLocale,
   missingTimeZone,
   parentOrImported,
-  unwrap,
+  SSR_WRAPPERS,
 } from "./syntax.js";
 import { callValues, expression, type PropertyPath, returnedValues } from "./trace.js";
 
@@ -117,7 +122,7 @@ export function browserRead(node: Node, module: ScriptModule): string | undefine
     return node.name;
   }
   if (node.type === "MemberExpression" && !node.computed) {
-    const object = unwrap(node.object);
+    const object = unwrapExpression(node.object, SSR_WRAPPERS);
     if (
       object.type === "Identifier" &&
       object.name === "globalThis" &&
@@ -131,13 +136,13 @@ export function browserRead(node: Node, module: ScriptModule): string | undefine
 
 function renderVariance(node: Node, module: ScriptModule): string | undefined {
   if (node.type === "NewExpression") {
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, SSR_WRAPPERS);
     if (isGlobal(callee, "Date", module) && !node.arguments.length) return "new Date()";
   }
   if (node.type !== "CallExpression" && node.type !== "NewExpression") return undefined;
-  const callee = unwrap(node.callee);
+  const callee = unwrapExpression(node.callee, SSR_WRAPPERS);
   if (callee.type !== "MemberExpression" || callee.computed) return undefined;
-  const object = unwrap(callee.object);
+  const object = unwrapExpression(callee.object, SSR_WRAPPERS);
   const method = callee.property.name;
   if (node.type === "CallExpression" && method === "now" && isGlobal(object, "Date", module))
     return "Date.now()";
@@ -168,7 +173,8 @@ function renderVariance(node: Node, module: ScriptModule): string | undefined {
   if (missingLocale(locale)) return `${method}() without a locale`;
   const isDate =
     DATE_LOCALE_METHODS.has(method) ||
-    (object.type === "NewExpression" && isGlobal(unwrap(object.callee), "Date", module));
+    (object.type === "NewExpression" &&
+      isGlobal(unwrapExpression(object.callee, SSR_WRAPPERS), "Date", module));
   if (isDate && missingTimeZone(options)) return `${method}() without a timeZone`;
   return undefined;
 }

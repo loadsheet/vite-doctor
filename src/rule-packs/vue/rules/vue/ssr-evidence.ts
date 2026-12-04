@@ -3,6 +3,7 @@ import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
 import { projectNuxtInventories } from "../../../../core/internal/workspace-nuxt.js";
+import { isInside } from "../../../../core/project-paths.js";
 
 /**
  * Why Doctor treats the Rule's file as Vue code that renders on a server, or `undefined` when it
@@ -120,8 +121,4 @@ function nuxtAppOf(
       return isInside(file, absolute) && isInside(absolute, ownerDir);
     }),
   );
-}
-
-function isInside(path: string, dir: string): boolean {
-  return path === dir || path.startsWith(`${dir}/`);
 }

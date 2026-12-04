@@ -1,4 +1,9 @@
-import { type Node, propertyIdentifier } from "../../../../../core/ast.js";
+import {
+  type Node,
+  propertyIdentifier,
+  propertyName,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
 import { dirname, isAbsolute, resolve } from "pathe";
 import picomatch from "picomatch";
 import type { ImportGraph, NuxtProjectInfo, RuleContext } from "../../../../../core/index.js";
@@ -7,7 +12,7 @@ import { appAliases } from "../../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
 import { parseVueScriptsResult } from "../../../../../core/internal/sfc.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS } from "../../../../../core/internal/template.js";
-import { children, isImportMeta, propertyName, unwrap } from "./state.js";
+import { children, isImportMeta, RESOURCE_WRAPPERS } from "./state.js";
 
 export async function isNuxtClientComponent(ctx: RuleContext): Promise<boolean> {
   const nuxt = ctx.project.nuxt;
@@ -119,7 +124,8 @@ function collectGlobImports(
   resolveGlob: ReturnType<typeof globPathResolver>,
   matchers: Array<(path: string) => boolean>,
 ) {
-  const callee = node.type === "CallExpression" ? unwrap(node.callee) : undefined;
+  const callee =
+    node.type === "CallExpression" ? unwrapExpression(node.callee, RESOURCE_WRAPPERS) : undefined;
   if (
     node.type === "CallExpression" &&
     callee?.type === "MemberExpression" &&

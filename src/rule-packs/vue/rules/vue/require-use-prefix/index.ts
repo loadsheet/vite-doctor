@@ -11,11 +11,12 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  moduleExportName,
 } from "../../../../../core/ast.js";
 import { createRule, namePattern, walkScriptLocal } from "../shared.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { INJECTION_APIS, isUseName, LIFECYCLE_HOOKS, SCRIPT_FILE } from "./apis.js";
-import { moduleExportName, scopeBindings } from "./bindings.js";
+import { scopeBindings } from "./bindings.js";
 import { composableEvidence } from "./composable.js";
 import { setupContextSignal } from "./setup-signal.js";
 

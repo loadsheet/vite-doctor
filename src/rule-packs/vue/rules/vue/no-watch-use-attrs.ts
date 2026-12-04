@@ -1,11 +1,10 @@
 import type { RuleContext } from "../../../../core/index.js";
-import type { Node, NodeOf } from "../../../../core/ast.js";
+import { propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
 import {
   constBinding,
   indexedScript,
-  propertyName,
   unwrapTs,
   valueParent,
   vueApiCall,
@@ -136,6 +135,6 @@ function watchesDeep(call: NodeOf<"CallExpression">): boolean {
   if (!options) return false;
   if (options.type !== "ObjectExpression") return true;
   return options.properties.some(
-    (property) => property.type !== "Property" || propertyName(property.key) === "deep",
+    (property) => property.type !== "Property" || propertyName(property) === "deep",
   );
 }

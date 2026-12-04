@@ -9,14 +9,15 @@ import type {
 import { findTemplateDirective, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { camelize } from "../../../../core/internal/component-facts.js";
 import {
-  isNode,
+  moduleExportName,
+  propertyName,
   unwrapExpression,
+  walk,
   type Node,
   type NodeOf,
   type WrapperSet,
 } from "../../../../core/ast.js";
 import { createEslintVueRule, createRule } from "./shared.js";
-import { propertyName } from "./vue-api.js";
 
 const RULE_ID = "vue/props/no-unused-props";
 const NON_INHERITING_ROOT_TAGS = new Set(["Teleport", "teleport", "Suspense", "suspense"]);
@@ -78,7 +79,7 @@ function propsObjectNames(ctx: RuleContext): Set<string> | null {
   if (!program) return new Set();
   const names = new Set<string>();
   const declarations = new Set<Node>();
-  walk(program, null, (node) => {
+  walk(program, (node) => {
     if (
       node.type === "VariableDeclarator" &&
       node.id.type === "Identifier" &&
@@ -135,8 +136,7 @@ function vueImportsOf(program: Program, imported: Set<string>): Set<string> {
     if (statement.type !== "ImportDeclaration" || statement.source.value !== "vue") continue;
     for (const specifier of statement.specifiers) {
       if (specifier.type !== "ImportSpecifier") continue;
-      const name = propertyName(specifier.imported);
-      if (name !== undefined && imported.has(name)) locals.add(specifier.local.name);
+      if (imported.has(moduleExportName(specifier.imported))) locals.add(specifier.local.name);
     }
   }
   return locals;
@@ -152,7 +152,7 @@ function setupFunction(
   node: Node,
 ): NodeOf<"FunctionExpression" | "ArrowFunctionExpression"> | null {
   if (node.type !== "Property" || node.computed) return null;
-  if (propertyName(node.key) !== "setup") return null;
+  if (propertyName(node) !== "setup") return null;
   const value = node.value;
   return value.type === "FunctionExpression" || value.type === "ArrowFunctionExpression"
     ? value
@@ -169,32 +169,15 @@ function templateUsesWholeProps(template: string, names: Set<string>): boolean {
   return false;
 }
 
-/**
- * Visits every node below `node`, following every own property except `_`-prefixed ones and
- * `parent`. Kept apart from core `walk`, which follows visitor keys only.
- */
-function walk(
-  node: unknown,
-  parent: Node | null,
-  visit: (node: Node, parent: Node | null) => void,
-): void {
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, parent, visit);
-    return;
-  }
-  if (!isNode(node)) return;
-  visit(node, parent);
-  for (const [key, value] of Object.entries(node)) {
-    if (key.startsWith("_") || key === "parent") continue;
-    if (value && typeof value === "object") walk(value, node, visit);
-  }
-}
-
 /** Whether `predicate` holds for a node `walk` reaches. */
-function walkFinds(root: Node, predicate: (node: Node, parent: Node | null) => boolean): boolean {
+function walkFinds(
+  root: Node,
+  predicate: (node: Node, parent: Node | undefined) => boolean,
+): boolean {
   let found = false;
-  walk(root, null, (node, parent) => {
+  walk(root, (node, parent) => {
     found ||= predicate(node, parent);
+    return !found;
   });
   return found;
 }
@@ -296,7 +279,7 @@ function inheritsNoAttrs(program: Program | undefined): boolean {
       node.properties.some(
         (property) =>
           property.type === "Property" &&
-          propertyName(property.key) === "inheritAttrs" &&
+          propertyName(property) === "inheritAttrs" &&
           property.value.type === "Literal" &&
           property.value.value === false,
       ),
@@ -379,12 +362,12 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
     if (options?.type !== "ObjectExpression") return;
     for (const property of options.properties) {
       if (property.type !== "Property") continue;
-      const name = propertyName(property.key);
+      const name = propertyName(property);
       if (name === undefined) continue;
       let value: Node | null | undefined = unwrapAs(property.value);
       if (value.type === "ObjectExpression") {
         const type = value.properties.find(
-          (option) => option.type === "Property" && propertyName(option.key) === "type",
+          (option) => option.type === "Property" && propertyName(option) === "type",
         );
         value = unwrapAs(type?.type === "Property" ? type.value : undefined);
       }
@@ -400,7 +383,7 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
       );
     }
   };
-  walk(program, null, (node) => {
+  walk(program, (node) => {
     if (
       node.type === "CallExpression" &&
       node.callee.type === "Identifier" &&
@@ -408,7 +391,7 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
     ) {
       for (const member of members(node.typeArguments?.params.at(0))) {
         if (member.type !== "TSPropertySignature" && member.type !== "TSMethodSignature") continue;
-        const name = propertyName(member.key);
+        const name = propertyName(member);
         if (name === undefined) continue;
         props.set(
           name,
@@ -417,7 +400,7 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
       }
       readRuntime(node.arguments.at(0));
     }
-    if (node.type === "Property" && propertyName(node.key) === "props" && !node.computed)
+    if (node.type === "Property" && propertyName(node) === "props" && !node.computed)
       readRuntime(node.value);
   });
   return props;

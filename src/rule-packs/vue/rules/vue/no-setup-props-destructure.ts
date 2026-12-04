@@ -2,6 +2,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import {
   acquireScope,
+  memberName,
   scopeNode,
   unwrapExpression,
   type Node,
@@ -9,7 +10,7 @@ import {
   type WrapperSet,
 } from "../../../../core/ast.js";
 import { createRule, namePattern, report } from "./shared.js";
-import { indexedScript, memberName, type IndexedScript } from "./vue-api.js";
+import { indexedScript, type IndexedScript } from "./vue-api.js";
 
 const SETUP_NAMES = namePattern(["setup", "defineComponent"]);
 

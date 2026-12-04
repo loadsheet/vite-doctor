@@ -21,7 +21,7 @@ test.each([
   ],
   [
     `import * as Vue from 'vue'; export default Vue[\`defineComponent\`]({ setup(props) ${destructure} })`,
-    0,
+    1,
   ],
   [`import * as Vue from 'vue'; export default Vue.other({ setup(props) ${destructure} })`, 0],
   [`export default defineComponent({ setup(props) ${destructure} })`, 1],

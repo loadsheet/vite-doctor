@@ -8,6 +8,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import {
   isFunctionNode,
   isNode,
+  memberName,
   scopeNode,
   TYPE_WRAPPERS,
   unwrapExpression,
@@ -302,15 +303,6 @@ function rootIdentifier(node: Node): NodeOf<"Identifier"> | undefined {
   let current = node;
   while (current.type === "MemberExpression") current = current.object;
   return current.type === "Identifier" ? current : undefined;
-}
-
-// Kept apart from core and vue-api `memberName`: a number or other literal key spells its
-// `String(value)`, a template literal key and `#x` spell nothing.
-function memberName(node: NodeOf<"MemberExpression">): string | undefined {
-  const { property } = node;
-  if (!node.computed && property.type === "Identifier") return property.name;
-  if (property.type === "Literal") return String(property.value);
-  return undefined;
 }
 
 // Kept apart from core `walk`: it also descends plain objects and array elements and skips only

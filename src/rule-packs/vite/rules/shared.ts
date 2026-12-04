@@ -1,5 +1,5 @@
 import { parseSync } from "oxc-parser";
-import { relative, resolve } from "pathe";
+import { resolve } from "pathe";
 import type { RuleContext, SourceRange } from "../../../core/index.js";
 import { fileScriptScope } from "../../../core/internal/script-scope.js";
 import type { Directive, Statement, TSInterfaceDeclaration } from "oxc-parser";
@@ -135,11 +135,6 @@ export function isFunction(node: unknown): node is FunctionNode {
 /** Whether a binding pattern such as `{ a, b: [c] }` declares `name`. */
 export function bindsName(pattern: Node | null | undefined, name: string): boolean {
   return patternNames(pattern).includes(name);
-}
-
-/** Formats a file path relative to the project root, as diagnostics print it. */
-export function projectRelative(ctx: RuleContext): (file: string) => string {
-  return (file) => relative(ctx.project.root, file);
 }
 
 export function isServerSidePath(path: string): boolean {

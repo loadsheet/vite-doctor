@@ -4,6 +4,8 @@ import type { RuleContext } from "../../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../../core/internal/nuxt-import-paths.js";
 import { analyzeScript } from "../../../../../core/internal/script-scope.js";
 import {
+  isUndefined,
+  moduleExportName,
   patternNames,
   scopeProgram,
   TYPE_PARENS_CHAIN,
@@ -26,7 +28,6 @@ import {
 import {
   callIdentity,
   localFunction,
-  moduleExportName,
   offset,
   scopeBindings,
   type ApiIdentity,
@@ -204,15 +205,11 @@ export function composableEvidence(ctx: RuleContext, current: ModuleAnalysis): C
 // The `@vueuse/router` options argument that fall back to the default router, which needs
 // setup, as a bit set: 1 << 1 for the second argument, 1 << 2 for the third.
 function routerDefaultOptions(args: Argument[], bindings: Bindings): number {
-  const isUndefined = (node: Node) =>
-    (node.type === "UnaryExpression" && node.operator === "void") ||
-    (node.type === "Identifier" &&
-      node.name === "undefined" &&
-      !bindings.get(offset(node))?.defs.length);
+  const isGlobal = (node: Node) => !bindings.get(offset(node))?.defs.length;
   const usesDefault = (index: number) => {
     if (args.slice(0, index + 1).some((arg) => arg.type === "SpreadElement")) return false;
     const options = unwrapExpression(args.at(index), TYPE_PARENS_CHAIN);
-    if (!options || isUndefined(options)) return true;
+    if (!options || isUndefined(options, isGlobal)) return true;
     if (options.type !== "ObjectExpression") return false;
     const properties = new Map<string, Node>();
     for (const property of options.properties) {
@@ -229,7 +226,9 @@ function routerDefaultOptions(args: Argument[], bindings: Bindings): number {
     }
     return ["route", "router"].some((key) => {
       const value = properties.get(key);
-      return value === undefined || isUndefined(unwrapExpression(value, TYPE_PARENS_CHAIN));
+      return (
+        value === undefined || isUndefined(unwrapExpression(value, TYPE_PARENS_CHAIN), isGlobal)
+      );
     });
   };
   return (usesDefault(1) ? 1 << 1 : 0) | (usesDefault(2) ? 1 << 2 : 0);

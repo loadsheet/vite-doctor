@@ -1,4 +1,10 @@
-import { scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  memberName,
+  propertyName,
+  scopeNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern } from "./shared.js";
@@ -7,8 +13,6 @@ import { matchesPrefix, templateWrites, type PropertyPath } from "./template-rea
 import {
   constBinding,
   indexedScript,
-  memberName,
-  propertyName,
   scopeAstNode,
   unwrapTs,
   valueParent,
@@ -194,11 +198,7 @@ function isPrimitiveProp(
 /** The type of the non-computed member `key` of a type literal. */
 function propertyType(literal: NodeOf<"TSTypeLiteral">, key: string): Node | undefined {
   for (const member of literal.members) {
-    if (
-      member.type === "TSPropertySignature" &&
-      !member.computed &&
-      propertyName(member.key) === key
-    )
+    if (member.type === "TSPropertySignature" && !member.computed && propertyName(member) === key)
       return member.typeAnnotation?.typeAnnotation;
   }
   return undefined;

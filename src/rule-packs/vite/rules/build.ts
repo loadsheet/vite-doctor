@@ -14,7 +14,7 @@ import {
   type ViteBuildEnvironment,
   type ViteBuildEvidence,
 } from "./build-evidence.js";
-import { projectRelative } from "./shared.js";
+import { projectRelative } from "../../../core/project-paths.js";
 
 // A literal so docs/rules/source.ts can read the Rule id; it must match BUILD_EVIDENCE_RULE.
 const RULE_ID = "vite/build/no-node-builtin-in-client-chunk";

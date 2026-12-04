@@ -1,5 +1,6 @@
 import type { Argument, ObjectExpression } from "oxc-parser";
 import {
+  literalValueOf,
   propertyIdentifier,
   scopeNode,
   staticString,
@@ -343,10 +344,10 @@ function keyCandidates(
     seen.delete(binding);
     return result;
   }
-  if (node.type === "MemberExpression" && node.computed && literalValue(node.property) === 0) {
+  if (node.type === "MemberExpression" && node.computed && literalValueOf(node.property) === 0) {
     const call = unwrapArgument(node.object);
     const callee = call.type === "CallExpression" ? unwrapArgument(call.callee) : undefined;
-    const separator = call.type === "CallExpression" ? literalValue(call.arguments.at(0)) : null;
+    const separator = call.type === "CallExpression" ? literalValueOf(call.arguments.at(0)) : null;
     if (
       call.type === "CallExpression" &&
       callee?.type === "MemberExpression" &&
@@ -386,13 +387,9 @@ function keyCandidates(
   return [[null]];
 }
 
-function literalValue(node: Node | undefined) {
-  return node?.type === "Literal" ? node.value : undefined;
-}
-
 function hasFirstSplitField(args: Argument[]): boolean {
   if (args.length === 1) return true;
-  const limit = literalValue(unwrapArgument(args.at(1)));
+  const limit = literalValueOf(unwrapArgument(args.at(1)));
   return (
     args.length === 2 &&
     typeof limit === "number" &&

@@ -3,12 +3,14 @@ import { type ScopeVariable } from "../../../../../core/internal/script-scope.js
 import {
   declaredVariables,
   isFunctionNode,
+  memberName,
+  propertyName,
   scopeNode,
   type FunctionNode,
   type Node,
   type NodeOf,
 } from "../../../../../core/ast.js";
-import { memberName, propertyName, vueApiCall } from "../vue-api.js";
+import { vueApiCall } from "../vue-api.js";
 import { autoImport, exportedBinding, loadUnit, resolveModuleFile, viteAlias } from "./modules.js";
 import {
   type HtmlSource,
@@ -440,7 +442,7 @@ function markdownMode(
     } else if (arg.type === "ObjectExpression") {
       for (const property of arg.properties) {
         if (property.type !== "Property" || property.computed) return "unknown";
-        if (propertyName(property.key) !== "html") return "unknown";
+        if (propertyName(property) !== "html") return "unknown";
         const value = unwrapValue(property.value);
         if (value.type !== "Literal" || typeof value.value !== "boolean") return "unknown";
         mode = value.value ? "html" : "safe";

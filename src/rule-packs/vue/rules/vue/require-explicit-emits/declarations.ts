@@ -11,9 +11,15 @@ import type {
   TSType,
 } from "oxc-parser";
 import { camelize } from "../../../../../core/internal/component-facts.js";
-import { patternNames, unwrapExpression, type Node } from "../../../../../core/ast.js";
-import { literalStrings, localTypes, propertyKey, typeMembers } from "../macro-types.js";
-import { capitalize, emitKey, stringValue, VALUE_WRAPPERS } from "./names.js";
+import {
+  patternNames,
+  propertyName,
+  unwrapExpression,
+  type Node,
+} from "../../../../../core/ast.js";
+import { literalStrings, localTypes, typeMembers } from "../macro-types.js";
+import { capitalize } from "../../../../../core/internal/component-facts-template.js";
+import { emitKey, stringValue, VALUE_WRAPPERS } from "./names.js";
 
 type Statement = Program["body"][number];
 type LocalTypes = NonNullable<ReturnType<typeof localTypes>>;
@@ -53,9 +59,6 @@ interface SetupFacts {
   models: string[];
   options: OptionFacts;
 }
-
-const unwrap = <T extends Node | null | undefined>(node: T) =>
-  unwrapExpression(node, VALUE_WRAPPERS);
 
 /**
  * Vue's effective component declarations. With both script blocks, the compiler spreads the normal
@@ -155,7 +158,7 @@ function readSetup(statements: Statement[], types: LocalTypes, source: string): 
             ? (runtimeProps(argument) ?? null)
             : new Set<string>();
       } else if (name === "defineModel") {
-        const first = unwrap(argument);
+        const first = unwrapExpression(argument, VALUE_WRAPPERS);
         const model =
           first === undefined || first.type === "ObjectExpression"
             ? "modelValue"
@@ -163,7 +166,7 @@ function readSetup(statements: Statement[], types: LocalTypes, source: string): 
         if (model === undefined) return null;
         facts.models.push(model);
       } else if (name === "defineOptions") {
-        const options = unwrap(argument);
+        const options = unwrapExpression(argument, VALUE_WRAPPERS);
         if (options?.type !== "ObjectExpression") return null;
         readOptions(options, facts.options);
       }
@@ -173,14 +176,14 @@ function readSetup(statements: Statement[], types: LocalTypes, source: string): 
 }
 
 function optionsObject(declaration: ExportDefaultDeclarationKind): ObjectExpression | null {
-  const node = unwrap(declaration);
+  const node = unwrapExpression(declaration, VALUE_WRAPPERS);
   if (node.type === "ObjectExpression") return node;
   if (
     node.type === "CallExpression" &&
     node.callee.type === "Identifier" &&
     node.callee.name === "defineComponent"
   ) {
-    const options = unwrap(node.arguments.at(0));
+    const options = unwrapExpression(node.arguments.at(0), VALUE_WRAPPERS);
     return options?.type === "ObjectExpression" ? options : null;
   }
   return null;
@@ -188,13 +191,13 @@ function optionsObject(declaration: ExportDefaultDeclarationKind): ObjectExpress
 
 function readOptions(options: ObjectExpression, facts: OptionFacts): void {
   for (const property of options.properties) {
-    const key = propertyKey(property);
-    // `propertyKey` names no spread element.
+    const key = propertyName(property);
+    // `propertyName` names no spread element.
     if (!key || property.type !== "Property") {
       facts.opaque = true;
       continue;
     }
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, VALUE_WRAPPERS);
     if (key === "mixins" || key === "extends") facts.opaque = true;
     if (key === "inheritAttrs") facts.inheritAttrs = booleanValue(value) ?? null;
     if (key === "emits") facts.emits = runtimeEmits(value, "options");
@@ -210,10 +213,10 @@ function macroCalls(statement: Statement): CallExpression[] {
     for (const declarator of statement.declarations) roots.push(declarator.init);
   const calls: CallExpression[] = [];
   for (const root of roots) {
-    const node = unwrap(root);
+    const node = unwrapExpression(root, VALUE_WRAPPERS);
     if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") continue;
     if (node.callee.name === "withDefaults") {
-      const inner = unwrap(node.arguments.at(0));
+      const inner = unwrapExpression(node.arguments.at(0), VALUE_WRAPPERS);
       if (inner?.type === "CallExpression") calls.push(inner);
       continue;
     }
@@ -223,7 +226,7 @@ function macroCalls(statement: Statement): CallExpression[] {
 }
 
 function runtimeEmits(input: Node | null | undefined, source: OptionSource): EmitsDeclaration {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, VALUE_WRAPPERS);
   if (!node) return { kind: "known", names: [], form: { style: "array", source } };
   if (node.type === "ArrayExpression") {
     const names: string[] = [];
@@ -237,7 +240,7 @@ function runtimeEmits(input: Node | null | undefined, source: OptionSource): Emi
   if (node.type !== "ObjectExpression") return { kind: "unknown" };
   const names: string[] = [];
   for (const property of node.properties) {
-    const key = propertyKey(property);
+    const key = propertyName(property);
     if (!key) return { kind: "unknown" };
     names.push(key);
   }
@@ -245,7 +248,7 @@ function runtimeEmits(input: Node | null | undefined, source: OptionSource): Emi
 }
 
 function runtimeProps(input: Node | null | undefined): Set<string> | undefined {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, VALUE_WRAPPERS);
   const names = new Set<string>();
   if (node?.type === "ArrayExpression") {
     for (const element of node.elements) {
@@ -257,7 +260,7 @@ function runtimeProps(input: Node | null | undefined): Set<string> | undefined {
   }
   if (node?.type !== "ObjectExpression") return undefined;
   for (const property of node.properties) {
-    const key = propertyKey(property);
+    const key = propertyName(property);
     if (!key) return undefined;
     names.add(camelize(key));
   }
@@ -284,7 +287,7 @@ function typeEmits(type: TSType, types: LocalTypes, source: string): EmitsDeclar
   let param = "e";
   for (const member of members) {
     if (member.type === "TSPropertySignature" || member.type === "TSMethodSignature") {
-      const key = propertyKey(member);
+      const key = propertyName(member);
       if (!key) return { kind: "unknown" };
       names.push(key);
       continue;
@@ -324,7 +327,7 @@ function typeProps(type: TSType, types: LocalTypes): Set<string> | null {
   const names = new Set<string>();
   for (const member of members) {
     if (member.type !== "TSPropertySignature" && member.type !== "TSMethodSignature") return null;
-    const key = propertyKey(member);
+    const key = propertyName(member);
     if (!key) return null;
     names.add(camelize(key));
   }

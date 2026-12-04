@@ -4,14 +4,16 @@ import { loadTypeScript, loadVueCompilerSfc } from "../../../../../core/internal
 import { scriptScope } from "../../../../../core/internal/script-scope.js";
 import {
   isNodeOf,
+  moduleExportName,
   patternNames,
   propertyKey,
+  propertyKeyOrIndex,
   TYPE_PARENS_CHAIN,
   unwrapExpression,
   type Node,
   type NodeOf,
 } from "../../../../../core/ast.js";
-import { propertyName } from "../vue-api.js";
+
 import { isPrimitiveLiteral } from "./conditions.js";
 
 const VUE_UNPREFIXED_IDENTIFIERS = new Set(
@@ -143,8 +145,7 @@ function heuristicSetupReads(
         if (statement.start < setup.loc.start.offset || statement.end > setup.loc.end.offset) {
           if (!setupVariables || setupVariables.get(local)?.isValueVariable) continue;
         }
-        const imported = propertyName(specifier.imported);
-        if (imported !== undefined) vueImports.set(local, imported);
+        vueImports.set(local, moduleExportName(specifier.imported));
       }
     }
   }
@@ -157,7 +158,7 @@ function heuristicSetupReads(
     if (props && declaration.id.type === "ObjectPattern") {
       for (const property of declaration.id.properties) {
         if (property.type !== "Property") continue;
-        const key = staticKey(property);
+        const key = propertyKeyOrIndex(property.key, property.computed);
         const local =
           property.value.type === "AssignmentPattern" ? property.value.left : property.value;
         if (key === undefined || local.type !== "Identifier" || !readable(local.name)) continue;
@@ -377,16 +378,6 @@ function babelDefinePropsCall(node: BabelExpression | null | undefined) {
   return undefined;
 }
 
-// Kept apart from core `propertyKey`: a computed literal key and a number key have a name here,
-// and a template-literal key has none.
-function staticKey(property: NodeOf<"Property">): string | undefined {
-  const { key } = property;
-  if (!property.computed && key.type === "Identifier") return key.name;
-  if (key.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number"))
-    return String(key.value);
-  return undefined;
-}
-
 function runtimePropKeys(node: Node | null | undefined): Set<string> {
   if (node?.type === "ArrayExpression") {
     return new Set(
@@ -398,7 +389,10 @@ function runtimePropKeys(node: Node | null | undefined): Set<string> {
   if (node?.type === "ObjectExpression") {
     return new Set(
       node.properties.flatMap((property) => {
-        const key = property.type === "Property" ? staticKey(property) : undefined;
+        const key =
+          property.type === "Property"
+            ? propertyKeyOrIndex(property.key, property.computed)
+            : undefined;
         return key === undefined ? [] : [key];
       }),
     );

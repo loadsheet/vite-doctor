@@ -22,6 +22,7 @@ import {
 import { declaredNames, isNonReference } from "../nuxt-config-ast.js";
 import { NUXT_APP_DIRS, toPosixPath, walkScriptLocal } from "../shared.js";
 import { isFunctionNode, isNodeOf, type Node } from "../../../../../core/ast.js";
+import { isInside } from "../../../../../core/project-paths.js";
 import { absolute, type Layer } from "./layers.js";
 import {
   ALL_EXPORTS,
@@ -422,8 +423,4 @@ function isAppPath(path: string): boolean {
     return path.endsWith(".vue");
   }
   return /^(?:app|error)\.vue$|^app\.config\.[cm]?[jt]s$/.test(path);
-}
-
-function isInside(path: string, dir: string): boolean {
-  return path === dir || path.startsWith(`${dir}/`);
 }

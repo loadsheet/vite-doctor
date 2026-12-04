@@ -5,8 +5,8 @@ import {
   walkTemplateExpressions,
 } from "../../../../core/internal/template.js";
 import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
-import { memberName, unwrapTs } from "./vue-api.js";
-import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { unwrapTs } from "./vue-api.js";
+import { memberName, parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 type TemplateWriteOperation = NodeOf<
   "AssignmentExpression" | "UpdateExpression" | "UnaryExpression"

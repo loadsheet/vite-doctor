@@ -1,4 +1,11 @@
-import { type FunctionNode, isFunctionNode, type Node } from "../../../../../core/ast.js";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  type Node,
+  memberName,
+  propertyName,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
 import {
   acquiresOnlyOnClient,
   executes,
@@ -17,15 +24,13 @@ import {
   identity,
   isFunctionOwned,
   listenerTarget,
-  memberName,
   MOUNT_HOOKS,
   OPTIONS_ACQUIRE,
   OPTIONS_CLEANUP,
   owner,
-  propertyName,
   type Resource,
   type ResourceState,
-  unwrap,
+  RESOURCE_WRAPPERS,
   vueApi,
   WATCHERS,
 } from "./state.js";
@@ -41,7 +46,7 @@ export function disposes(state: ResourceState, node: Node, resource: Resource): 
   if (node.type !== "CallExpression") return false;
   if (resource.event) {
     const { event } = resource;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, RESOURCE_WRAPPERS);
     return (
       (browserApi(state, callee) === "removeEventListener" ||
         (callee.type === "MemberExpression" && memberName(callee) === "removeEventListener")) &&
@@ -72,7 +77,7 @@ function releases(state: ResourceState, node: Node, resource: Resource): boolean
       identity(state, node.arguments.at(0)) === resource.handle
     );
   }
-  const callee = unwrap(node.callee);
+  const callee = unwrapExpression(node.callee, RESOURCE_WRAPPERS);
   return (
     callee.type === "MemberExpression" &&
     memberName(callee) === (resource.kind === "observer" ? "disconnect" : "close") &&
@@ -95,7 +100,7 @@ function changedAfterAcquisition(
       continue;
     if (
       node.type === "AssignmentExpression" &&
-      unwrap(node.right) !== resource.node &&
+      unwrapExpression(node.right, RESOURCE_WRAPPERS) !== resource.node &&
       replaces(identity(state, node.left), key)
     )
       return true;
@@ -167,7 +172,7 @@ function discardedCallbackReturn(state: ResourceState, functionNode: FunctionNod
       callback(state, callbackArgument) === functionNode
     )
       return true;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, RESOURCE_WRAPPERS);
     return (
       callee.type === "MemberExpression" &&
       memberName(callee) === "forEach" &&

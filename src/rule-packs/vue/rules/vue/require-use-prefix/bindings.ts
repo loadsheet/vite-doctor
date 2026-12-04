@@ -1,4 +1,4 @@
-import type { CallExpression, ModuleExportName } from "oxc-parser";
+import type { CallExpression } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "../../../../../core/internal/script-scope.js";
 import {
   isFunctionNode,
@@ -31,10 +31,6 @@ export function scopeBindings(scope: ScriptScope): Bindings {
     for (const reference of references)
       bindings.set(offset(scopeNode(reference.identifier)), reference.resolved);
   return bindings;
-}
-
-export function moduleExportName(node: ModuleExportName): string {
-  return node.type === "Identifier" ? node.name : node.value;
 }
 
 export function localFunction(identifier: Node, bindings: Bindings): Node | undefined {
