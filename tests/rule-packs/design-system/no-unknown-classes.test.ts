@@ -347,8 +347,44 @@ test.each([
   );
 });
 
-test.each(["slidev talks/keynote.md", "slidev build 'talks/keynote.md' --out dist"])(
-  "counts Slidev styles from the entrypoint in %s, not an imported chapter",
+test.each([
+  "slidev talks/keynote.md",
+  "slidev --open talks/keynote.md",
+  "pnpm exec slidev -o false talks/keynote.md --port=3031",
+  "slidev build 'talks/keynote.md' --out dist",
+  "slidev build talks/keynote.md -o dist",
+  'slidev build --out="dist folder" talks/keynote.md talks/workshop/intro.md',
+  "slidev export talks/keynote.md talks/workshop/intro.md",
+  "slidev export --range 1,4-5,6 talks/keynote.md talks/workshop/intro.md",
+  "slidev export talks/keynote.md --range=1,4-5,6 talks/workshop/intro.md",
+])("counts Slidev styles from the entrypoint in %s, not an imported chapter", async (script) => {
+  const hasWorkshop = script.includes("talks/workshop/intro.md");
+  const { diagnostics } = await diagnose(
+    {
+      "package.json": JSON.stringify({
+        dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+        scripts: { slides: script },
+      }),
+      "slides.md": "# Unused default deck",
+      "style.css": ".unused-default {}",
+      "talks/keynote.md": "---\nsrc: ./chapters/slides.md\n---\n",
+      "talks/styles.css": ".slide-title { font-size: 3rem }",
+      "talks/workshop/intro.md": "# Workshop",
+      "talks/workshop/style.css": ".workshop-title {}",
+      "talks/chapters/slides.md": "# Hello",
+      "talks/chapters/style.css": ".chapter-title { font-size: 3rem }",
+      "talks/components/Title.vue": `<template><h1 class="slide-title chapter-title unused-default${hasWorkshop ? " workshop-title" : ""}" /></template>`,
+    },
+    "vite",
+  );
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"chapter-title"'),
+    expect.stringContaining('"unused-default"'),
+  ]);
+});
+
+test.each([undefined, "slidev --open", "slidev --port 3031 --open=false"])(
+  "counts styles for Slidev's default entrypoint (%s)",
   async (script) => {
     const { diagnostics } = await diagnose(
       {
@@ -356,32 +392,40 @@ test.each(["slidev talks/keynote.md", "slidev build 'talks/keynote.md' --out dis
           dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
           scripts: { slides: script },
         }),
-        "talks/keynote.md": "---\nsrc: ./chapters/slides.md\n---\n",
-        "talks/styles.css": ".slide-title { font-size: 3rem }",
-        "talks/chapters/slides.md": "# Hello",
-        "talks/chapters/style.css": ".chapter-title { font-size: 3rem }",
-        "talks/components/Title.vue":
-          '<template><h1 class="slide-title chapter-title" /></template>',
+        "slides.md": "# Hello",
+        "styles/index.css": ".slide-title { font-size: 3rem }",
+        "components/Title.vue": '<template><h1 class="slide-title" /></template>',
       },
       "vite",
     );
-    expect(diagnostics.map(({ why }) => why)).toEqual([expect.stringContaining('"chapter-title"')]);
+    expect(diagnostics).toEqual([]);
   },
 );
 
-test("counts styles for Slidev's default entrypoint", async () => {
+test.each([
+  "slidev --unknown talks/keynote.md",
+  "slidev --open $DECK",
+  "slidev talks/keynote.md && echo done",
+  "slidev\necho talks/keynote.md",
+])("does not infer Slidev stylesheet evidence for %s", async (script) => {
   const { diagnostics } = await diagnose(
     {
       "package.json": JSON.stringify({
         dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
+        scripts: { slides: script },
       }),
-      "slides.md": "# Hello",
-      "styles/index.css": ".slide-title { font-size: 3rem }",
-      "components/Title.vue": '<template><h1 class="slide-title" /></template>',
+      "slides.md": "# Default",
+      "style.css": ".default-title {}",
+      "talks/keynote.md": "# Keynote",
+      "talks/style.css": ".keynote-title {}",
+      "components/Title.vue": '<template><h1 class="default-title keynote-title" /></template>',
     },
     "vite",
   );
-  expect(diagnostics).toEqual([]);
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"default-title"'),
+    expect.stringContaining('"keynote-title"'),
+  ]);
 });
 
 test("prefers a root-relative CSS import to a filesystem path, with an absolute fallback", async () => {

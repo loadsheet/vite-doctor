@@ -174,9 +174,73 @@ async function collectProjectClasses(
   return classes;
 }
 
-const slidevCommand = /^(?:(?:pnpm|npm) exec )?slidev(?:\s+(?:dev|build|export)\b)?(?=\s|$)/;
-const slidevArguments =
-  /^(?:(?:"([^"$`]+\.md)"|'([^']+\.md)'|([\w./-]+\.md))(?=\s|$))?(?:\s*--[\w-]+(?:[= ][\w./-]+)?)*\s*$/;
+const slidevCommand = /^(?:(?:pnpm|npm)[ \t]+exec[ \t]+)?slidev(?=\s|$)[ \t]*/;
+const slidevArgument =
+  /(--?[\w-]+=)?(?:([\w@./,:=+-]+)|"([^"\\$`\r\n]*)"|'([^'\\\r\n]*)')(?:[ \t]+|$)/y;
+const slidevExportOptions = {
+  boolean: ["--dark", "--with-clicks", "-c", "--with-toc", "--per-slide", "--omit-background"],
+  value: [
+    "--output",
+    "--format",
+    "--timeout",
+    "--wait",
+    "--wait-until",
+    "--range",
+    "--executable-path",
+    "--scale",
+  ],
+};
+const slidevOptions = {
+  dev: {
+    boolean: ["--open", "-o", "--force", "-f", "--inspect"],
+    value: ["--port", "-p", "--base", "--log", "--bind", "--theme", "-t"],
+  },
+  build: {
+    boolean: ["--without-notes", "--inspect"],
+    value: ["--out", "-o", "--base", "--router-mode", "--theme", "-t"],
+  },
+  export: slidevExportOptions,
+};
+
+function parseSlidevEntries(source: string): string[] {
+  const args: string[] = [];
+  slidevArgument.lastIndex = 0;
+  while (slidevArgument.lastIndex < source.length) {
+    const match = slidevArgument.exec(source);
+    if (!match) return [];
+    args.push((match.at(1) ?? "") + (match.at(2) ?? match.at(3) ?? match[4]));
+  }
+  const first = args.at(0);
+  const subcommand = first === "build" || first === "export" || first === "dev" ? first : undefined;
+  const command = subcommand ?? "dev";
+  const options = slidevOptions[command];
+  const entries: string[] = [];
+  for (let index = subcommand ? 1 : 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith("-")) {
+      if (!arg.endsWith(".md") || (command === "dev" && entries.length > 0)) return [];
+      entries.push(arg);
+      continue;
+    }
+    const equals = arg.indexOf("=");
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    const inlineValue = equals < 0 ? undefined : arg.slice(equals + 1);
+    const next = args.at(index + 1);
+    if (options.boolean.includes(flag)) {
+      if (inlineValue === undefined) {
+        if (next === "true" || next === "false") index++;
+      } else if (inlineValue !== "true" && inlineValue !== "false") return [];
+    } else if (flag.startsWith("--no-") && options.boolean.includes(`--${flag.slice(5)}`)) {
+      if (inlineValue !== undefined) return [];
+    } else if (options.value.includes(flag)) {
+      if (inlineValue === undefined) {
+        if (next === undefined || next.startsWith("-")) return [];
+        index++;
+      }
+    } else return [];
+  }
+  return entries.length > 0 ? entries : ["slides.md"];
+}
 
 function slidevEntries(fs: RuleFileSystem, cwd: string): string[] {
   const manifest = fs.readJson(join(cwd, "package.json"));
@@ -186,11 +250,11 @@ function slidevEntries(fs: RuleFileSystem, cwd: string): string[] {
   let hasSlidevCommand = false;
   for (const script of scripts) {
     if (typeof script !== "string") continue;
-    const command = slidevCommand.exec(script.trim());
+    const source = script.trim();
+    const command = slidevCommand.exec(source);
     if (!command) continue;
     hasSlidevCommand = true;
-    const args = slidevArguments.exec(script.trim().slice(command[0].length).trimStart());
-    if (args) entries.add(args.slice(1).find(Boolean) ?? "slides.md");
+    for (const entry of parseSlidevEntries(source.slice(command[0].length))) entries.add(entry);
   }
   if (
     !hasSlidevCommand &&
