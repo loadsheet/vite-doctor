@@ -1,4 +1,9 @@
-import { type AnyNode, walkScriptLocal } from "../../../../../core/rule-authoring.js";
+import {
+  isFunctionNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import {
   arrayElementCount,
   localObjectProperty,
@@ -6,23 +11,53 @@ import {
   unwrapExpression,
 } from "./values.js";
 import { asyncResultIsConsumed, isInactivePath } from "./async-results.js";
-import { containingFunction, patternBinds, resolveLocalBinding } from "./bindings.js";
+import {
+  containingFunction,
+  memberKeyValue,
+  type Parents,
+  patternBinds,
+  resolveLocalBinding,
+} from "./bindings.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { projectionIncludes } from "./projection.js";
+import {
+  globalMethodName,
+  isOneOf,
+  outerExpression,
+  type ParentLookup,
+  rootOf,
+  scopeBody,
+  scriptParent,
+} from "./flow-nodes.js";
+
+type CallNode = NodeOf<"CallExpression">;
+
+// The array methods that call their callback for every element of a non-empty array.
+const ITERATION_METHODS = [
+  "map",
+  "flatMap",
+  "sort",
+  "toSorted",
+  "filter",
+  "some",
+  "every",
+  "find",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+  "reduce",
+  "reduceRight",
+];
 
 export function resultCallbackCall(
-  fn: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  expression = fn,
+  fn: FunctionNode,
+  parents: Parents,
+  argument: Node = fn,
   includeEffects = false,
-): AnyNode {
+): CallNode | null {
   if (fn.generator) return null;
-  while (
-    parents.get(expression) &&
-    unwrapExpression(parents.get(expression)) === unwrapExpression(expression)
-  )
-    expression = parents.get(expression);
+  const expression = outerExpression(argument, parents);
   const call = parents.get(expression);
   if (call?.type !== "CallExpression") return null;
   if (call.callee === expression)
@@ -36,93 +71,76 @@ export function resultCallbackCall(
       : null;
   if (fn.async && !includeEffects && !asyncIterationResultIsConsumed(call, parents)) return null;
   if (
-    call.callee?.type === "MemberExpression" &&
-    call.callee.object?.name === "Array" &&
+    globalMethodName(call.callee, "Array") === "from" &&
     !resolveLocalBinding(call, "Array", parents) &&
-    (call.callee.computed ? call.callee.property?.value : call.callee.property?.name) === "from" &&
-    call.arguments[1] === expression
+    call.arguments.at(1) === expression
   ) {
     return arrayFromCallbackCall(call, parents);
   }
-  if (call.arguments[0] !== expression) return null;
-  if (call.callee?.type === "Identifier" && call.callee.name === "computed") {
+  if (call.arguments.at(0) !== expression) return null;
+  if (call.callee.type === "Identifier" && call.callee.name === "computed") {
     if (includeEffects) return null;
     const binding = resolveLocalBinding(call, "computed", parents);
-    return !binding ||
-      (binding.type === "ImportSpecifier" &&
-        binding.imported?.name === "computed" &&
-        ["vue", "#imports"].includes(parents.get(binding)?.source?.value))
+    if (!binding) return call;
+    const declaration = parents.get(binding);
+    return binding.type === "ImportSpecifier" &&
+      binding.imported.type === "Identifier" &&
+      binding.imported.name === "computed" &&
+      declaration?.type === "ImportDeclaration" &&
+      isOneOf(declaration.source.value, ["vue", "#imports"])
       ? call
       : null;
   }
-  if (
-    call.callee?.type === "MemberExpression" &&
-    (!call.callee.computed || call.callee.property?.type === "Literal") &&
-    [
-      ...(includeEffects ? ["forEach"] : []),
-      "map",
-      "flatMap",
-      "sort",
-      "toSorted",
-      "filter",
-      "some",
-      "every",
-      "find",
-      "findIndex",
-      "findLast",
-      "findLastIndex",
-      "reduce",
-      "reduceRight",
-    ].includes(call.callee.computed ? call.callee.property?.value : call.callee.property?.name)
-  ) {
-    const receiver = unwrapExpression(call.callee.object);
-    const bindings = new Set<AnyNode>();
-    let value = receiver;
-    let scope = containingFunction(call, parents);
-    if (!scope) {
-      scope = call;
-      while (parents.get(scope)) scope = parents.get(scope);
-    }
-    while (value?.type === "Identifier") {
-      const binding = resolveLocalBinding(value, value.name, parents);
-      if (!binding || bindings.has(binding) || hasPriorAliasWrite(call, binding, scope, parents))
-        return null;
-      bindings.add(binding);
-      value = unwrapExpression(binding.init);
-    }
-    if (value?.type === "ArrayExpression") {
-      const method = call.callee.computed ? call.callee.property.value : call.callee.property.name;
-      const minimum =
-        ["sort", "toSorted"].includes(method) ||
-        (["reduce", "reduceRight"].includes(method) && call.arguments.length < 2)
-          ? 2
-          : 1;
-      const count = arrayLiteralCount(value, call, method, scope, parents);
-      if (count < minimum) return null;
-      if (!iterationMethodReplaced(bindings, method, call, scope, parents)) return call;
-    }
+  if (call.callee.type === "MemberExpression") {
+    const method = memberKeyValue(call.callee);
+    if (
+      typeof method === "string" &&
+      (ITERATION_METHODS.includes(method) || (includeEffects && method === "forEach"))
+    )
+      return arrayIterationCall(call, call.callee, method, parents);
   }
   return null;
 }
 
+// `call` when it iterates a non-empty array literal that nothing in between has replaced.
+function arrayIterationCall(
+  call: CallNode,
+  callee: NodeOf<"MemberExpression">,
+  method: string,
+  parents: Parents,
+): CallNode | null {
+  const bindings = new Set<Node>();
+  let value: Node | null | undefined = unwrapExpression(callee.object);
+  const scope = containingFunction(call, parents) ?? rootOf(call, parents);
+  while (value?.type === "Identifier") {
+    const binding = resolveLocalBinding(value, value.name, parents);
+    if (!binding || bindings.has(binding) || hasPriorAliasWrite(call, binding, scope, parents))
+      return null;
+    bindings.add(binding);
+    value = unwrapExpression(binding.type === "VariableDeclarator" ? binding.init : undefined);
+  }
+  if (value?.type !== "ArrayExpression") return null;
+  const minimum =
+    isOneOf(method, ["sort", "toSorted"]) ||
+    (isOneOf(method, ["reduce", "reduceRight"]) && call.arguments.length < 2)
+      ? 2
+      : 1;
+  const count = arrayLiteralCount(value, call, method, scope, parents);
+  if (count < minimum) return null;
+  return iterationMethodReplaced(bindings, method, call, scope, parents) ? null : call;
+}
+
 // Whether an async callback of `map` or `flatMap` feeds a consumed `Promise.all`.
-function asyncIterationResultIsConsumed(
-  call: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-): boolean {
+function asyncIterationResultIsConsumed(call: CallNode, parents: Parents): boolean {
   const aggregate = parents.get(call);
-  const method = call.callee?.computed ? call.callee.property?.value : call.callee?.property?.name;
-  return !(
-    !["map", "flatMap"].includes(method) ||
-    aggregate?.type !== "CallExpression" ||
-    aggregate.arguments[0] !== call ||
-    aggregate.callee?.type !== "MemberExpression" ||
-    aggregate.callee.object?.name !== "Promise" ||
-    (aggregate.callee.computed
-      ? aggregate.callee.property?.value
-      : aggregate.callee.property?.name) !== "all" ||
-    resolveLocalBinding(aggregate, "Promise", parents) ||
-    !asyncResultIsConsumed(
+  const method = call.callee.type === "MemberExpression" ? memberKeyValue(call.callee) : undefined;
+  return (
+    isOneOf(method, ["map", "flatMap"]) &&
+    aggregate?.type === "CallExpression" &&
+    aggregate.arguments.at(0) === call &&
+    globalMethodName(aggregate.callee, "Promise") === "all" &&
+    !resolveLocalBinding(aggregate, "Promise", parents) &&
+    asyncResultIsConsumed(
       aggregate,
       (node) => parents.get(node),
       (node) => !resolveLocalBinding(node, "Promise", parents),
@@ -131,8 +149,8 @@ function asyncIterationResultIsConsumed(
 }
 
 // `call` when `Array.from(input, callback)` calls the callback at least once.
-function arrayFromCallbackCall(call: AnyNode, parents: WeakMap<AnyNode, AnyNode>): AnyNode {
-  const input = resolveLocalValue(call.arguments[0], parents, new Set(), [], call);
+function arrayFromCallbackCall(call: CallNode, parents: Parents): CallNode | null {
+  const input = resolveLocalValue(call.arguments.at(0), parents, new Set(), [], call);
   if (input?.type === "ArrayExpression") return arrayElementCount(input, true) > 0 ? call : null;
   if (input?.type === "Literal" && typeof input.value === "string")
     return input.value.length > 0 ? call : null;
@@ -147,11 +165,11 @@ function arrayFromCallbackCall(call: AnyNode, parents: WeakMap<AnyNode, AnyNode>
 
 // How many elements the array literal `value` holds when `call` iterates it, or Infinity when unknown.
 function arrayLiteralCount(
-  value: AnyNode,
-  call: AnyNode,
+  value: NodeOf<"ArrayExpression">,
+  call: CallNode,
   method: string,
-  scope: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  scope: Node,
+  parents: Parents,
 ): number {
   const visitsHoles = ["find", "findIndex", "findLast", "findLastIndex"].includes(method);
   let length = 0;
@@ -159,7 +177,7 @@ function arrayLiteralCount(
   for (const element of value.elements) {
     if (element?.type === "SpreadElement") {
       const size =
-        element.argument?.type === "ArrayExpression"
+        element.argument.type === "ArrayExpression"
           ? arrayElementCount(element.argument, true)
           : Infinity;
       if (!Number.isFinite(size)) {
@@ -172,39 +190,48 @@ function arrayLiteralCount(
       length++;
     }
   }
-  walkScriptLocal(scope.body, (write) => {
+  for (const write of scriptNodesOfType(
+    scopeBody(scope),
+    "AssignmentExpression",
+    "UpdateExpression",
+    "CallExpression",
+  )) {
     if (
       write.start <= value.start ||
       write.start >= call.start ||
       isInactivePath(write, scope, parents)
     )
-      return;
-    const target =
-      write.type === "AssignmentExpression" || write.type === "UpdateExpression"
-        ? unwrapExpression(write.left ?? write.argument)
-        : write.type === "CallExpression"
-          ? unwrapExpression(write.callee)
-          : null;
-    if (target?.type !== "MemberExpression" || resolveLocalValue(target.object, parents) !== value)
-      return;
-    const key = target.computed ? target.property?.value : target.property?.name;
+      continue;
+    const target = unwrapExpression(
+      write.type === "AssignmentExpression"
+        ? write.left
+        : write.type === "UpdateExpression"
+          ? write.argument
+          : write.callee,
+    );
+    if (target.type !== "MemberExpression" || resolveLocalValue(target.object, parents) !== value)
+      continue;
+    const key = memberKeyValue(target);
     const dominates = writeDominatesReference(write, call, scope, parents);
+    const lengthValue =
+      write.type === "AssignmentExpression" && write.right.type === "Literal"
+        ? write.right.value
+        : undefined;
     if (
       write.type === "AssignmentExpression" &&
       key === "length" &&
       write.operator === "=" &&
-      write.right?.type === "Literal" &&
-      Number.isInteger(write.right.value) &&
-      write.right.value >= 0 &&
-      write.right.value < 2 ** 32 &&
+      typeof lengthValue === "number" &&
+      Number.isInteger(lengthValue) &&
+      lengthValue >= 0 &&
+      lengthValue < 2 ** 32 &&
       dominates
     ) {
-      length = write.right.value;
+      length = lengthValue;
       if (length === 0) occupied = new Set();
       else if (occupied) occupied = new Set([...occupied].filter((index) => index < length));
-    } else if (write.type === "CallExpression" && ["push", "unshift"].includes(key) && dominates) {
-      if (write.arguments.some((argument: AnyNode) => argument.type === "SpreadElement"))
-        occupied = null;
+    } else if (write.type === "CallExpression" && isOneOf(key, ["push", "unshift"]) && dominates) {
+      if (write.arguments.some((argument) => argument.type === "SpreadElement")) occupied = null;
       else if (occupied) {
         const added = write.arguments.length;
         if (key === "unshift") occupied = new Set([...occupied].map((index) => index + added));
@@ -212,7 +239,7 @@ function arrayLiteralCount(
           occupied.add(key === "push" ? length + index : index);
         length += added;
       }
-    } else if (write.type === "CallExpression" && ["pop", "shift"].includes(key) && dominates) {
+    } else if (write.type === "CallExpression" && isOneOf(key, ["pop", "shift"]) && dominates) {
       if (occupied) {
         if (key === "pop") occupied.delete(length - 1);
         else
@@ -224,51 +251,50 @@ function arrayLiteralCount(
       key === undefined ||
       /^\d+$/.test(String(key)) ||
       (write.type === "CallExpression" &&
-        ["push", "unshift", "pop", "shift", "splice", "fill", "copyWithin"].includes(key))
+        isOneOf(key, ["push", "unshift", "pop", "shift", "splice", "fill", "copyWithin"]))
     ) {
       occupied = null;
     }
-  });
+  }
   return occupied ? (visitsHoles ? length : occupied.size) : Infinity;
 }
 
 // Whether a write before `call` replaces `method` on one of the receiver bindings.
 function iterationMethodReplaced(
-  bindings: Set<AnyNode>,
+  bindings: Set<Node>,
   method: string,
-  call: AnyNode,
-  scope: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  call: CallNode,
+  scope: Node,
+  parents: Parents,
 ): boolean {
-  let methodReplaced = false;
-  for (const binding of bindings)
-    scriptNodesOfType(scope.body, "AssignmentExpression").forEach((write) => {
-      const target = write.type === "AssignmentExpression" ? unwrapExpression(write.left) : null;
-      if (
-        write.start <= binding.start ||
-        write.start >= call.start ||
-        target?.type !== "MemberExpression" ||
-        unwrapExpression(target.object)?.type !== "Identifier"
-      )
-        return;
-      const key = target.computed ? target.property?.value : target.property?.name;
-      if (
+  return [...bindings].some((binding) =>
+    scriptNodesOfType(scopeBody(scope), "AssignmentExpression").some((write) => {
+      const target = unwrapExpression(write.left);
+      if (write.start <= binding.start || write.start >= call.start) return false;
+      if (target.type !== "MemberExpression") return false;
+      const object = unwrapExpression(target.object);
+      if (object.type !== "Identifier") return false;
+      const key = memberKeyValue(target);
+      return (
         (key === undefined || String(key) === method) &&
-        resolveLocalBinding(write, unwrapExpression(target.object).name, parents) === binding &&
+        resolveLocalBinding(write, object.name, parents) === binding &&
         writeDominatesReference(write, call, scope, parents)
-      )
-        methodReplaced = true;
-    });
-  return methodReplaced;
+      );
+    }),
+  );
 }
 
-export function alwaysReplacesCompletion(node: AnyNode): boolean {
+export function alwaysReplacesCompletion(node: Node | null | undefined): boolean {
   if (!node) return false;
   if (
-    ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(node.type)
+    node.type === "ReturnStatement" ||
+    node.type === "ThrowStatement" ||
+    node.type === "BreakStatement" ||
+    node.type === "ContinueStatement"
   )
     return true;
-  if (node.type === "BlockStatement") return node.body.some(alwaysReplacesCompletion);
+  if (node.type === "BlockStatement")
+    return node.body.some((item) => alwaysReplacesCompletion(item));
   if (node.type === "IfStatement")
     return alwaysReplacesCompletion(node.consequent) && alwaysReplacesCompletion(node.alternate);
   if (node.type === "TryStatement")
@@ -280,14 +306,10 @@ export function alwaysReplacesCompletion(node: AnyNode): boolean {
   return false;
 }
 
-export function returnIsOverridden(node: AnyNode, parentOf: (node: AnyNode) => AnyNode): boolean {
-  for (let current = node; current; current = parentOf(current)) {
-    const parent = parentOf(current);
-    if (
-      !parent ||
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(parent.type)
-    )
-      return false;
+export function returnIsOverridden(node: Node, parentOf: ParentLookup): boolean {
+  for (let current: Node | undefined = node; current; current = scriptParent(parentOf, current)) {
+    const parent = scriptParent(parentOf, current);
+    if (!parent || isFunctionNode(parent)) return false;
     if (
       parent.type === "TryStatement" &&
       current !== parent.finalizer &&
@@ -299,20 +321,17 @@ export function returnIsOverridden(node: AnyNode, parentOf: (node: AnyNode) => A
 }
 
 export function parameterContributesToReturn(
-  fn: AnyNode,
+  fn: FunctionNode,
   index: number,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
-  argumentSource?: [AnyNode, AnyNode],
+  parents: Parents,
+  seen = new Set<Node>(),
+  argumentSource?: [Node, Node],
   sourcePath: (string | null)[] = [],
 ): boolean {
-  const parameter =
-    fn.params[index] ?? fn.params.find((param: AnyNode) => param.type === "RestElement");
+  const parameter = fn.params.at(index) ?? fn.params.find((param) => param.type === "RestElement");
   if (!parameter) return false;
-  let contributes = false;
-  scriptNodesOfType(fn.body, "Identifier").forEach((reference) => {
-    if (
-      reference.type === "Identifier" &&
+  return scriptNodesOfType(fn.body, "Identifier").some(
+    (reference) =>
       patternBinds(parameter, reference.name) &&
       resolveLocalBinding(reference, reference.name, parents) === parameter &&
       !hasPriorAliasWrite(reference, parameter, fn, parents) &&
@@ -326,15 +345,12 @@ export function parameterContributesToReturn(
           sourcePath,
           parameter.type === "RestElement" ? [String(index - fn.params.indexOf(parameter))] : [],
         )) &&
-      contributesToReturn(reference, fn, parents, new Set(seen))
-    )
-      contributes = true;
-  });
-  return contributes;
+      contributesToReturn(reference, fn, parents, new Set(seen)),
+  );
 }
 
-export function invocationMethod(callee: AnyNode): string | null {
-  if (callee?.type !== "MemberExpression") return null;
-  const method = callee.computed ? callee.property?.value : callee.property?.name;
+export function invocationMethod(callee: Node): "call" | "apply" | null {
+  if (callee.type !== "MemberExpression") return null;
+  const method = memberKeyValue(callee);
   return method === "call" || method === "apply" ? method : null;
 }

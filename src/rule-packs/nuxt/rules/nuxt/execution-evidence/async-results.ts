@@ -1,72 +1,100 @@
-import { type AnyNode, findAncestor, walkScriptLocal } from "../../../../../core/rule-authoring.js";
+import { findAncestor } from "../../../../../core/rule-authoring.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
-import { containingFunction, resolveLocalBinding } from "./bindings.js";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
+import {
+  containingFunction,
+  memberKeyValue,
+  type Parents,
+  resolveLocalBinding,
+} from "./bindings.js";
 import { isUndefinedValue, resolveLocalValue, unwrapExpression } from "./values.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import { patternPath } from "./projection.js";
 import { parameterContributesToReturn, returnIsOverridden } from "./callbacks.js";
+import {
+  collectParents,
+  globalMethodName,
+  isOneOf,
+  outerExpression,
+  type ParentLookup,
+  parentOfLinked,
+  rootOf,
+  scopeBody,
+  scriptParent,
+  scriptRootOf,
+} from "./flow-nodes.js";
 
-export function resultAliases(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
-): AnyNode[] {
+type CallNode = NodeOf<"CallExpression">;
+type YieldNode = NodeOf<"YieldExpression">;
+
+const LOOP_STATEMENTS: ReadonlySet<string> = new Set([
+  "ForStatement",
+  "ForOfStatement",
+  "ForInStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+]);
+
+// Wrappers that pass a promise through unchanged.
+const TRANSPARENT_PARENTS: ReadonlySet<string> = new Set([
+  "ParenthesizedExpression",
+  "SequenceExpression",
+  "TSSatisfiesExpression",
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+]);
+
+export function resultAliases(node: Node, parents: Parents, seen = new Set<Node>()): Node[] {
   if (seen.has(node)) return [];
   seen.add(node);
   const results = [node];
   const array = parents.get(node);
-  if (array?.type === "ArrayExpression" && array.elements.includes(node)) {
-    let scope = array;
-    while (parents.get(scope)) scope = parents.get(scope);
-    scriptNodesOfType(scope, "CallExpression").forEach((aggregate) => {
+  if (array?.type === "ArrayExpression" && array.elements.some((element) => element === node)) {
+    const root = rootOf(array, parents);
+    scriptNodesOfType(root, "CallExpression").forEach((aggregate) => {
       if (
-        aggregate.type === "CallExpression" &&
         aggregate.start > array.end &&
-        aggregate.callee?.type === "MemberExpression" &&
-        aggregate.callee.object?.name === "Promise" &&
-        ["all", "race", "any", "allSettled"].includes(
-          aggregate.callee.computed
-            ? aggregate.callee.property?.value
-            : aggregate.callee.property?.name,
-        ) &&
+        isOneOf(globalMethodName(aggregate.callee, "Promise"), [
+          "all",
+          "race",
+          "any",
+          "allSettled",
+        ]) &&
         !resolveLocalBinding(aggregate, "Promise", parents) &&
         containingFunction(aggregate, parents) === containingFunction(array, parents) &&
-        resolveLocalValue(aggregate.arguments[0], parents) === array
+        resolveLocalValue(aggregate.arguments.at(0), parents) === array
       )
         results.push(...resultAliases(aggregate, parents, seen));
     });
   }
-  let expression = node;
-  while (
-    parents.get(expression) &&
-    unwrapExpression(parents.get(expression)) === unwrapExpression(expression)
-  )
-    expression = parents.get(expression);
+  const expression = outerExpression(node, parents);
   const stored = parents.get(expression);
-  const target = stored?.type === "VariableDeclarator" ? stored.id : stored?.left;
+  let binding: Node | null;
   if (
-    target?.type !== "Identifier" ||
-    !(
-      (stored.type === "VariableDeclarator" && stored.init === expression) ||
-      (stored.type === "AssignmentExpression" &&
-        stored.operator === "=" &&
-        stored.right === expression)
-    )
+    stored?.type === "VariableDeclarator" &&
+    stored.id.type === "Identifier" &&
+    stored.init === expression
   )
-    return results;
-  const binding =
-    stored.type === "VariableDeclarator"
-      ? stored
-      : resolveLocalBinding(stored, target.name, parents);
+    binding = stored;
+  else if (
+    stored?.type === "AssignmentExpression" &&
+    stored.left.type === "Identifier" &&
+    stored.operator === "=" &&
+    stored.right === expression
+  )
+    binding = resolveLocalBinding(stored, stored.left.name, parents);
+  else return results;
   if (!binding) return results;
-  let scope = containingFunction(binding, parents);
-  if (!scope) {
-    scope = binding;
-    while (parents.get(scope)) scope = parents.get(scope);
-  }
-  scriptNodesOfType(scope.body, "Identifier").forEach((reference) => {
+  const scope = containingFunction(binding, parents) ?? rootOf(binding, parents);
+  scriptNodesOfType(scopeBody(scope), "Identifier").forEach((reference) => {
     if (
-      reference.type === "Identifier" &&
       reference.start > stored.start &&
       resolveLocalBinding(reference, reference.name, parents) === binding &&
       (stored === binding || writeDominatesReference(stored, reference, scope, parents)) &&
@@ -79,47 +107,52 @@ export function resultAliases(
 }
 
 export function isInactivePath(
-  node: AnyNode,
-  owner: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  node: Node,
+  owner: Node | null | undefined,
+  parents: Parents,
 ): boolean {
-  for (let current = node; current && current !== owner; current = parents.get(current)) {
+  for (
+    let current: Node | undefined = node;
+    current && current !== owner;
+    current = parents.get(current)
+  ) {
     if (expressionBranchIsInactive(parents.get(current), current)) return true;
   }
   return false;
 }
 
+// The yields of `fn` that run in `fn` itself, on a branch that is not inactive.
+function activeYields(fn: FunctionNode, parents: Parents): YieldNode[] {
+  return scriptNodesOfType(fn.body, "YieldExpression").filter(
+    (node) => containingFunction(node, parents) === fn && !isInactivePath(node, fn, parents),
+  );
+}
+
 export function generatorSlotIncludes(
-  source: AnyNode,
-  fn: AnyNode,
-  variable: AnyNode,
-  reference: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  source: Node,
+  fn: FunctionNode,
+  variable: NodeOf<"VariableDeclarator" | "AssignmentExpression">,
+  reference: NodeOf<"Identifier">,
+  parents: Parents,
 ): boolean {
-  const pattern = variable.id ?? variable.left;
-  if (pattern?.type !== "ArrayPattern") return true;
+  const pattern = variable.type === "VariableDeclarator" ? variable.id : variable.left;
+  if (pattern.type !== "ArrayPattern") return true;
   const path = patternPath(pattern, reference.name);
   if (!path?.length) return true;
-  const yields: AnyNode[] = [];
-  scriptNodesOfType(fn.body, "YieldExpression").forEach((node) => {
-    if (
-      node.type === "YieldExpression" &&
-      containingFunction(node, parents) === fn &&
-      !isInactivePath(node, fn, parents)
-    )
-      yields.push(node);
-  });
+  const yields = activeYields(fn, parents);
   if (
-    yields.some(
-      (node) =>
+    yields.some((node) => {
+      const statement = parents.get(node);
+      return (
         node.delegate ||
-        parents.get(node)?.type !== "ExpressionStatement" ||
-        parents.get(parents.get(node)) !== fn.body,
-    )
+        statement?.type !== "ExpressionStatement" ||
+        parents.get(statement) !== fn.body
+      );
+    })
   )
     return yields.some(
       (yielded) =>
-        contributesToReturn(source, fn, parents, new Set(), yielded.argument) &&
+        contributesToReturn(source, fn, parents, new Set(), yielded.argument ?? undefined) &&
         yields.reduce(
           (count, prior) =>
             count +
@@ -128,28 +161,12 @@ export function generatorSlotIncludes(
               : 0),
           0,
         ) <= Number(path[0]) &&
-        (findAncestor(yielded, (node) =>
-          [
-            "ForStatement",
-            "ForOfStatement",
-            "ForInStatement",
-            "WhileStatement",
-            "DoWhileStatement",
-          ].includes(node.type),
-        ) ||
+        (findAncestor(yielded, (node) => LOOP_STATEMENTS.has(node.type)) !== null ||
           yields.reduce(
             (count, prior) =>
               count +
               (prior.end <= yielded.start
-                ? findAncestor(prior, (node) =>
-                    [
-                      "ForStatement",
-                      "ForOfStatement",
-                      "ForInStatement",
-                      "WhileStatement",
-                      "DoWhileStatement",
-                    ].includes(node.type),
-                  )
+                ? findAncestor(prior, (node) => LOOP_STATEMENTS.has(node.type)) !== null
                   ? Infinity
                   : yieldCount(prior, parents)[1]
                 : 0),
@@ -157,14 +174,16 @@ export function generatorSlotIncludes(
           ) >= Number(path[0])),
     );
   yields.sort((a, b) => a.start - b.start);
-  const yielded = yields[Number(path[0])];
-  return Boolean(yielded && contributesToReturn(source, fn, parents, new Set(), yielded.argument));
+  const yielded = yields.at(Number(path[0]));
+  return Boolean(
+    yielded && contributesToReturn(source, fn, parents, new Set(), yielded.argument ?? undefined),
+  );
 }
 
 function yieldCount(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
+  node: Node | null | undefined,
+  parents: Parents,
+  seen = new Set<Node>(),
 ): [number, number] {
   if (!node) return [0, 0];
   if (node.type === "YieldExpression") {
@@ -172,20 +191,20 @@ function yieldCount(
     const argument = unwrapExpression(node.argument);
     if (argument?.type === "ArrayExpression")
       return [
-        argument.elements.filter((element: AnyNode) => element?.type !== "SpreadElement").length,
-        argument.elements.some((element: AnyNode) => element?.type === "SpreadElement")
+        argument.elements.filter((element) => element?.type !== "SpreadElement").length,
+        argument.elements.some((element) => element?.type === "SpreadElement")
           ? Infinity
           : argument.elements.length,
       ];
     const fn =
       argument?.type === "CallExpression" ? resolveLocalValue(argument.callee, parents) : null;
-    if (!fn?.generator || seen.has(fn)) return [0, Infinity];
+    if (!fn || !isFunctionNode(fn) || !fn.generator || seen.has(fn)) return [0, Infinity];
     return yieldCount(fn.body, parents, new Set([...seen, fn]));
   }
   if (node.type === "ExpressionStatement") return yieldCount(node.expression, parents, seen);
   if (node.type === "IfStatement") {
     const test = unwrapExpression(node.test);
-    if (test?.type === "Literal")
+    if (test.type === "Literal")
       return yieldCount(test.value ? node.consequent : node.alternate, parents, seen);
     const left = yieldCount(node.consequent, parents, new Set(seen));
     const right = yieldCount(node.alternate, parents, new Set(seen));
@@ -194,42 +213,23 @@ function yieldCount(
   if (node.type === "BlockStatement") {
     const total: [number, number] = [0, 0];
     for (const statement of node.body) {
-      if (["ReturnStatement", "ThrowStatement"].includes(statement.type)) break;
+      if (statement.type === "ReturnStatement" || statement.type === "ThrowStatement") break;
       const count = yieldCount(statement, parents, new Set(seen));
       total[0] += count[0];
       total[1] += count[1];
-      let exits = false;
-      walkScriptLocal(statement, (child) => {
-        if (["ReturnStatement", "ThrowStatement"].includes(child.type)) exits = true;
-      });
-      if (exits) return [total[0], Infinity];
+      if (scriptNodesOfType(statement, "ReturnStatement", "ThrowStatement").length > 0)
+        return [total[0], Infinity];
     }
     return total;
   }
-  let produces = false;
-  walkScriptLocal(node, (child) => {
-    if (child.type === "YieldExpression") produces = true;
-  });
-  return [0, produces ? Infinity : 0];
+  return [0, scriptNodesOfType(node, "YieldExpression").length > 0 ? Infinity : 0];
 }
 
-export function reachesFirstYield(
-  source: AnyNode,
-  fn: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-): boolean {
-  const yields: AnyNode[] = [];
-  scriptNodesOfType(fn.body, "YieldExpression").forEach((node) => {
-    if (
-      node.type === "YieldExpression" &&
-      containingFunction(node, parents) === fn &&
-      !isInactivePath(node, fn, parents)
-    )
-      yields.push(node);
-  });
+export function reachesFirstYield(source: Node, fn: FunctionNode, parents: Parents): boolean {
+  const yields = activeYields(fn, parents);
   return yields.some(
     (yielded) =>
-      contributesToReturn(source, fn, parents, new Set(), yielded.argument) &&
+      contributesToReturn(source, fn, parents, new Set(), yielded.argument ?? undefined) &&
       !yields.some(
         (prior) =>
           yieldCount(prior, parents)[0] > 0 &&
@@ -239,15 +239,16 @@ export function reachesFirstYield(
   );
 }
 
-export function expressionBranchIsInactive(parent: AnyNode, current: AnyNode): boolean {
-  const selector = unwrapExpression(
-    ["ConditionalExpression", "IfStatement"].includes(parent?.type) ? parent.test : parent?.left,
-  );
-  if (selector?.type !== "Literal") return false;
-  if (["ConditionalExpression", "IfStatement"].includes(parent.type))
+export function expressionBranchIsInactive(parent: Node | undefined, current: Node): boolean {
+  if (parent?.type === "ConditionalExpression" || parent?.type === "IfStatement") {
+    const selector = unwrapExpression(parent.test);
+    if (selector.type !== "Literal") return false;
     return current === (selector.value ? parent.alternate : parent.consequent);
+  }
+  if (parent?.type !== "LogicalExpression") return false;
+  const selector = unwrapExpression(parent.left);
   return (
-    parent.type === "LogicalExpression" &&
+    selector.type === "Literal" &&
     current === parent.right &&
     ((parent.operator === "&&" && !selector.value) ||
       (parent.operator === "||" && Boolean(selector.value)) ||
@@ -255,14 +256,35 @@ export function expressionBranchIsInactive(parent: AnyNode, current: AnyNode): b
   );
 }
 
+// Whether the callback of a `.then(callback)` link hands its first parameter's value back.
+function thenCallbackKeepsResult(
+  chain: CallNode,
+  handler: Node,
+  root: Node,
+  callbackParents: Parents,
+): boolean {
+  let callback: Node | null | undefined = unwrapExpression(handler);
+  const bindings = new Set<Node>();
+  while (callback?.type === "Identifier") {
+    const binding = resolveLocalBinding(callback, callback.name, callbackParents);
+    if (!binding || bindings.has(binding)) return false;
+    bindings.add(binding);
+    const scope = containingFunction(chain, callbackParents) ?? root;
+    if (hasPriorAliasWrite(chain, binding, scope, callbackParents)) return false;
+    callback = unwrapExpression(binding.type === "VariableDeclarator" ? binding.init : binding);
+  }
+  if (!isFunctionNode(callback)) return false;
+  return parameterContributesToReturn(callback, 0, callbackParents);
+}
+
 export function asyncResultIsConsumed(
-  node: AnyNode,
-  parentOf: (node: AnyNode) => AnyNode,
-  hasNativePromise: (node: AnyNode) => boolean,
+  node: Node,
+  parentOf: ParentLookup,
+  hasNativePromise: (node: Node) => boolean,
   effectOnly = false,
 ): boolean {
   let awaited = false;
-  for (let current = node; current; current = parentOf(current)) {
+  for (let current: Node | undefined = node; current; current = scriptParent(parentOf, current)) {
     const parent = parentOf(current);
     if (!parent) return awaited;
     if (parent.type === "SequenceExpression" && parent.expressions.at(-1) !== current) return false;
@@ -270,112 +292,63 @@ export function asyncResultIsConsumed(
     if (!awaited) {
       if (parent.type === "MemberExpression" && parent.object === current) {
         const chain = parentOf(parent);
-        const method = parent.computed ? parent.property?.value : parent.property?.name;
+        const method = memberKeyValue(parent);
         if (
           chain?.type !== "CallExpression" ||
           chain.callee !== parent ||
-          !["then", "catch", "finally"].includes(method)
+          !isOneOf(method, ["then", "catch", "finally"])
         )
           return false;
-        if (
-          !effectOnly &&
-          method === "then" &&
-          chain.arguments[0] &&
-          chain.arguments[0].type !== "Literal"
-        ) {
-          const callbackParents = new WeakMap<AnyNode, AnyNode>();
-          let root = chain;
-          while (parentOf(root)) root = parentOf(root);
-          walkScriptLocal(root, (child) => callbackParents.set(child, parentOf(child)));
-          if (isUndefinedValue(unwrapExpression(chain.arguments[0]), callbackParents)) {
-            current = parent;
-            continue;
-          }
-          let callback = unwrapExpression(chain.arguments[0]);
-          const bindings = new Set<AnyNode>();
-          while (callback?.type === "Identifier") {
-            const binding = resolveLocalBinding(callback, callback.name, callbackParents);
-            if (!binding || bindings.has(binding)) return false;
-            bindings.add(binding);
-            const scope = containingFunction(chain, callbackParents) ?? root;
-            if (hasPriorAliasWrite(chain, binding, scope, callbackParents)) return false;
-            callback = unwrapExpression(
-              binding.type === "VariableDeclarator" ? binding.init : binding,
-            );
-          }
+        const handler = chain.arguments.at(0);
+        if (!effectOnly && method === "then" && handler && handler.type !== "Literal") {
+          const root = scriptRootOf(chain, parentOf);
+          const callbackParents = collectParents(root, parentOf);
           if (
-            !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
-              callback?.type,
-            )
+            !isUndefinedValue(unwrapExpression(handler), callbackParents) &&
+            !thenCallbackKeepsResult(chain, handler, root, callbackParents)
           )
             return false;
-          if (!parameterContributesToReturn(callback, 0, callbackParents)) return false;
         }
         current = parent;
         continue;
       }
       if (parent.type === "AwaitExpression") awaited = true;
       else if (parent.type === "ReturnStatement" || parent.type === "ArrowFunctionExpression") {
-        let owner = parent;
-        while (
-          owner &&
-          !["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-            owner.type,
-          )
-        )
-          owner = parentOf(owner);
-        return Boolean(owner?.async) && !returnIsOverridden(parent, parentOf);
-      } else if (
-        ![
-          "ParenthesizedExpression",
-          "SequenceExpression",
-          "TSSatisfiesExpression",
-          "TSAsExpression",
-          "TSNonNullExpression",
-          "TSTypeAssertion",
-          "TSInstantiationExpression",
-        ].includes(parent.type)
-      ) {
+        let owner: Node | undefined = parent;
+        while (owner && !isFunctionNode(owner)) owner = scriptParent(parentOf, owner);
+        return owner !== undefined && owner.async && !returnIsOverridden(parent, parentOf);
+      } else if (!TRANSPARENT_PARENTS.has(parent.type)) {
         if (
           parent.type === "CallExpression" &&
-          parent.arguments[0] === current &&
-          parent.callee?.type === "MemberExpression" &&
-          parent.callee.object?.name === "Promise" &&
-          (parent.callee.computed
-            ? parent.callee.property?.value
-            : parent.callee.property?.name) === "resolve" &&
+          parent.arguments.at(0) === current &&
+          globalMethodName(parent.callee, "Promise") === "resolve" &&
           hasNativePromise(parent)
         )
           continue;
         if (parent.type !== "ArrayExpression") return false;
-        const isAggregate = (aggregate: AnyNode): boolean =>
+        const isAggregate = (aggregate: Node | undefined): aggregate is CallNode =>
           aggregate?.type === "CallExpression" &&
-          aggregate.callee?.type === "MemberExpression" &&
-          aggregate.callee.object?.type === "Identifier" &&
-          aggregate.callee.object.name === "Promise" &&
-          (effectOnly ? ["all", "allSettled"] : ["all", "race", "any", "allSettled"]).includes(
-            aggregate.callee.computed
-              ? aggregate.callee.property?.value
-              : aggregate.callee.property?.name,
+          isOneOf(
+            globalMethodName(aggregate.callee, "Promise"),
+            effectOnly ? ["all", "allSettled"] : ["all", "race", "any", "allSettled"],
           ) &&
           hasNativePromise(aggregate);
         const aggregate = parentOf(parent);
-        if (aggregate?.arguments?.[0] !== parent || !isAggregate(aggregate)) {
-          let root = parent;
-          while (parentOf(root)) root = parentOf(root);
-          const parents = new WeakMap<AnyNode, AnyNode>();
-          walkScriptLocal(root, (child) => parents.set(child, parentOf(child)));
-          let collected = false;
-          walkScriptLocal(root, (candidate) => {
-            if (
+        const direct =
+          aggregate?.type === "CallExpression" &&
+          aggregate.arguments.at(0) === parent &&
+          isAggregate(aggregate);
+        if (!direct) {
+          const root = scriptRootOf(parent, parentOf);
+          const parents = collectParents(root, parentOf);
+          const collected = scriptNodesOfType(root, "CallExpression").some(
+            (candidate) =>
               isAggregate(candidate) &&
               candidate.start > parent.end &&
               containingFunction(candidate, parents) === containingFunction(parent, parents) &&
-              resolveLocalValue(candidate.arguments[0], parents) === parent &&
-              asyncResultIsConsumed(candidate, parentOf, hasNativePromise, effectOnly)
-            )
-              collected = true;
-          });
+              resolveLocalValue(candidate.arguments.at(0), parents) === parent &&
+              asyncResultIsConsumed(candidate, parentOf, hasNativePromise, effectOnly),
+          );
           if (!collected) return false;
         }
         current = parent;
@@ -383,12 +356,10 @@ export function asyncResultIsConsumed(
     } else if (parent.type === "AssignmentExpression" && parent.right === current) {
       return true;
     } else if (
-      [
-        "VariableDeclarator",
-        "ReturnStatement",
-        "ArrowFunctionExpression",
-        "VExpressionContainer",
-      ].includes(parent.type)
+      parent.type === "VariableDeclarator" ||
+      parent.type === "ReturnStatement" ||
+      parent.type === "ArrowFunctionExpression" ||
+      parent.type === "VExpressionContainer"
     ) {
       return true;
     } else if (parent.type === "ExpressionStatement") return effectOnly;
@@ -397,44 +368,42 @@ export function asyncResultIsConsumed(
 }
 
 export function isConsumedIterator(
-  node: AnyNode,
-  parentOf: (node: AnyNode) => AnyNode,
-  hasNativeArray: (node: AnyNode) => boolean,
+  node: Node,
+  parentOf: ParentLookup,
+  hasNativeArray: (node: Node) => boolean,
   reachesFirst: () => boolean,
 ): boolean {
   const parent = parentOf(node);
-  const nextCall = parent && parentOf(parent);
-  const value = nextCall && parentOf(nextCall);
+  const nextCall = parentOfLinked(parentOf, parent);
+  const value = parentOfLinked(parentOf, nextCall);
   if (
     parent?.type === "MemberExpression" &&
     parent.object === node &&
-    (parent.computed ? parent.property?.value : parent.property?.name) === "next" &&
+    memberKeyValue(parent) === "next" &&
     nextCall?.type === "CallExpression" &&
     nextCall.callee === parent &&
     value?.type === "MemberExpression" &&
     value.object === nextCall &&
-    (value.computed ? value.property?.value : value.property?.name) === "value"
+    memberKeyValue(value) === "value"
   )
     return reachesFirst();
   return (
     (parent?.type === "VariableDeclarator" &&
       parent.init === node &&
-      parent.id?.type === "ArrayPattern" &&
+      parent.id.type === "ArrayPattern" &&
       parent.id.elements.length > 0) ||
     (parent?.type === "AssignmentExpression" &&
       parent.right === node &&
-      parent.left?.type === "ArrayPattern" &&
+      parent.left.type === "ArrayPattern" &&
       parent.left.elements.length > 0) ||
     (parent?.type === "YieldExpression" && parent.delegate && parent.argument === node) ||
     (parent?.type === "SpreadElement" &&
-      ["ArrayExpression", "CallExpression", "NewExpression"].includes(parentOf(parent)?.type)) ||
-    (["ForOfStatement", "VForExpression"].includes(parent?.type) && parent.right === node) ||
+      isOneOf(parentOf(parent)?.type, ["ArrayExpression", "CallExpression", "NewExpression"])) ||
+    ((parent?.type === "ForOfStatement" || parent?.type === "VForExpression") &&
+      parent.right === node) ||
     (parent?.type === "CallExpression" &&
-      parent.arguments[0] === node &&
-      parent.callee?.type === "MemberExpression" &&
-      parent.callee.object?.name === "Array" &&
-      (parent.callee.computed ? parent.callee.property?.value : parent.callee.property?.name) ===
-        "from" &&
+      parent.arguments.at(0) === node &&
+      globalMethodName(parent.callee, "Array") === "from" &&
       hasNativeArray(parent))
   );
 }
