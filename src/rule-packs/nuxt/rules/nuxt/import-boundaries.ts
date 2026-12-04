@@ -6,7 +6,12 @@ import {
   staticOptionValue,
 } from "../../../nitro/rules/nitro-static-config.js";
 import { inferNuxtAppSourceDirectory } from "./app-source-directory.js";
-import { AnyNode, NUXT_APP_DIRS, toPosixPath } from "./shared.js";
+import type { Expression } from "oxc-parser";
+import { isNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import { isInside } from "./file-classification.js";
+import { NUXT_APP_DIRS, toPosixPath } from "./shared.js";
+
+export { isInside };
 
 const ROOT_RELATIVE_ALIASES = new Set(["~~", "@@"]);
 const SRC_RELATIVE_ALIASES = new Set(["~", "@"]);
@@ -41,7 +46,12 @@ export function boundaryFile(ctx: RuleContext): BoundaryFile | undefined {
   return side ? { file, layer, layers, side } : undefined;
 }
 
-export function importVisitor(visit: (node: AnyNode) => void) {
+/** A node that names a module: an import, a re-export or an `import()` call. */
+export type ImportNode = NodeOf<
+  "ImportDeclaration" | "ExportAllDeclaration" | "ExportNamedDeclaration" | "ImportExpression"
+>;
+
+export function importVisitor(visit: (node: ImportNode) => void) {
   return {
     ImportDeclaration: visit,
     ExportAllDeclaration: visit,
@@ -50,36 +60,39 @@ export function importVisitor(visit: (node: AnyNode) => void) {
   };
 }
 
-export function importSource(node: AnyNode): AnyNode {
-  if (node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration") return node.source;
-  if (node.type === "ExportNamedDeclaration") return node.source ?? undefined;
-  if (node.type === "ImportExpression") return node.source;
+export function importSource(node: ImportNode): Expression | undefined {
+  return node.source ?? undefined;
 }
 
-export function staticString(node: AnyNode): string | undefined {
-  if (
-    (node?.type === "Literal" || node?.type === "StringLiteral") &&
-    typeof node.value === "string"
-  )
-    return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions?.length === 0)
-    return node.quasis?.[0]?.value?.cooked ?? undefined;
+export function staticString(node: unknown): string | undefined {
+  if (!isNode(node)) return undefined;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0)
+    return node.quasis.at(0)?.value.cooked ?? undefined;
+  return undefined;
 }
 
-export function isTypeOnly(node: AnyNode): boolean {
+export function isTypeOnly(node: ImportNode): boolean {
   if (node.type === "ImportExpression") return false;
-  if ((node.importKind ?? node.exportKind) === "type") return true;
-  const specifiers: AnyNode[] = node.specifiers ?? [];
-  return (
-    specifiers.length > 0 &&
-    specifiers.every((specifier) => (specifier.importKind ?? specifier.exportKind) === "type")
-  );
+  if ((node.type === "ImportDeclaration" ? node.importKind : node.exportKind) === "type")
+    return true;
+  const kinds = specifierKinds(node);
+  return kinds.length > 0 && kinds.every((kind) => kind === "type");
 }
 
 /** Whether a declaration that also imports values names a type inline, as in `{ value, type Shape }`. */
-export function hasTypeSpecifier(node: AnyNode): boolean {
-  const specifiers: AnyNode[] = node.specifiers ?? [];
-  return specifiers.some((specifier) => (specifier.importKind ?? specifier.exportKind) === "type");
+export function hasTypeSpecifier(node: ImportNode): boolean {
+  return specifierKinds(node).includes("type");
+}
+
+function specifierKinds(node: Node): (string | undefined)[] {
+  if (node.type === "ImportDeclaration")
+    return node.specifiers.map((specifier) =>
+      specifier.type === "ImportSpecifier" ? specifier.importKind : undefined,
+    );
+  if (node.type === "ExportNamedDeclaration")
+    return node.specifiers.map((specifier) => specifier.exportKind);
+  return [];
 }
 
 /** An absolute path for a relative or aliased specifier, or nothing for a bare package. */
@@ -96,7 +109,8 @@ export function resolveSpecifier(
   const nuxt = ctx.project.nuxt;
   const root = toPosixPath(ctx.project.root);
   const nitroAliases = side === "server" ? nuxt?.nitroAutoImports?.aliases : undefined;
-  const aliases = nitroAliases ?? nuxt?.manifest?.aliases ?? {};
+  // A missing key reads as undefined.
+  const aliases: Partial<Record<string, string>> = nitroAliases ?? nuxt?.manifest?.aliases ?? {};
   if (nitroAliases) {
     const resolved = resolveAlias(root, aliases, specifier);
     if (resolved) return resolved;
@@ -125,12 +139,14 @@ export function resolveSpecifier(
   return nitroAliases ? undefined : resolveAlias(root, aliases, specifier);
 }
 
-function resolveAlias(root: string, aliases: Record<string, string>, specifier: string) {
+function resolveAlias(root: string, aliases: Partial<Record<string, string>>, specifier: string) {
   const alias = Object.keys(aliases)
     .filter((key) => specifier === key || specifier.startsWith(`${key}/`))
-    .sort((a, b) => b.length - a.length)[0];
-  if (!alias) return;
-  return toPosixPath(resolve(absolute(root, aliases[alias]!), specifier.slice(alias.length + 1)));
+    .sort((a, b) => b.length - a.length)
+    .at(0);
+  const target = alias === undefined ? undefined : aliases[alias];
+  if (!alias || target === undefined) return;
+  return toPosixPath(resolve(absolute(root, target), specifier.slice(alias.length + 1)));
 }
 
 function layerAlias(layer: LayerDirs, alias: string, fallback: string) {
@@ -209,13 +225,15 @@ function projectLayers(ctx: RuleContext): LayerDirs[] {
 
 export function rootLayer(ctx: RuleContext): LayerDirs {
   const root = toPosixPath(ctx.project.root);
+  // projectLayers adds the project root when no Nuxt layer has it.
   return projectLayers(ctx).find((layer) => layer.root === root)!;
 }
 
 export function layerFor(ctx: RuleContext, file: string, layers: LayerDirs[]): LayerDirs {
   const known = layers
     .filter((layer) => isInside(file, layer.root))
-    .sort((a, b) => b.root.length - a.root.length)[0];
+    .sort((a, b) => b.root.length - a.root.length)
+    .at(0);
   const root = toPosixPath(ctx.project.root);
   const autoLayer = toPosixPath(relative(root, file)).match(/^layers\/[^/]+(?=\/)/)?.[0];
   if (autoLayer && (!known || known.root === root)) {
@@ -245,8 +263,4 @@ export function sideOf(file: string, layer: LayerDirs): Side | undefined {
   if (path.startsWith("app/") || /^(?:app|error)\.vue$/.test(path)) return "app";
   const [first] = path.split("/");
   return first && NUXT_APP_DIRS.has(first) && path.includes("/") ? "app" : undefined;
-}
-
-export function isInside(path: string, dir: string) {
-  return path === dir || path.startsWith(`${dir}/`);
 }
