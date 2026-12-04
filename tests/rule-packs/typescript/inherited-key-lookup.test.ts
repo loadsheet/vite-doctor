@@ -330,6 +330,36 @@ test.each([
     1,
   ],
   [
+    "a read after an effectful computed callee evaluation",
+    "function read(values: Record<string, string>, key: string) { const consumer = { get consume() { delete values[key]; return (value: string) => value } }; if (!Object.hasOwn(values, key)) return; return consumer['consume'](values[key]) }",
+    1,
+  ],
+  [
+    "a read after a getter evaluates a hasOwn argument",
+    "function read(values: Record<string, string>, key: string, cache: object) { const entry = { get key() { delete values[key]; return key } }; if (!Object.hasOwn(values, key)) return; const cached = Object.hasOwn(cache, entry.key); return [cached, values[key]] }",
+    1,
+  ],
+  [
+    "a read after a call to a block-local Object.hasOwn",
+    "function read(values: Record<string, string>, key: string) { const registry = { hasOwn() { delete values[key]; return false } }; if (!Object.hasOwn(values, key)) return; { const Object = registry; const cached = Object.hasOwn(values, 'other'); return [cached, values[key]] } }",
+    1,
+  ],
+  [
+    "a read after hasOwn coerces an object key",
+    "function read(values: Record<string, string>, key: string, cache: object) { const otherKey = { toString() { delete values[key]; return key } }; if (!Object.hasOwn(values, key)) return; const cached = Object.hasOwn(cache, otherKey as unknown as string); return [cached, values[key]] }",
+    1,
+  ],
+  [
+    "a read after a ternary reads an own accessor",
+    "function read(values: Record<string, string>, key: string) { const cache = { get entry() { delete values[key]; return key } }; const field = 'entry'; if (!Object.hasOwn(values, key)) return; const cached = Object.hasOwn(cache, field) ? cache[field] : undefined; return [cached, values[key]] }",
+    1,
+  ],
+  [
+    "a read after a ternary reads an accessor on an aliased object",
+    "function read(values: Record<string, string>, key: string) { const cache = { entry: '' }; const alias = cache; Object.defineProperty(alias, 'entry', { get() { delete values[key]; return key } }); const field = 'entry'; if (!Object.hasOwn(values, key)) return; const cached = Object.hasOwn(cache, field) ? cache[field] : undefined; return [cached, values[key]] }",
+    1,
+  ],
+  [
     "a membership test invalidated before a read in the same statement",
     "function read(values: Record<string, string>, key: string) { if (key in values) return (delete values[key], values[key]) }",
     2,
@@ -654,7 +684,25 @@ test("ignores JavaScript files", async () => {
 test("accepts an own-key guard that exits the loop before an effect-free declaration", async () => {
   expect(
     await run(
-      "type Member = { key: string }\nexport function walk(members: Member[], from: Record<string, unknown>, to: Record<string, unknown>) { for (const member of members) { if (!Object.hasOwn(to, member.key)) continue; const before = Object.hasOwn(from, member.key) ? from[member.key] : undefined; use(before, to[member.key]) } }\ndeclare function use(...values: unknown[]): void",
+      `type Member = { key: string }
+      export function walk(members: Member[], from: Record<string, unknown>, to: Record<string, unknown>) {
+        for (const member of members) {
+          const key = \`\${member.key}\`;
+          const source = { ...from };
+          if (!Object.hasOwn(to, key)) continue;
+          const before = Object.hasOwn(source, key) ? source[key] : undefined;
+          use(before, to[key]);
+        }
+      }
+      declare function use(...values: unknown[]): void`,
+    ),
+  ).toEqual([]);
+});
+
+test("accepts an own-key guard carried past a standalone hasOwn initializer", async () => {
+  expect(
+    await run(
+      "function read(values: Record<string, string>, key: string, cache: object) { if (!Object.hasOwn(values, key)) return; const cached = Object.hasOwn(cache, 'entry'); return [cached, values[key]] }",
     ),
   ).toEqual([]);
 });
