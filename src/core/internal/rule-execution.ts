@@ -67,7 +67,8 @@ function hasPlainJsonPrototype(value: object): boolean {
   );
 }
 
-function copyDiagnosticData(data: object, ruleId: string): Record<string, unknown> {
+/** Copies Diagnostic data a Rule reported, which a JavaScript Rule can give in any shape. */
+function copyDiagnosticData(data: unknown, ruleId: string): Record<string, unknown> {
   const ancestors = new Set<object>();
   function invalid(): never {
     throw new TypeError(`Rule "${ruleId}" must report Diagnostic data as a plain JSON object.`);
@@ -80,15 +81,27 @@ function copyDiagnosticData(data: object, ruleId: string): Record<string, unknow
   function copyValue(value: unknown): unknown {
     if (value === null || typeof value === "string" || typeof value === "boolean") return value;
     if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (typeof value !== "object" || value === null || ancestors.has(value)) return invalid();
+    if (typeof value !== "object") return invalid();
+    return Array.isArray(value) ? copyArray(value) : copyObject(value);
+  }
+  /** Copies a container, rejecting one that contains itself. */
+  function enter<T>(value: object, copy: () => T): T {
+    if (ancestors.has(value)) return invalid();
     ancestors.add(value);
     try {
-      if (Array.isArray(value)) {
-        if (Reflect.ownKeys(value).length !== value.length + 1) return invalid();
-        return Array.from({ length: value.length }, (_, index) =>
-          copyProperty(value, String(index)),
-        );
-      }
+      return copy();
+    } finally {
+      ancestors.delete(value);
+    }
+  }
+  function copyArray(value: unknown[]): unknown[] {
+    return enter(value, () => {
+      if (Reflect.ownKeys(value).length !== value.length + 1) return invalid();
+      return Array.from({ length: value.length }, (_, index) => copyProperty(value, String(index)));
+    });
+  }
+  function copyObject(value: object): Record<string, unknown> {
+    return enter(value, () => {
       if (!hasPlainJsonPrototype(value)) return invalid();
       return Object.fromEntries(
         Reflect.ownKeys(value).map((key) => {
@@ -96,12 +109,10 @@ function copyDiagnosticData(data: object, ruleId: string): Record<string, unknow
           return [key, copyProperty(value, key)];
         }),
       );
-    } finally {
-      ancestors.delete(value);
-    }
+    });
   }
   if (typeof data !== "object" || data === null || Array.isArray(data)) return invalid();
-  return copyValue(data) as Record<string, unknown>;
+  return copyObject(data);
 }
 
 interface RuleRun {
@@ -137,20 +148,20 @@ export async function runFileRules(session: ScanSession): Promise<void> {
           ),
         )
       : undefined,
-    testRules: [...rules.keys()].filter((index) => analyzesTestFiles(rules[index]!)),
+    testRules: rules.flatMap((rule, index) => (analyzesTestFiles(rule) ? [index] : [])),
   };
   const workers = session.fileRuleWorkers;
   const offloaded = workers ? await workers.keys : new Set<string>();
   const workerRule = (index: number) => offloaded.has(plan.keys[index] ?? "");
-  if (offloaded.size) {
+  if (workers && offloaded.size) {
     // Rules the workers do not run go first, while the workers analyze their shards.
     await runFileRulePass(session, plan, (index) => !workerRule(index));
     const workersStarted = performance.now();
-    const results = await workers!.results;
+    const results = await workers.results;
     if (session.options.profile)
       session.timings.fileRuleWorkerWait = Math.round(performance.now() - workersStarted);
     await runFileRulePass(session, plan, workerRule, results);
-    for (const [id, timing] of workers!.ruleTimings) {
+    for (const [id, timing] of workers.ruleTimings) {
       const total = session.ruleTimings.get(id) ?? { ms: 0, files: 0 };
       total.ms += timing.ms;
       total.files += timing.files;
@@ -162,7 +173,7 @@ export async function runFileRules(session: ScanSession): Promise<void> {
   }
   if (plan.timings) {
     for (const [index, rule] of rules.entries()) {
-      const timing = plan.timings[index]!;
+      const timing = plan.timings[index];
       if (timing.files === 0) continue;
       const total = session.ruleTimings.get(rule.meta.id) ?? { ms: 0, files: 0 };
       total.ms += timing.ms;
@@ -190,7 +201,7 @@ async function runFileRulePass(
     // the reported files only; project-scoped Rules keep whole-project context.
     const candidates =
       reportedFiles && !reportedFiles.has(file.path)
-        ? fileRules.filter((index) => rules[index]!.meta.reportScope === "project")
+        ? fileRules.filter((index) => rules[index].meta.reportScope === "project")
         : fileRules;
     if (!candidates.length) continue;
     if (sourceShape(file) === undefined) await loadSourceFile(file);
@@ -203,7 +214,7 @@ async function runFileRulePass(
     const fromWorker = computed?.hash === file.hash ? computed.results : undefined;
     const pending: Array<{ index: number; config: ResolvedRuleConfig }> = [];
     for (const index of candidates) {
-      const rule = rules[index]!;
+      const rule = rules[index];
       if (!canRunRuleOnFile(rule, file)) continue;
       const config = fileRuleConfig(session, rule.meta.id, file.path);
       if (
@@ -215,7 +226,7 @@ async function runFileRulePass(
       const key = keys[index];
       const cached = key ? session.cache.ruleResult(file.path, key) : undefined;
       if (cached) {
-        reported[index]!.push(...cached);
+        reported[index].push(...cached);
         continue;
       }
       const result = key ? fromWorker?.[key] : undefined;
@@ -225,7 +236,7 @@ async function runFileRulePass(
         result.inputs.every(([id, value]) => session.cache.ruleInputValue(id) === value)
       ) {
         const diagnostics = result.diagnostics.map(reviveDiagnostic);
-        reported[index]!.push(...diagnostics);
+        reported[index].push(...diagnostics);
         session.cache.recordRuleResult(
           file.path,
           key,
@@ -247,14 +258,14 @@ async function runFileRulePass(
     const visitors: RuleVisitor[] = [];
     const runs: Array<{ index: number; run: RuleRun; reportedBefore: number }> = [];
     for (const { index, config } of pending) {
-      const rule = rules[index]!;
+      const rule = rules[index];
       const run = createRuleRun(session, file, rule, "file", reported[index], file.project, config);
-      runs.push({ index, run, reportedBefore: reported[index]!.length });
+      runs.push({ index, run, reportedBefore: reported[index].length });
       const timing = timings?.[index];
-      const createStarted = timing && performance.now();
+      const createStarted = performance.now();
       const visitor = await rule.create(run.context);
       if (timing) {
-        timing.ms += performance.now() - createStarted!;
+        timing.ms += performance.now() - createStarted;
         timing.files += 1;
       }
       if (!visitor) continue;
@@ -271,7 +282,7 @@ async function runFileRulePass(
         session.cache.recordRuleResult(
           file.path,
           key,
-          reported[index]!.slice(reportedBefore),
+          reported[index].slice(reportedBefore),
           run.frame.readInputs(),
         );
     }
@@ -284,27 +295,28 @@ function timeVisitor(visitor: RuleVisitor, timing: RuleTiming): RuleVisitor {
     timed.SFC = async (sfc: SfcHandle) => {
       const started = performance.now();
       try {
-        await visitor.SFC!(sfc);
+        await visitor.SFC?.(sfc);
       } finally {
         timing.ms += performance.now() - started;
       }
     };
-  if (visitor.template) {
+  const templateVisitor = visitor.template;
+  if (templateVisitor) {
     const template: Record<string, unknown> = {};
-    for (const [key, handler] of Object.entries(visitor.template as Record<string, unknown>)) {
+    for (const [key, handler] of Object.entries(templateVisitor)) {
       if (typeof handler !== "function") continue;
       template[key] = (node: unknown, parent: unknown) =>
-        timeCall(timing, () => handler.call(visitor.template, node, parent));
+        timeCall(timing, () => Reflect.apply(handler, templateVisitor, [node, parent]));
     }
     timed.template = template;
   }
   for (const key in visitor) {
     if (!isScriptVisitorKey(key)) continue;
-    const handler = (visitor as Record<string, unknown>)[key];
+    const handler: unknown = Reflect.get(visitor, key);
     if (typeof handler !== "function") continue;
-    timed[key] = (node: unknown) => timeCall(timing, () => handler.call(visitor, node));
+    timed[key] = (node: unknown) => timeCall(timing, () => Reflect.apply(handler, visitor, [node]));
   }
-  return timed as RuleVisitor;
+  return timed;
 }
 
 function timeCall(timing: RuleTiming, call: () => void): void {
