@@ -33,7 +33,14 @@ import {
   wantsBuildEvidence,
   type ViteBuildEvidence,
 } from "./rule-packs/vite/rules/build-evidence.js";
-import type { BuildEnvironment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import type {
+  BuildEnvironment,
+  HookHandler,
+  Plugin,
+  ResolvedConfig,
+  ViteBuilder,
+  ViteDevServer,
+} from "vite";
 
 type BuildTarget = Pick<BuildEnvironment, "name" | "config">;
 type CachedResolution = { id: string; external: boolean | "absolute" | "relative" };
@@ -203,96 +210,18 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
     warningBudgets: new WeakMap(),
   };
 
-  function sessionPlugin(resolved: ResolvedConfig) {
-    return (
-      resolved.environments &&
-      resolved.plugins.find((candidate) => state.warningBudgets.has(candidate))
-    );
-  }
-
-  async function runBuild(
-    resolved: ResolvedConfig,
-    targets?: BuildTarget[],
-    resolveImport?: HostImportResolver,
-  ) {
-    const { runSurfaceDoctor } = await import("./plugin-run.js");
-    return runSurfaceDoctor(
-      await withHostPresentation(surfaceRunInput(resolved, options, targets)),
-      surfaceExtensions(resolved, options),
-      resolveImport,
-    );
-  }
-
-  function reportBuild(
-    resolved: ResolvedConfig,
-    outcome: SurfaceRunOutcome,
-    fail: (message: string) => never,
-    warnings?: Set<string>,
-  ) {
-    const maxWarnings = options.maxWarnings;
-    const session = maxWarnings === undefined ? undefined : sessionPlugin(resolved);
-    const sessionWarnings = warnings ?? (session && state.warningBudgets.get(session));
-    if (sessionWarnings) for (const warning of outcome.warningKeys) sessionWarnings.add(warning);
-    const overBudget =
-      sessionWarnings && maxWarnings !== undefined && sessionWarnings.size > maxWarnings;
-    if ((outcome.shouldFail || overBudget) && (options.mode ?? "error") === "error") {
-      fail(outcome.report || "Vite Doctor checks failed.");
-    } else if (outcome.report) {
-      if (outcome.hasFindings) resolved.logger.warn(outcome.report);
-      else resolved.logger.info(outcome.report);
-    }
-  }
-
   const buildApp = {
     order: "post",
-    async handler(builder) {
-      if (options.enabled === false || !shouldRun(options.run ?? "build", "build")) return;
-      const targets = Object.values(builder.environments);
-      const configuredPlugin = sessionPlugin(builder.config) ?? plugin;
-      if (
-        targets.length === 0 ||
-        targets.some(
-          (target) =>
-            target.config.build.watch ||
-            target.isBuilt !== false ||
-            !target.plugins.includes(configuredPlugin),
-        ) ||
-        builder.config.plugins.some((plugin) => plugin.buildApp && plugin.buildApp !== buildApp)
-      )
-        return;
-      const outcome = await runBuild(builder.config, targets);
-      if (outcome.needsHostImportResolution) return;
-      reportBuild(builder.config, outcome, (message) => this.error(message));
-      for (const target of targets) state.checkedTargets.add(target);
+    handler(builder): Promise<void> {
+      return buildAppHandler(state, this, builder, plugin, buildApp);
     },
   } satisfies NonNullable<Plugin["buildApp"]>;
 
   const plugin: Plugin = {
     name: "vite-doctor",
     sharedDuringBuild: options.maxWarnings !== undefined,
-    async configResolved(resolved) {
-      state.config = resolved;
-      await captureNuxtAppSource(resolved);
-      state.ran = false;
-      state.buildReports = newBuildReports();
-      state.privateMaps = new WeakSet();
-      state.stubResolutions = new WeakMap();
-      state.buildImports = new WeakMap();
-      if (
-        resolved.command !== "build" ||
-        options.maxWarnings === undefined ||
-        !resolved.environments
-      )
-        return;
-      const plugins = resolved.plugins as Plugin[];
-      const index = plugins.indexOf(plugin);
-      if (index < 0) return;
-      const session = Object.create(
-        Object.getPrototypeOf(plugin),
-        Object.getOwnPropertyDescriptors(plugin),
-      ) as Plugin;
-      state.warningBudgets.set(session, new Set());
-      plugins[index] = session;
+    configResolved(resolved) {
+      return configResolved(state, resolved, plugin);
     },
     configureServer(server) {
       if (options.enabled === false || !shouldRun(options.run ?? "build", "serve")) return;
@@ -301,52 +230,11 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
       state.serveRun?.cancel();
       state.serveRun = new ServeDoctorRun(server, options);
     },
-    async buildStart() {
-      const target = this.environment;
-      if (options.enabled === false) return;
-      const resolved = target?.getTopLevelConfig() ?? state.config;
-      if (!resolved || !shouldRun(options.run ?? "build", resolved.command)) return;
-
-      if (resolved.command === "serve") {
-        const run = state.serveRun;
-        if (state.ran || run?.server.config !== resolved) return;
-        state.ran = true;
-        run.startAfterListening();
-        return;
-      }
-      const watch = target && this.meta.watchMode ? newBuildReports() : undefined;
-      if (target && watch) state.watchReports.set(target, watch);
-      if (!watch && (target ? state.checkedTargets.has(target) : state.ran)) return;
-      const outcome = await runBuild(resolved, target ? [target] : undefined);
-      if (outcome.needsHostImportResolution && typeof this.getModuleInfo === "function") {
-        state.buildImports.set(target ?? resolved, new Map());
-      } else {
-        reportBuild(resolved, outcome, (message) => this.error(message), watch?.warnings);
-      }
-      if (watch) return;
-      if (target) state.checkedTargets.add(target);
-      else state.ran = true;
+    buildStart() {
+      return buildStart(state, this);
     },
-    async buildEnd(error) {
-      const target = this.environment;
-      const resolved = target?.getTopLevelConfig() ?? state.config;
-      if (resolved?.command !== "build") return;
-      const key = target ?? resolved;
-      const imports = state.buildImports.get(key);
-      if (!imports) return;
-      state.buildImports.delete(key);
-      if (error) return;
-      const outcome = await runBuild(
-        resolved,
-        target ? [target] : undefined,
-        buildImportResolver(this, imports),
-      );
-      reportBuild(
-        resolved,
-        outcome,
-        (message) => this.error(message),
-        target && state.watchReports.get(target)?.warnings,
-      );
+    buildEnd(error) {
+      return buildEnd(state, this, error);
     },
     shouldTransformCachedModule({
       id,
@@ -361,124 +249,20 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
     },
     resolveId: {
       order: "pre",
-      async handler(source, importer, context) {
-        const env = this.environment;
-        const key = env ?? state.config;
-        const imports = key && state.buildImports.get(key);
-        const observeImport =
-          imports &&
-          importer &&
-          isAbsolute(importer) &&
-          (!/[?#\0]/.test(importer) || vueScriptOwner(importer)) &&
-          !importer.split("/").includes("node_modules") &&
-          (!("kind" in context) || context.kind === "import-statement");
-        const inspectStub =
-          state.inspectBuild &&
-          this.meta.rolldownVersion &&
-          env?.config.consumer === "client" &&
-          env.config.command === "build" &&
-          importer &&
-          isBuiltin(source);
-        if (!importer || (!observeImport && !inspectStub)) return;
-        const resolution = await this.resolve(source, importer, { ...context, skipSelf: true });
-        if (observeImport && imports) {
-          let sources = imports.get(importer);
-          if (!sources) imports.set(importer, (sources = new Map()));
-          const id = resolution && !resolution.external ? resolution.id : undefined;
-          const previous = sources.get(source);
-          if (!sources.has(source) || (previous && typeof previous !== "string")) {
-            sources.set(source, id);
-          } else if (previous !== id) {
-            sources.set(source, undefined);
-          }
-        }
-        if (inspectStub && env && resolution && !resolution.external) {
-          let resolutions = state.stubResolutions.get(env);
-          if (!resolutions) state.stubResolutions.set(env, (resolutions = new Map()));
-          resolutions.set(`${importer}\0${source}`, resolution.id);
-        }
-        return resolution;
+      handler(source, importer, context) {
+        return resolveId(state, this, source, importer, context);
       },
     },
     outputOptions: {
       order: "post",
       handler(output) {
-        const env = this.environment;
-        if (
-          !state.inspectBuild ||
-          !this.meta.rolldownVersion ||
-          this.meta.watchMode ||
-          env?.config.consumer !== "client" ||
-          output.sourcemap ||
-          (output.plugins && !(Array.isArray(output.plugins) && output.plugins.length === 0)) ||
-          env.plugins.findLast(
-            ({ outputOptions }) =>
-              typeof outputOptions === "object" && outputOptions.order === "post",
-          )?.outputOptions !== plugin.outputOptions
-        )
-          return;
-        state.privateMaps.add(env);
-        return { ...output, sourcemap: "hidden" };
+        return outputOptions(state, this, output, plugin);
       },
     },
     generateBundle: {
       order: "post",
-      async handler(output, bundle) {
-        if (!state.inspectBuild || !this.meta.rolldownVersion) return;
-        const env = this.environment;
-        if (env?.config.consumer !== "client") return;
-        const resolved = env.getTopLevelConfig();
-        const { collectBuildEnvironment } = await import("./plugin-build-evidence.js");
-        const { environment, missingMapIds } = collectBuildEnvironment(
-          this,
-          output,
-          bundle,
-          resolved.root,
-          env.name,
-          state.privateMaps.delete(env) && output.sourcemap === "hidden",
-          state.stubResolutions.get(env),
-        );
-        if (!environment.browserStubReads.length && !missingMapIds.size) return;
-
-        const watch = state.watchReports.get(env);
-        const reports = watch ?? state.buildReports;
-        return (reports.pending = reports.pending.then(async () => {
-          const evidence = { root: resolved.root, environments: [environment] };
-          const extensions = surfaceExtensions(resolved, options);
-          const { hasEnabledBuildEvidenceCandidate, runBuildEvidenceDoctor } =
-            await import("./plugin-run.js");
-          if (
-            missingMapIds.size &&
-            (await hasEnabledBuildEvidenceCandidate(
-              surfaceRunInput(resolved, options, undefined, evidence),
-              extensions,
-              missingMapIds,
-            ))
-          ) {
-            resolved.logger.warnOnce(
-              `[vite-doctor] VITE0033 verification skipped for client output in ${env.name}: ` +
-                'source maps are unavailable. Set build.sourcemap: "hidden" to enable verification.',
-            );
-          }
-          const doctorRoot = surfaceRoot(resolved, options);
-          environment.browserStubReads = environment.browserStubReads.filter(({ id }) => {
-            const file = buildModuleFile(evidence, id);
-            return (
-              file &&
-              !reports.reported.has(
-                buildDiagnosticFingerprint(relative(doctorRoot, file), env.name),
-              )
-            );
-          });
-          if (!environment.browserStubReads.length) return;
-          const outcome = await runBuildEvidenceDoctor(
-            await withHostPresentation(surfaceRunInput(resolved, options, undefined, evidence)),
-            extensions,
-          );
-          if (!outcome.diagnostics.length) return;
-          for (const diagnostic of outcome.diagnostics) reports.reported.add(diagnostic.id);
-          reportBuild(resolved, outcome, (message) => this.error(message), watch?.warnings);
-        }));
+      handler(output, bundle) {
+        return generateBundle(state, this, output, bundle);
       },
     },
     buildApp,
@@ -493,6 +277,283 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
     },
   };
   return plugin;
+}
+
+type Hook<Name extends keyof Plugin> = HookHandler<NonNullable<Plugin[Name]>>;
+type HookContext<Name extends keyof Plugin> = ThisParameterType<Hook<Name>>;
+type HookParameters<Name extends keyof Plugin> = Parameters<Hook<Name>>;
+
+function sessionPlugin(state: PluginState, resolved: ResolvedConfig) {
+  return (
+    resolved.environments &&
+    resolved.plugins.find((candidate) => state.warningBudgets.has(candidate))
+  );
+}
+
+async function runBuild(
+  state: PluginState,
+  resolved: ResolvedConfig,
+  targets?: BuildTarget[],
+  resolveImport?: HostImportResolver,
+) {
+  const { runSurfaceDoctor } = await import("./plugin-run.js");
+  return runSurfaceDoctor(
+    await withHostPresentation(surfaceRunInput(resolved, state.options, targets)),
+    surfaceExtensions(resolved, state.options),
+    resolveImport,
+  );
+}
+
+function reportBuild(
+  state: PluginState,
+  resolved: ResolvedConfig,
+  outcome: SurfaceRunOutcome,
+  fail: (message: string) => never,
+  warnings?: Set<string>,
+) {
+  const { options } = state;
+  const maxWarnings = options.maxWarnings;
+  const session = maxWarnings === undefined ? undefined : sessionPlugin(state, resolved);
+  const sessionWarnings = warnings ?? (session && state.warningBudgets.get(session));
+  if (sessionWarnings) for (const warning of outcome.warningKeys) sessionWarnings.add(warning);
+  const overBudget =
+    sessionWarnings && maxWarnings !== undefined && sessionWarnings.size > maxWarnings;
+  if ((outcome.shouldFail || overBudget) && (options.mode ?? "error") === "error") {
+    fail(outcome.report || "Vite Doctor checks failed.");
+  } else if (outcome.report) {
+    if (outcome.hasFindings) resolved.logger.warn(outcome.report);
+    else resolved.logger.info(outcome.report);
+  }
+}
+
+async function buildAppHandler(
+  state: PluginState,
+  context: HookContext<"buildApp">,
+  builder: ViteBuilder,
+  plugin: Plugin,
+  buildApp: Plugin["buildApp"],
+) {
+  const { options } = state;
+  if (options.enabled === false || !shouldRun(options.run ?? "build", "build")) return;
+  const targets = Object.values(builder.environments);
+  const configuredPlugin = sessionPlugin(state, builder.config) ?? plugin;
+  if (
+    targets.length === 0 ||
+    targets.some(
+      (target) =>
+        target.config.build.watch ||
+        target.isBuilt !== false ||
+        !target.plugins.includes(configuredPlugin),
+    ) ||
+    builder.config.plugins.some((plugin) => plugin.buildApp && plugin.buildApp !== buildApp)
+  )
+    return;
+  const outcome = await runBuild(state, builder.config, targets);
+  if (outcome.needsHostImportResolution) return;
+  reportBuild(state, builder.config, outcome, (message) => context.error(message));
+  for (const target of targets) state.checkedTargets.add(target);
+}
+
+async function configResolved(state: PluginState, resolved: ResolvedConfig, plugin: Plugin) {
+  const { options } = state;
+  state.config = resolved;
+  await captureNuxtAppSource(resolved);
+  state.ran = false;
+  state.buildReports = newBuildReports();
+  state.privateMaps = new WeakSet();
+  state.stubResolutions = new WeakMap();
+  state.buildImports = new WeakMap();
+  if (resolved.command !== "build" || options.maxWarnings === undefined || !resolved.environments)
+    return;
+  const plugins = resolved.plugins as Plugin[];
+  const index = plugins.indexOf(plugin);
+  if (index < 0) return;
+  const session = Object.create(
+    Object.getPrototypeOf(plugin),
+    Object.getOwnPropertyDescriptors(plugin),
+  ) as Plugin;
+  state.warningBudgets.set(session, new Set());
+  plugins[index] = session;
+}
+
+async function buildStart(state: PluginState, context: HookContext<"buildStart">) {
+  const { options } = state;
+  const target = context.environment;
+  if (options.enabled === false) return;
+  const resolved = target?.getTopLevelConfig() ?? state.config;
+  if (!resolved || !shouldRun(options.run ?? "build", resolved.command)) return;
+
+  if (resolved.command === "serve") {
+    const run = state.serveRun;
+    if (state.ran || run?.server.config !== resolved) return;
+    state.ran = true;
+    run.startAfterListening();
+    return;
+  }
+  const watch = target && context.meta.watchMode ? newBuildReports() : undefined;
+  if (target && watch) state.watchReports.set(target, watch);
+  if (!watch && (target ? state.checkedTargets.has(target) : state.ran)) return;
+  const outcome = await runBuild(state, resolved, target ? [target] : undefined);
+  if (outcome.needsHostImportResolution && typeof context.getModuleInfo === "function") {
+    state.buildImports.set(target ?? resolved, new Map());
+  } else {
+    reportBuild(state, resolved, outcome, (message) => context.error(message), watch?.warnings);
+  }
+  if (watch) return;
+  if (target) state.checkedTargets.add(target);
+  else state.ran = true;
+}
+
+async function buildEnd(state: PluginState, context: BuildContext, error: Error | undefined) {
+  const target = context.environment;
+  const resolved = target?.getTopLevelConfig() ?? state.config;
+  if (resolved?.command !== "build") return;
+  const key = target ?? resolved;
+  const imports = state.buildImports.get(key);
+  if (!imports) return;
+  state.buildImports.delete(key);
+  if (error) return;
+  const outcome = await runBuild(
+    state,
+    resolved,
+    target ? [target] : undefined,
+    buildImportResolver(context, imports),
+  );
+  reportBuild(
+    state,
+    resolved,
+    outcome,
+    (message) => context.error(message),
+    target && state.watchReports.get(target)?.warnings,
+  );
+}
+
+async function resolveId(
+  state: PluginState,
+  context: HookContext<"resolveId">,
+  ...[source, importer, resolveContext]: HookParameters<"resolveId">
+) {
+  const env = context.environment;
+  const key = env ?? state.config;
+  const imports = key && state.buildImports.get(key);
+  const observeImport =
+    imports &&
+    importer &&
+    isAbsolute(importer) &&
+    (!/[?#\0]/.test(importer) || vueScriptOwner(importer)) &&
+    !importer.split("/").includes("node_modules") &&
+    (!("kind" in resolveContext) || resolveContext.kind === "import-statement");
+  const inspectStub =
+    state.inspectBuild &&
+    context.meta.rolldownVersion &&
+    env?.config.consumer === "client" &&
+    env.config.command === "build" &&
+    importer &&
+    isBuiltin(source);
+  if (!importer || (!observeImport && !inspectStub)) return;
+  const resolution = await context.resolve(source, importer, { ...resolveContext, skipSelf: true });
+  if (observeImport && imports) {
+    let sources = imports.get(importer);
+    if (!sources) imports.set(importer, (sources = new Map()));
+    const id = resolution && !resolution.external ? resolution.id : undefined;
+    const previous = sources.get(source);
+    if (!sources.has(source) || (previous && typeof previous !== "string")) {
+      sources.set(source, id);
+    } else if (previous !== id) {
+      sources.set(source, undefined);
+    }
+  }
+  if (inspectStub && env && resolution && !resolution.external) {
+    let resolutions = state.stubResolutions.get(env);
+    if (!resolutions) state.stubResolutions.set(env, (resolutions = new Map()));
+    resolutions.set(`${importer}\0${source}`, resolution.id);
+  }
+  return resolution;
+}
+
+function outputOptions(
+  state: PluginState,
+  context: HookContext<"outputOptions">,
+  output: HookParameters<"outputOptions">[0],
+  plugin: Plugin,
+): ReturnType<Hook<"outputOptions">> {
+  const env = context.environment;
+  if (
+    !state.inspectBuild ||
+    !context.meta.rolldownVersion ||
+    context.meta.watchMode ||
+    env?.config.consumer !== "client" ||
+    output.sourcemap ||
+    (output.plugins && !(Array.isArray(output.plugins) && output.plugins.length === 0)) ||
+    env.plugins.findLast(
+      ({ outputOptions }) => typeof outputOptions === "object" && outputOptions.order === "post",
+    )?.outputOptions !== plugin.outputOptions
+  )
+    return;
+  state.privateMaps.add(env);
+  return { ...output, sourcemap: "hidden" };
+}
+
+async function generateBundle(
+  state: PluginState,
+  context: HookContext<"generateBundle">,
+  output: HookParameters<"generateBundle">[0],
+  bundle: HookParameters<"generateBundle">[1],
+) {
+  const { options } = state;
+  if (!state.inspectBuild || !context.meta.rolldownVersion) return;
+  const env = context.environment;
+  if (env?.config.consumer !== "client") return;
+  const resolved = env.getTopLevelConfig();
+  const { collectBuildEnvironment } = await import("./plugin-build-evidence.js");
+  const { environment, missingMapIds } = collectBuildEnvironment(
+    context,
+    output,
+    bundle,
+    resolved.root,
+    env.name,
+    state.privateMaps.delete(env) && output.sourcemap === "hidden",
+    state.stubResolutions.get(env),
+  );
+  if (!environment.browserStubReads.length && !missingMapIds.size) return;
+
+  const watch = state.watchReports.get(env);
+  const reports = watch ?? state.buildReports;
+  return (reports.pending = reports.pending.then(async () => {
+    const evidence = { root: resolved.root, environments: [environment] };
+    const extensions = surfaceExtensions(resolved, options);
+    const { hasEnabledBuildEvidenceCandidate, runBuildEvidenceDoctor } =
+      await import("./plugin-run.js");
+    if (
+      missingMapIds.size &&
+      (await hasEnabledBuildEvidenceCandidate(
+        surfaceRunInput(resolved, options, undefined, evidence),
+        extensions,
+        missingMapIds,
+      ))
+    ) {
+      resolved.logger.warnOnce(
+        `[vite-doctor] VITE0033 verification skipped for client output in ${env.name}: ` +
+          'source maps are unavailable. Set build.sourcemap: "hidden" to enable verification.',
+      );
+    }
+    const doctorRoot = surfaceRoot(resolved, options);
+    environment.browserStubReads = environment.browserStubReads.filter(({ id }) => {
+      const file = buildModuleFile(evidence, id);
+      return (
+        file &&
+        !reports.reported.has(buildDiagnosticFingerprint(relative(doctorRoot, file), env.name))
+      );
+    });
+    if (!environment.browserStubReads.length) return;
+    const outcome = await runBuildEvidenceDoctor(
+      await withHostPresentation(surfaceRunInput(resolved, options, undefined, evidence)),
+      extensions,
+    );
+    if (!outcome.diagnostics.length) return;
+    for (const diagnostic of outcome.diagnostics) reports.reported.add(diagnostic.id);
+    reportBuild(state, resolved, outcome, (message) => context.error(message), watch?.warnings);
+  }));
 }
 
 /**
