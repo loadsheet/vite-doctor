@@ -1,6 +1,10 @@
 import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { fileScriptScope, scriptMayName } from "../../../../core/internal/script-scope.js";
+import {
+  fileScriptScope,
+  scriptMayName,
+  type ScriptScope,
+} from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
 
 const WATCH_EFFECT_NAMES = namePattern(["watchEffect"]);
@@ -36,11 +40,28 @@ export const noAsyncWatchEffectAfterAwaitRead = createRule({
   },
 });
 
+interface ScanState {
+  ctx: RuleContext;
+  visitorKeys: ScriptScope["visitorKeys"];
+  references: ScriptScope["references"];
+  /** Member reads that only read back what the same block just wrote, so they are not untracked. */
+  readbacks: WeakSet<object>;
+  /** Start offsets of the watchEffect calls that read reactive state after an await. */
+  result: Set<number>;
+}
+
 function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
   const scope = fileScriptScope(ctx);
   if (!scope) return new Set();
   try {
     const { ast, visitorKeys, references } = scope;
+    const state: ScanState = {
+      ctx,
+      visitorKeys,
+      references,
+      readbacks: new WeakSet<object>(),
+      result: new Set<number>(),
+    };
     const vueFunction = (node: AnyNode, names: string[]): boolean => {
       const namespace = node?.type === "MemberExpression";
       const name = namespace
@@ -50,7 +71,7 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
         : node?.name;
       const target = namespace ? node.object : node;
       if (target?.type !== "Identifier") return false;
-      const variable = references.get(target)?.resolved;
+      const variable = state.references.get(target)?.resolved;
       if (!variable) return !namespace && names.includes(name);
       return variable.defs.some((definition) => {
         if (
@@ -58,7 +79,10 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
           definition.parent.type !== "ImportDeclaration" ||
           definition.parent.importKind === "type" ||
           (definition.parent.source.value !== "vue" &&
-            !(ctx.project.framework === "nuxt" && definition.parent.source.value === "#imports"))
+            !(
+              state.ctx.project.framework === "nuxt" &&
+              definition.parent.source.value === "#imports"
+            ))
         )
           return false;
         return namespace
@@ -82,7 +106,7 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
       )
         return false;
       const property = node.computed ? node.property.value : node.property.name;
-      const variable = references.get(node.object)?.resolved;
+      const variable = state.references.get(node.object)?.resolved;
       if (!variable) return property === "value";
       if (variable.references.some((reference) => reference.isWrite() && !reference.init))
         return false;
@@ -126,10 +150,10 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
       breakAfter?: boolean;
       continueAfter?: Map<string | null, boolean>;
     };
-    const mergeContinuations = (...states: ReadState["continueAfter"][]) => {
+    const mergeContinuations = (...transferSets: ReadState["continueAfter"][]) => {
       const transfers = new Map<string | null, boolean>();
-      for (const state of states)
-        for (const [label, after] of state ?? [])
+      for (const transfer of transferSets)
+        for (const [label, after] of transfer ?? [])
           transfers.set(label, (transfers.get(label) ?? false) || after);
       return transfers;
     };
@@ -148,40 +172,40 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
       parent?: AnyNode,
       labels: string[] = [],
     ): ReadState => {
-      const state: ReadState = { after, found: false, continues: true };
+      const current: ReadState = { after, found: false, continues: true };
       if (
         !node?.type ||
         ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
       )
-        return state;
+        return current;
       if (node.type === "BlockStatement") {
         let previous: AnyNode;
         for (const statement of node.body) {
-          if (!state.continues) break;
+          if (!current.continues) break;
           const write = previous?.expression;
-          if (state.after && write?.type === "AssignmentExpression" && write.operator === "=") {
+          if (current.after && write?.type === "AssignmentExpression" && write.operator === "=") {
             const read = immediateReadback(statement);
             if (read?.type === "MemberExpression" && write.left.type === "MemberExpression") {
-              const binding = references.get(read.object)?.resolved;
+              const binding = state.references.get(read.object)?.resolved;
               const property = staticProperty(read);
               if (
                 binding &&
-                binding === references.get(write.left.object)?.resolved &&
+                binding === state.references.get(write.left.object)?.resolved &&
                 property !== undefined &&
                 property === staticProperty(write.left)
               )
-                readbacks.add(read);
+                state.readbacks.add(read);
             }
           }
-          const next = scan(statement, state.after, node);
-          state.after = next.after;
-          state.found ||= next.found;
-          state.continues = next.continues;
-          state.breakAfter ||= next.breakAfter;
-          state.continueAfter = mergeContinuations(state.continueAfter, next.continueAfter);
+          const next = scan(statement, current.after, node);
+          current.after = next.after;
+          current.found ||= next.found;
+          current.continues = next.continues;
+          current.breakAfter ||= next.breakAfter;
+          current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
           previous = statement;
         }
-        return state;
+        return current;
       }
       if (node.type === "LabeledStatement")
         return scan(node.body, after, node, [...labels, node.label.name]);
@@ -282,47 +306,46 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
           continueAfter: mergeContinuations(consequent.continueAfter, alternate.continueAfter),
         };
       }
-      for (const key of visitorKeys[node.type] ?? []) {
+      for (const key of state.visitorKeys[node.type] ?? []) {
         const children = Array.isArray(node[key]) ? node[key] : [node[key]];
         for (const child of children) {
-          if (!state.continues) break;
-          const next = scan(child, state.after, node);
-          state.after = next.after;
-          state.found ||= next.found;
-          state.continues = next.continues;
-          state.breakAfter ||= next.breakAfter;
-          state.continueAfter = mergeContinuations(state.continueAfter, next.continueAfter);
+          if (!current.continues) break;
+          const next = scan(child, current.after, node);
+          current.after = next.after;
+          current.found ||= next.found;
+          current.continues = next.continues;
+          current.breakAfter ||= next.breakAfter;
+          current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
         }
       }
-      if (state.after && reactiveRead(node, parent) && !readbacks.has(node)) state.found = true;
+      if (current.after && reactiveRead(node, parent) && !state.readbacks.has(node))
+        current.found = true;
       if (
         ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
           node.type,
         )
       )
-        state.continues = false;
-      if (node.type === "BreakStatement") state.breakAfter = state.after;
+        current.continues = false;
+      if (node.type === "BreakStatement") current.breakAfter = current.after;
       if (node.type === "ContinueStatement")
-        state.continueAfter = new Map([[node.label?.name ?? null, state.after]]);
-      return state;
+        current.continueAfter = new Map([[node.label?.name ?? null, current.after]]);
+      return current;
     };
-    const readbacks = new WeakSet<object>();
-    const result = new Set<number>();
     const visit = (node: AnyNode) => {
       if (!node?.type) return;
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watchEffect"])) {
         const callback = node.arguments[0];
         if (callback?.async && callback.body && scan(callback.body).found)
-          result.add(node.range[0]);
+          state.result.add(node.range[0]);
       }
-      for (const key of visitorKeys[node.type] ?? []) {
+      for (const key of state.visitorKeys[node.type] ?? []) {
         const value = node[key];
         if (Array.isArray(value)) value.forEach(visit);
         else visit(value);
       }
     };
     visit(ast);
-    return result;
+    return state.result;
   } catch {
     return new Set();
   }
