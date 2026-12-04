@@ -1,5 +1,11 @@
 import { resolve } from "pathe";
-import type { FileFacts, ImportCycle, ImportGraph, ImportGraphEdge } from "../primitives.js";
+import type {
+  FileFacts,
+  ImportCycle,
+  ImportGraph,
+  ImportGraphEdge,
+  ResolvedImportGraphEdge,
+} from "../primitives.js";
 
 export function buildImportGraph(
   root: string,
@@ -105,13 +111,13 @@ function bundleImportCycles(files: readonly string[], edges: readonly ImportGrap
 }
 
 function findImportCycles(files: readonly string[], edges: readonly ImportGraphEdge[]) {
-  const successors = new Map<string, ImportGraphEdge[]>();
+  const successors = new Map<string, ResolvedImportGraphEdge[]>();
   for (const edge of edges) {
-    if (!edge.to || edge.to === edge.from || !isRuntimeImportEdge(edge)) continue;
+    if (!isResolvedEdge(edge) || edge.to === edge.from || !isRuntimeImportEdge(edge)) continue;
     push(successors, edge.from, edge);
   }
   const components = computeSccs(files, (file) =>
-    (successors.get(file) ?? []).map((edge) => edge.to!),
+    (successors.get(file) ?? []).map((edge) => edge.to),
   );
   const cycles = [];
   for (const component of components) {
@@ -120,7 +126,7 @@ function findImportCycles(files: readonly string[], edges: readonly ImportGraphE
     const group = new Set(members);
     const injected = members.flatMap((member) =>
       (successors.get(member) ?? [])
-        .filter((edge) => edge.kind === "auto-import" && group.has(edge.to!))
+        .filter((edge) => edge.kind === "auto-import" && group.has(edge.to))
         .map(({ to, specifier, range }) => JSON.stringify([to, specifier, range]))
         .sort()
         .map((edge) => [member, edge]),
@@ -133,14 +139,14 @@ function findImportCycles(files: readonly string[], edges: readonly ImportGraphE
 /** The shortest loop in a strongly connected group, starting at the earliest file that lies on one. */
 function shortestLoop(
   members: readonly string[],
-  successors: ReadonlyMap<string, ImportGraphEdge[]>,
-): ImportGraphEdge[] {
+  successors: ReadonlyMap<string, ResolvedImportGraphEdge[]>,
+): ResolvedImportGraphEdge[] {
   const inGroup = new Set(members);
-  let best: ImportGraphEdge[] | undefined;
+  let best: ResolvedImportGraphEdge[] | undefined;
   const isRing = members.every((file) => {
     let next: string | undefined;
     for (const edge of successors.get(file) ?? []) {
-      const target = edge.to!;
+      const target = edge.to;
       if (!inGroup.has(target)) continue;
       if (next !== undefined && next !== target) return false;
       next = target;
@@ -158,21 +164,21 @@ function shortestLoop(
 function shortestLoopThrough(
   start: string,
   inGroup: ReadonlySet<string>,
-  successors: ReadonlyMap<string, ImportGraphEdge[]>,
+  successors: ReadonlyMap<string, ResolvedImportGraphEdge[]>,
   shorterThan = Infinity,
-): ImportGraphEdge[] | undefined {
-  const via = new Map<string, ImportGraphEdge>();
+): ResolvedImportGraphEdge[] | undefined {
+  const via = new Map<string, ResolvedImportGraphEdge>();
   let frontier = [start];
   for (let depth = 1; frontier.length && depth < shorterThan; depth++) {
     const next: string[] = [];
     for (const file of frontier) {
       for (const edge of successors.get(file) ?? []) {
-        const target = edge.to!;
+        const target = edge.to;
         if (!inGroup.has(target)) continue;
         if (target === start) {
           const loop = [edge];
           for (let at = file; at !== start;) {
-            const previous = via.get(at)!;
+            const previous = via.get(at)!; // each file reached after `start` has its edge in `via`
             loop.push(previous);
             at = previous.from;
           }
@@ -186,6 +192,11 @@ function shortestLoopThrough(
     frontier = next;
   }
   return undefined;
+}
+
+/** Whether the edge's specifier resolved to a file in the Doctor Run. */
+export function isResolvedEdge(edge: ImportGraphEdge): edge is ResolvedImportGraphEdge {
+  return Boolean(edge.to);
 }
 
 /** Tarjan's strongly connected components, in the order they complete. */
@@ -205,8 +216,10 @@ export function computeSccs<T>(nodes: Iterable<T>, successorsOf: (node: T) => It
     for (const next of successorsOf(node)) {
       if (!indices.has(next)) {
         strongConnect(next);
+        // strongConnect set both lowlinks on entry.
         lowlinks.set(node, Math.min(lowlinks.get(node)!, lowlinks.get(next)!));
       } else if (onStack.has(next)) {
+        // `next` was entered, so it has an index, and so does `node`'s lowlink.
         lowlinks.set(node, Math.min(lowlinks.get(node)!, indices.get(next)!));
       }
     }

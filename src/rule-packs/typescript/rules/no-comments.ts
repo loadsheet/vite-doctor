@@ -6,7 +6,7 @@ import {
   type RuleVisitor,
   type ScriptAstNodeType,
 } from "../../../core/index.js";
-import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
+import { invalidRuleOptions } from "../../../core/internal-diagnostic-handles.js";
 import { containsInlineSuppression } from "../../../core/internal/suppression-syntax.js";
 import { diagnostics } from "../diagnostics.js";
 import {
@@ -335,7 +335,7 @@ function fingerprint(ctx: RuleContext, text: string): string {
 
 function readOptions(options: unknown): NoCommentsOptions {
   if (options === undefined) return defaultOptions;
-  const invalid = (reason: string) => doctorInternalDiagnostics.DOC0020({ ruleId, reason });
+  const invalid = invalidRuleOptions(ruleId);
   if (!options || typeof options !== "object" || Array.isArray(options))
     throw invalid("options must be an object with `allow` and `apiDocs`");
   const cached = parsedOptions.get(options);

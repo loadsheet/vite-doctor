@@ -14,7 +14,7 @@ import {
   isHandlerEvent,
   sourceForNode,
 } from "../../../src/rule-packs/h3/rules/shared.ts";
-import type { AnyNode } from "../../../src/core/rule-authoring.ts";
+import { type Node, parentOf } from "../../../src/core/ast.ts";
 
 interface Probe {
   handlerFile: boolean;
@@ -59,7 +59,7 @@ async function probe(
       };
       result = probed;
       return {
-        CallExpression(node: AnyNode) {
+        CallExpression(node) {
           const callee = sourceForNode(node.callee, ctx.file.text);
           probed.calls[callee] = h3ExportName(ctx, node.callee);
           if (isH3Call(ctx, node, ["getQuery"])) probed.queryCalls.push(callee);
@@ -270,19 +270,23 @@ async function probeExpressions(text: string) {
     },
     create(ctx: RuleContext) {
       if (ctx.file.relativePath !== file) return;
-      const line = (node: AnyNode) => ctx.file.text.slice(0, node.start).split("\n").length;
+      const line = (node: Node) => ctx.file.text.slice(0, node.start).split("\n").length;
       return {
-        Identifier(node: AnyNode) {
-          const parent = node.__doctorParent;
-          const declares = parent?.params?.includes(node) || parent?.id === node;
+        Identifier(node) {
+          const parent = parentOf(node);
+          const declares =
+            (parent !== undefined &&
+              "params" in parent &&
+              parent.params.some((param: Node) => param === node)) ||
+            (parent !== undefined && "id" in parent && parent.id === node);
           if (declares || !/^(?:event|e|ev)$/.test(node.name)) return;
           (events[`${node.name}@${line(node)}`] ??= []).push(isHandlerEvent(ctx, node));
         },
-        ArrowFunctionExpression(node: AnyNode) {
+        ArrowFunctionExpression(node) {
           params[sourceForNode(node, ctx.file.text).split(" =>")[0]!] =
             handlerEventParam(ctx, node)?.name ?? null;
         },
-        CallExpression(node: AnyNode) {
+        CallExpression(node) {
           if (node.callee.type === "Identifier" && node.callee.name.startsWith("send"))
             discarded[`${node.callee.name}@${line(node)}`] = isDiscardedExpression(node);
         },

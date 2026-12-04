@@ -22,8 +22,7 @@ const orderedComments = new WeakMap<ScriptComment[], ScriptComment[]>();
 
 /** Comments of every script block in the file, in source order, at file offsets. */
 export function scriptComments(ctx: RuleContext): ScriptComment[] {
-  // Boundary: core types the script AST as a record; oxc puts its comments there.
-  const comments = ctx.file.scriptAst?.comments as ScriptComment[] | undefined;
+  const comments = ctx.file.scriptAst?.comments;
   if (!comments?.length) return [];
   const cached = orderedComments.get(comments);
   if (cached) return cached;

@@ -1,5 +1,4 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { Program } from "oxc-parser";
 import type { TemplateElementNode } from "../../../../../core/index.js";
 import type { Node } from "../../../../../core/ast.js";
 import { createRule } from "../shared.js";
@@ -53,8 +52,7 @@ export const requireExplicitEmits = createRule({
           const candidates = emitCandidates(dom, root);
           if (candidates.length === 0) return;
           const declarations = readDeclarations(
-            // Boundary: the file handle types its script AST as a record; it is the oxc program.
-            (ctx.file.sfc?.getScriptAst("merged") ?? ctx.file.scriptAst) as Program | null,
+            ctx.file.sfc?.getScriptAst("merged") ?? ctx.file.scriptAst ?? null,
             // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
             ctx.file.sfc?.descriptor as SFCDescriptor | undefined,
             ctx.file.text,

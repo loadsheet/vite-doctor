@@ -1277,15 +1277,19 @@ test("Nuxt manifest extends controls rule selection", async () => {
   );
 });
 
-test("defineRulePack requires a recommended preset", () => {
+test.each([
+  ["an empty `presets`", { presets: {} }],
+  ["no `presets` field", {}],
+  ["`presets: null`", { presets: null }],
+])("defineRulePack requires a recommended preset, given %s", (_, fields) => {
   let thrown: unknown;
   try {
     defineRulePack({
       name: "broken",
       version: "0.0.0",
       rules: [reportProgramRule],
-      presets: {} as any,
-    });
+      ...fields,
+    } as any);
   } catch (error) {
     thrown = error;
   }

@@ -5,7 +5,6 @@ import {
   type NodeOf,
   type NodeType,
   patternNames,
-  type TypedOr,
 } from "../ast.js";
 import { walkScriptLocal } from "../rule-authoring.js";
 
@@ -15,13 +14,15 @@ import { walkScriptLocal } from "../rule-authoring.js";
 const typedNodes = new WeakMap<object, { all: Node[]; byTypes: Map<string, Node[]> }>();
 
 /** Nodes under `root` with one of `types`, in the same order `walkScriptLocal` visits them. */
-export function scriptNodesOfType<R, T extends NodeType>(
-  root: R,
+export function scriptNodesOfType<T extends NodeType>(
+  root: Node | readonly Node[] | null | undefined,
   ...types: T[]
-): TypedOr<R, NodeOf<T>>[];
-export function scriptNodesOfType<R>(root: R, ...types: string[]): TypedOr<R, Node>[];
-export function scriptNodesOfType(root: unknown, ...types: string[]): Node[] {
-  if (!root || typeof root !== "object") return [];
+): NodeOf<T>[];
+export function scriptNodesOfType(
+  root: Node | readonly Node[] | null | undefined,
+  ...types: NodeType[]
+): Node[] {
+  if (!root) return [];
   let index = typedNodes.get(root);
   if (!index) {
     const all: Node[] = [];
@@ -42,12 +43,11 @@ export function scriptNodesOfType(root: unknown, ...types: string[]): Node[] {
 const functionVars = new WeakMap<object, Map<string, NodeOf<"VariableDeclarator">>>();
 
 /** First `var` declarator binding `name` inside a function body, without entering nested functions. */
-export function findFunctionVar<T>(
-  node: T,
+export function findFunctionVar(
+  node: Node | readonly Node[] | null | undefined,
   name: string,
-): TypedOr<T, NodeOf<"VariableDeclarator"> | null>;
-export function findFunctionVar(node: unknown, name: string): NodeOf<"VariableDeclarator"> | null {
-  if (!node || typeof node !== "object") return null;
+): NodeOf<"VariableDeclarator"> | null {
+  if (!node) return null;
   let vars = functionVars.get(node);
   if (!vars) {
     vars = new Map();
@@ -77,10 +77,6 @@ function collectFunctionVars(node: unknown, vars: Map<string, NodeOf<"VariableDe
 const statementBindings = new WeakMap<object, Map<string, Node>>();
 
 /** First declaration binding `name` among the statements a scope node owns directly. */
-export function findStatementBinding<T extends Node>(
-  scope: T,
-  name: string,
-): TypedOr<T, Node | null>;
 export function findStatementBinding(scope: Node, name: string): Node | null {
   const statements = scopeStatements(scope);
   if (!statements) return null;

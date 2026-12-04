@@ -9,7 +9,6 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
-  type TypedOr,
 } from "../ast.js";
 import {
   nearerBinding,
@@ -118,10 +117,6 @@ export function resolvesToModuleBinding(node: Node, name: string): boolean {
 }
 
 /** The declaration `node` refers to, as `findStatementBinding` finds it at program scope. */
-export function resolveLexicalBinding<T extends Node>(
-  node: T,
-  programBinding?: ProgramBinding,
-): TypedOr<T, Node | null>;
 export function resolveLexicalBinding(
   node: Node,
   programBinding: ProgramBinding = findStatementBinding,

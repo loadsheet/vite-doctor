@@ -5,7 +5,9 @@ import type {
   GraphEdge,
   ImportCycle,
   ImportGraph,
+  ImportGraphEdge,
   RuleFileSystem,
+  ScriptProgram,
   WorkspaceGraph,
 } from "../primitives.js";
 import type { ScanSession } from "./scan-session.js";
@@ -338,7 +340,7 @@ function sessionImportGraph(session: ScanSession, index?: GraphIndex): ImportGra
         .map((edge) => ({
           // Auto-import edges join files of session.facts, so both ids have a path.
           from: paths.get(edge.from)!,
-          to: paths.get(edge.to)!,
+          to: paths.get(edge.to)!, // both ids, as above
           specifier: edge.name,
           kind: "auto-import" as const,
           autoImportBundle: edge.autoImportBundle,
@@ -382,14 +384,13 @@ function reportImportCycle(session: ScanSession, cycle: ImportCycle, graph: Impo
     file: first.from,
     range: first.range,
     related: [
-      // Cycle edges are resolved imports, so each has a target.
       ...cycle.path.map((edge) => ({
         file: edge.from,
         ...(edge.range ? { range: edge.range } : {}),
         message:
           edge.kind === "auto-import"
-            ? `uses auto-imported \`${edge.specifier}\` → ${path(edge.to!)}`
-            : `${edge.kind === "re-export" ? "re-exports" : "imports"} '${edge.specifier}' → ${path(edge.to!)}`,
+            ? `uses auto-imported \`${edge.specifier}\` → ${path(edge.to)}`
+            : `${edge.kind === "re-export" ? "re-exports" : "imports"} '${edge.specifier}' → ${path(edge.to)}`,
       })),
       ...others.map((file) => ({ file, message: "Cycle member" })),
     ],
@@ -411,7 +412,7 @@ function reportImportCycle(session: ScanSession, cycle: ImportCycle, graph: Impo
 
 function cycleScopeLocations(cycle: ImportCycle, graph: ImportGraph) {
   const members = new Set(cycle.files);
-  const onLoop = new Set(cycle.path);
+  const onLoop = new Set<ImportGraphEdge>(cycle.path);
   return cycle.files.flatMap((file) =>
     graph
       .importsOf(file)
@@ -541,7 +542,7 @@ const BRANCH_NODE_TYPES = new Set([
   "SwitchCase",
 ]);
 
-function cyclomaticComplexity(ast: Record<string, unknown> | null | undefined): number {
+function cyclomaticComplexity(ast: ScriptProgram | null | undefined): number {
   let cyclomatic = 1;
   if (ast)
     walkAstFacts(ast, (node) => {

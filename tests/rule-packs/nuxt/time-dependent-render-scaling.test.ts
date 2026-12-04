@@ -8,7 +8,7 @@ vi.mock("../../../src/core/rule-authoring.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../src/core/rule-authoring.ts")>();
   return {
     ...original,
-    walkScriptLocal: (node: unknown, visit: (node: unknown) => void) =>
+    walkScriptLocal: (...[node, visit]: Parameters<typeof original.walkScriptLocal>) =>
       original.walkScriptLocal(node, (current) => {
         walked.nodes++;
         visit(current);

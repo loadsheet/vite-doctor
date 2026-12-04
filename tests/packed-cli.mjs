@@ -611,7 +611,7 @@ function verifyExports() {
       'doctor({ config: defineDoctorConfig({ extends: ["vite/recommended"] }), extensions: [defineDoctorExtension({ name: "consumer", setup() {} })] });\n' +
       'import type { NuxtHooks } from "nuxt/schema";\n' +
       'import type { DoctorPluginApi, EvidenceSource } from "vite-doctor/extension";\n' +
-      "const reportSource: EvidenceSource = {\n" +
+      "const reportSource: EvidenceSource<string> = {\n" +
       '  name: "report", label: "Report", options: { report: { help: "Report path" } },\n' +
       "  fromOptions: ({ report }) => report[0],\n" +
       "  toOptions: (report) => ({ report: [report.trim()] }),\n" +

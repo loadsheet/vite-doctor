@@ -349,6 +349,9 @@ export interface ComponentUsageGraph {
   unresolved: ComponentUsageEdge[];
 }
 
+/** An import graph edge whose specifier resolved to a file in the Doctor Run. */
+export type ResolvedImportGraphEdge = ImportGraphEdge & { to: string };
+
 /** A module dependency written in a source file of the Doctor Run. */
 export interface ImportGraphEdge {
   /** The importing file, as an absolute path. */
@@ -391,7 +394,7 @@ export interface ImportCycle {
    * each edge starts where the previous one ends, and the last edge leads back to the first. It
    * can visit fewer files than `files` holds.
    */
-  path: readonly ImportGraphEdge[];
+  path: readonly ResolvedImportGraphEdge[];
 }
 
 /** Project Inventory of which source files import or auto-import which, built from File Facts. */

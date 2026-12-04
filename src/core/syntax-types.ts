@@ -1,5 +1,5 @@
 // Script, SFC and template syntax types that visitors receive. `primitives.ts` re-exports them.
-import type { Node as OxcNode } from "oxc-parser";
+import type { Comment, Node as OxcNode, Program } from "oxc-parser";
 import type { SourceRange } from "./primitives.js";
 
 export interface SfcBlockHashes {
@@ -18,10 +18,13 @@ export interface SfcHandle {
   blockHashes: SfcBlockHashes;
   /** The inline HTML `<template>` as a compiler-dom AST, or `null` for `src` or non-HTML templates. */
   getTemplateAst(): TemplateRootNode | null;
-  getScriptAst(kind?: "script" | "scriptSetup" | "merged"): Record<string, unknown> | null;
+  getScriptAst(kind?: "script" | "scriptSetup" | "merged"): ScriptProgram | null;
   offsetToPosition(offset: number): SourceRange;
   blockOffsetToFileOffset(block: "template" | "script" | "scriptSetup", offset: number): number;
 }
+
+/** A parsed script: the oxc `Program` with the comments of its source. */
+export type ScriptProgram = Program & { comments: Comment[] };
 
 /** An ESTree script node as produced by oxc-parser, the parser behind every script AST. */
 export type ScriptAstNode = OxcNode;

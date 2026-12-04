@@ -85,6 +85,7 @@ export function conditionalNode(
   alternate: Node,
   test: Expression | boolean = { type: "Identifier", name: "unknown", ...NO_POSITION },
 ): ConditionalExpression {
+  // Boundary: define values put any node in a branch; oxc types the branches as expressions.
   return {
     type: "ConditionalExpression",
     test:
@@ -103,10 +104,11 @@ export function withBranches(
   consequent: Node,
   alternate: Node,
 ): ConditionalExpression {
-  return { ...conditional, consequent, alternate } as ConditionalExpression;
+  return { ...conditional, consequent, alternate } as ConditionalExpression; // as conditionalNode
 }
 
 export function arrayNode(elements: MaybeNode[]): ArrayExpression {
+  // Boundary: define values put any node in an element; oxc types elements as expressions.
   return { type: "ArrayExpression", elements, ...NO_POSITION } as ArrayExpression;
 }
 
@@ -120,6 +122,7 @@ export function spreadNode(argument: Expression): SpreadElement {
 
 /** `property` with another value, keeping its position. */
 export function propertyWithValue(property: ObjectProperty, value: Node): ObjectProperty {
+  // Boundary: define values put any node in a value; oxc types property values as expressions.
   return { ...property, kind: "init", value } as ObjectProperty;
 }
 

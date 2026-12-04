@@ -520,10 +520,12 @@ function isPackageEntry(ctx: RuleContext, file: string): boolean {
           if (entry.key) {
             const concreteKey = entry.key.replaceAll("*", match.subpath);
             const selected = entries
-              .filter((item) => item.key && matchesSubpath(item.key, concreteKey))
-              .sort((a, b) => compareExportKeys(a.key!, b.key!))
+              .flatMap((item) =>
+                item.key && matchesSubpath(item.key, concreteKey) ? [item.key] : [],
+              )
+              .sort(compareExportKeys)
               .at(0);
-            if (selected?.key !== entry.key) continue;
+            if (selected !== entry.key) continue;
           }
           return true;
         }
@@ -584,7 +586,8 @@ function matchesEntry(
 ): { matched: boolean; subpath: string } {
   if (!pattern || !candidate.includes("*")) return { matched: candidate === file, subpath: "" };
   const parts = candidate.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const expression = parts.shift()! + "(?<subpath>.+)" + parts.join("\\k<subpath>");
+  const [first, ...rest] = parts;
+  const expression = first + "(?<subpath>.+)" + rest.join("\\k<subpath>");
   const match = new RegExp(`^${expression}$`).exec(file);
   return { matched: Boolean(match), subpath: match?.groups?.subpath ?? "" };
 }
