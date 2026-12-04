@@ -161,12 +161,21 @@ export function nitroTaskHandlers(evidence: NuxtDoctorEvidence | undefined): str
   if (!evidence) return;
   const { nitroOptions: options } = evidence;
   if (!options?.experimental?.tasks || !options.tasks) return;
+  const virtualPaths = new Set(Object.keys(options.virtual ?? {}).map((id) => resolve(id)));
+  const aliases = Object.keys(options.alias ?? {});
   const files = new Set<string>();
   for (const { handler } of Object.values(options.tasks)) {
     if (!handler) continue;
-    const path = resolveNitroAlias(handler, options.alias ?? {});
-    const file = evidence.resolveNitroRegistration?.(path);
-    if (file) files.add(file);
+    const path = normalize(handler);
+    if (!isAbsolute(path) || virtualPaths.has(path)) continue;
+    if (aliases.some((alias) => path === alias || path.startsWith(`${alias}/`))) continue;
+    try {
+      if (!statSync(path, { throwIfNoEntry: false })?.isFile()) continue;
+      const file = evidence.resolveNitroRegistration?.(path);
+      if (file) files.add(file);
+    } catch {
+      continue;
+    }
   }
   return [...files].sort();
 }

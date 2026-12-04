@@ -303,7 +303,13 @@ async function withNitroManifest(
     handler?: string;
     apiDir?: string;
     nitroPlugins?: string[];
-    nitroTaskConfig?: { scheduledTasks: Record<string, string>; ignore: string[] };
+    nitroTaskConfig?: (root: string) => {
+      scheduledTasks?: Record<string, string>;
+      ignore?: string[];
+      tasks?: Record<string, { handler: string }>;
+      alias?: Record<string, string>;
+      virtual?: Record<string, string>;
+    };
     imports?: Record<string, unknown>;
     appImports?: Record<string, string | { name: string; file: string }>;
     appPlugins?: Array<{ file: string; mode: "server" | "all" }>;
@@ -434,7 +440,7 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
         srcDir: join(root, "server"),
         imports,
         experimental: { tasks: true },
-        ...options.nitroTaskConfig,
+        ...options.nitroTaskConfig(root),
       });
       try {
         await hooks.get("nitro:init")!(nitro);
@@ -656,8 +662,56 @@ test("enabled Nitro tasks and their dependencies can drop explicit imports", () 
         "server/utils/task-helper.ts",
       ]);
     },
-    { nitroTaskConfig: { scheduledTasks: { "0 * * * *": "refresh" }, ignore: ["**/ignored.ts"] } },
+    {
+      nitroTaskConfig: () => ({
+        scheduledTasks: { "0 * * * *": "refresh" },
+        ignore: ["**/ignored.ts"],
+      }),
+    },
   ));
+
+test("task specifiers do not make shadowed filesystem modules eligible for import deletion", () => {
+  const task = "import { useA } from '../../../utils/a'\nexport default () => useA()\n";
+  return withNitroManifest(
+    {
+      "server/jobs/defaults/special/refresh.ts": task,
+      "server/jobs/defaults/virtual.ts":
+        "import { useA } from '../../utils/a'\nexport default () => useA()\n",
+      "server/jobs/defaults/special/direct.ts": task,
+      "server/jobs/overrides/refresh.ts": "export default () => 'override'\n",
+      "server/tasks/shadowed.ts":
+        "import { useA } from '../utils/a'\nexport default () => useA()\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+        "server/jobs/defaults/special/direct.ts",
+      ]);
+    },
+    {
+      nitroTaskConfig: (root) => ({
+        tasks: {
+          refresh: { handler: "#jobs/./special/refresh.ts" },
+          virtual: { handler: "#jobs/virtual.ts" },
+          direct: { handler: join(root, "server/jobs/defaults/special/direct.ts") },
+        },
+        alias: {
+          "#jobs": join(root, "server/jobs/defaults"),
+          "#jobs/special": join(root, "server/jobs/overrides"),
+        },
+        virtual: {
+          "#jobs/virtual.ts": "export default () => 'virtual'",
+          [`${root}/server/tasks/./shadowed.ts`]: "export default () => 'shadowed'",
+        },
+      }),
+    },
+  );
+});
 
 test("a workspace scan uses each Nuxt app's Nitro entries", async () => {
   const root = mkdtempSync(join(tmpdir(), "doctor-nitro-auto-import-workspace-"));
