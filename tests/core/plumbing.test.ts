@@ -1280,6 +1280,7 @@ test("Nuxt manifest extends controls rule selection", async () => {
 test.each([
   ["an empty `presets`", { presets: {} }],
   ["no `presets` field", {}],
+  ["`presets: null`", { presets: null }],
 ])("defineRulePack requires a recommended preset, given %s", (_, fields) => {
   let thrown: unknown;
   try {

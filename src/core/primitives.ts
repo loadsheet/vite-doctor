@@ -712,8 +712,9 @@ export class RemovedRuntimeEvidenceActivationError extends Error {
   }
 }
 
-// A Rule Pack written in plain JavaScript can leave out `presets` or the preset the types require.
-function hasRecommendedPreset(presets: Partial<RulePack["presets"]> | undefined): boolean {
+// A Rule Pack written in plain JavaScript can leave out `presets`, pass `null`, or omit the
+// preset the types require.
+function hasRecommendedPreset(presets: Partial<RulePack["presets"]> | null | undefined): boolean {
   return Boolean(presets?.recommended?.length);
 }
 
