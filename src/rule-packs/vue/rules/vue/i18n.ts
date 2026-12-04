@@ -76,7 +76,7 @@ function reportUnusedTranslation(
       summary: `Scanned ${count(usage.sourceFiles, "source file")} and ${count(usage.references, "translation reference")}; none uses this key, its prefix, or a linked message that points to it.`,
     },
   ];
-  const [firstDynamic] = usage.dynamic;
+  const firstDynamic = usage.dynamic.at(0);
   if (firstDynamic) {
     const text = ctx.fs.readText(firstDynamic.file) ?? "";
     evidence.push({
@@ -91,7 +91,7 @@ function reportUnusedTranslation(
       ),
     });
   }
-  const [firstUnparsed] = usage.unparsedFiles;
+  const firstUnparsed = usage.unparsedFiles.at(0);
   if (firstUnparsed) {
     evidence.push({
       kind: "facts",

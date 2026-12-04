@@ -1,4 +1,16 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type {
+  ArrayExpressionElement,
+  Expression,
+  ObjectExpression,
+  ObjectPropertyKind,
+} from "oxc-parser";
+import {
+  staticString,
+  unwrapExpression,
+  walk,
+  type Node,
+  type WrapperSet,
+} from "../../../../core/ast.js";
 import { basename, isAbsolute, resolve } from "pathe";
 import { subset, validRange } from "semver";
 import type { RuleFileSystem } from "../../../../core/index.js";
@@ -58,6 +70,7 @@ const NUXT_ACTIVATION_CONFIG_FILES = [
   ),
 ];
 const NUXT_ACTIVATION_KEYS = new Set(["modules", "i18n", "extends", "_extends", "theme"]);
+const LOCALE_DEFINERS = new Set(["defineI18nLocale", "defineI18nConfig"]);
 const LOCALE_DIR_NAME = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
 
 export function collectLocaleInventory(fs: RuleFileSystem, root: string): LocaleInventory {
@@ -246,7 +259,7 @@ function collectLocaleSources(
 function selectBaseLocale(messages: LocaleMessage[], defaultLocale: string | undefined): string {
   const locales = [...new Set(messages.map((message) => message.locale))].sort();
   if (defaultLocale && locales.includes(defaultLocale)) return defaultLocale;
-  return locales.find((locale) => /^en(?:[-_]|$)/i.test(locale)) ?? locales[0] ?? "";
+  return locales.find((locale) => /^en(?:[-_]|$)/i.test(locale)) ?? locales.at(0) ?? "";
 }
 
 function readNuxtI18nOptions(
@@ -319,8 +332,7 @@ function nuxtConfigObject(
   mode: NuxtConfigRead,
 ): Record<string, unknown> | undefined {
   const strictObjects = mode === "provenance";
-  const ast = parseScript(file, text);
-  const statements = (ast?.body as AnyNode[] | undefined) ?? [];
+  const statements = parseScript(file, text)?.body ?? [];
   const imports = new Set<string>();
   for (const statement of statements) {
     if (
@@ -334,23 +346,25 @@ function nuxtConfigObject(
   }
   for (const statement of statements) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
-    let declaration = unwrapExpression(statement.declaration);
-    if (declaration?.type === "CallExpression") {
-      if (strictObjects && declaration.callee?.name !== "defineNuxtConfig") return;
-      declaration = unwrapExpression(declaration.arguments?.[0]);
+    let declaration: Node | undefined = unwrap(statement.declaration);
+    if (declaration.type === "CallExpression") {
+      const { callee } = declaration;
+      if (strictObjects && !(callee.type === "Identifier" && callee.name === "defineNuxtConfig"))
+        return;
+      declaration = unwrap(declaration.arguments.at(0));
     }
+    // Only an object literal evaluates to a record; anything else returns nothing below too.
+    if (declaration?.type !== "ObjectExpression") return undefined;
     if (mode !== "inventory" && !isStaticNuxtActivationConfig(declaration)) return;
     const value = evaluateStaticValue(declaration, strictObjects);
     if (!isRecord(value)) return undefined;
-    for (const property of declaration.properties ?? []) {
-      if (property.type !== "Property" || staticPropertyKey(property.key) !== "modules") continue;
+    for (const property of declaration.properties) {
+      if (property.type !== "Property" || staticKeyName(property.key) !== "modules") continue;
       if (property.computed && property.key.type === "Identifier") continue;
-      const modules = unwrapExpression(property.value);
+      const modules = unwrap(property.value);
       value.modules =
-        modules?.type === "ArrayExpression"
-          ? modules.elements.map((entry: AnyNode) =>
-              staticModuleEntry(entry, imports, strictObjects),
-            )
+        modules.type === "ArrayExpression"
+          ? modules.elements.map((entry) => staticModuleEntry(entry, imports, strictObjects))
           : evaluateStaticValue(modules, strictObjects);
     }
     return value;
@@ -358,21 +372,21 @@ function nuxtConfigObject(
   return undefined;
 }
 
-function isStaticNuxtActivationConfig(config: AnyNode): boolean {
-  if (config?.type !== "ObjectExpression") return false;
-  return config.properties.every((property: AnyNode) => {
+function isStaticNuxtActivationConfig(config: ObjectExpression): boolean {
+  return config.properties.every((property) => {
+    if (property.type !== "Property") return false;
     const key = configPropertyKey(property);
     if (key === null) return false;
     if (key === "extends") {
-      const value = unwrapExpression(property.value);
-      if (value?.type !== "ArrayExpression") return true;
-      return value.elements.every((element: AnyNode) => {
-        const entry = unwrapExpression(element);
+      const value = unwrap(property.value);
+      if (value.type !== "ArrayExpression") return true;
+      return value.elements.every((element) => {
+        const entry = unwrap(element);
         if (entry?.type !== "ArrayExpression" || entry.elements.length < 2) return true;
-        const options = unwrapExpression(entry.elements[1]);
+        const options = unwrap(entry.elements.at(1));
         return (
           options?.type === "ObjectExpression" &&
-          options.properties.every((option: AnyNode) => {
+          options.properties.every((option) => {
             const optionKey = configPropertyKey(option);
             return optionKey !== null && optionKey !== "overrides";
           })
@@ -380,11 +394,12 @@ function isStaticNuxtActivationConfig(config: AnyNode): boolean {
       });
     }
     if (!key.startsWith("$")) return true;
-    const value = unwrapExpression(property.value);
-    if (value?.type !== "ObjectExpression") return false;
+    const value = unwrap(property.value);
+    if (value.type !== "ObjectExpression") return false;
     return key === "$env"
       ? value.properties.every(
-          (environment: AnyNode) =>
+          (environment) =>
+            environment.type === "Property" &&
             configPropertyKey(environment) !== null &&
             !mayOverrideNuxtActivation(environment.value),
         )
@@ -392,31 +407,35 @@ function isStaticNuxtActivationConfig(config: AnyNode): boolean {
   });
 }
 
-function mayOverrideNuxtActivation(node: AnyNode): boolean {
-  const config = unwrapExpression(node);
+function mayOverrideNuxtActivation(node: Expression): boolean {
+  const config = unwrap(node);
   return (
-    config?.type !== "ObjectExpression" ||
-    config.properties.some((property: AnyNode) => {
+    config.type !== "ObjectExpression" ||
+    config.properties.some((property) => {
       const key = configPropertyKey(property);
       return key === null || NUXT_ACTIVATION_KEYS.has(key);
     })
   );
 }
 
-function configPropertyKey(property: AnyNode): string | null {
+function configPropertyKey(property: ObjectPropertyKind): string | null {
   if (property.type !== "Property" || (property.computed && property.key.type === "Identifier"))
     return null;
-  return staticPropertyKey(property.key);
+  return staticKeyName(property.key);
 }
 
-function staticModuleEntry(entry: AnyNode, imports: Set<string>, strictObjects: boolean): unknown {
-  entry = unwrapExpression(entry);
-  const tuple = entry?.type === "ArrayExpression";
-  const head = tuple ? unwrapExpression(entry.elements[0]) : entry;
+function staticModuleEntry(
+  element: ArrayExpressionElement,
+  imports: Set<string>,
+  strictObjects: boolean,
+): unknown {
+  const entry = unwrap(element);
+  const tuple = entry?.type === "ArrayExpression" ? entry : undefined;
+  const head = tuple ? unwrap(tuple.elements.at(0)) : entry;
   if (head?.type !== "Identifier" || !imports.has(head.name))
     return evaluateStaticValue(entry, strictObjects);
   return tuple
-    ? [NUXT_I18N_MODULE, evaluateStaticValue(entry.elements[1], strictObjects)]
+    ? [NUXT_I18N_MODULE, evaluateStaticValue(tuple.elements.at(1), strictObjects)]
     : NUXT_I18N_MODULE;
 }
 
@@ -425,6 +444,7 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
     const value = JSON.parse(text);
     return isRecord(value) ? value : null;
   } catch {
+    // Invalid JSON is not a locale file Doctor can read.
     return null;
   }
 }
@@ -432,22 +452,22 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 function parseModuleMessages(file: string, text: string): Record<string, unknown> | null {
   const ast = parseScript(file, text);
   let found: Record<string, unknown> | null = null;
-  walkAny(ast, (node: AnyNode) => {
-    if (node.type === "ExportDefaultDeclaration") {
-      found = evaluateStaticObject(node.declaration);
-    }
+  if (!ast) return found;
+  walk(ast, (node) => {
+    if (found !== null) return false;
+    if (node.type === "ExportDefaultDeclaration") found = evaluateStaticObject(node.declaration);
     if (
       node.type === "CallExpression" &&
-      ["defineI18nLocale", "defineI18nConfig"].includes(node.callee?.name)
-    ) {
-      found = evaluateStaticObject(node.arguments?.[0]);
-    }
-    return found !== null;
+      node.callee.type === "Identifier" &&
+      LOCALE_DEFINERS.has(node.callee.name)
+    )
+      found = evaluateStaticObject(node.arguments.at(0));
+    return found === null;
   });
   return found;
 }
 
-function evaluateStaticObject(node: AnyNode): Record<string, unknown> | null {
+function evaluateStaticObject(node: Node | null | undefined): Record<string, unknown> | null {
   if (node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression") {
     return evaluateStaticObject(node.body);
   }
@@ -455,26 +475,23 @@ function evaluateStaticObject(node: AnyNode): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
-function evaluateStaticValue(node: AnyNode, strictObjects = false): unknown {
-  node = unwrapExpression(node);
+function evaluateStaticValue(input: Node | null | undefined, strictObjects = false): unknown {
+  const node = unwrap(input);
   if (!node) return undefined;
-  if (node.type === "StringLiteral" || node.type === "Literal") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions?.length === 0)
-    return node.quasis?.[0]?.value?.cooked ?? node.quasis?.[0]?.value?.raw;
+  if (node.type === "Literal") return node.value;
+  if (node.type === "TemplateLiteral") return staticString(node);
   if (node.type === "ArrayExpression")
-    return (node.elements ?? []).map((element: AnyNode) =>
-      evaluateStaticValue(element, strictObjects),
-    );
+    return node.elements.map((element) => evaluateStaticValue(element, strictObjects));
   if (node.type === "ObjectExpression") {
     const object: Record<string, unknown> = {};
-    for (const property of node.properties ?? []) {
+    for (const property of node.properties) {
       if (
         strictObjects &&
         (property.type !== "Property" || property.computed || property.kind !== "init")
       )
         return;
       if (property.type !== "Property") continue;
-      const key = staticPropertyKey(property.key);
+      const key = staticKeyName(property.key);
       if (strictObjects && (key === null || key === "__proto__")) return;
       if (key !== null) object[key] = evaluateStaticValue(property.value, strictObjects);
     }
@@ -483,22 +500,26 @@ function evaluateStaticValue(node: AnyNode, strictObjects = false): unknown {
   return undefined;
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
-  while (
-    node &&
-    (node.type === "TSAsExpression" ||
-      node.type === "TSSatisfiesExpression" ||
-      node.type === "TSNonNullExpression" ||
-      node.type === "ParenthesizedExpression")
-  )
-    node = node.expression;
-  return node;
+// Local wrapper set: unlike TYPE_AND_PARENS it leaves `<T>value` alone, so such a value stays
+// opaque as it always has.
+const WRAPPERS: WrapperSet = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "ParenthesizedExpression",
+]);
+
+function unwrap<T extends Node | null | undefined>(node: T) {
+  return unwrapExpression(node, WRAPPERS);
 }
 
-function staticPropertyKey(node: AnyNode): string | null {
-  if (!node) return null;
-  if (node.type === "Identifier") return node.name;
-  if (node.type === "StringLiteral" || node.type === "Literal") return String(node.value);
+/**
+ * The name an identifier or literal key spells, computed or not: unlike core `propertyKey`, `[a]`
+ * gives `a` and `1` gives `"1"`. Callers that care about computed keys check them first.
+ */
+export function staticKeyName(node: Node | null | undefined): string | null {
+  if (node?.type === "Identifier") return node.name;
+  if (node?.type === "Literal") return String(node.value);
   return null;
 }
 
@@ -561,19 +582,4 @@ function stripExtension(name: string): string {
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
-}
-
-function walkAny(node: unknown, visit: (node: AnyNode) => boolean): boolean {
-  if (!node || typeof node !== "object") return false;
-  const typed = node as AnyNode;
-  if (typeof typed.type === "string" && visit(typed)) return true;
-  for (const [key, value] of Object.entries(typed)) {
-    if (key === "__doctorParent") continue;
-    if (Array.isArray(value)) {
-      for (const child of value) if (walkAny(child, visit)) return true;
-    } else if (value && typeof value === "object" && walkAny(value, visit)) {
-      return true;
-    }
-  }
-  return false;
 }

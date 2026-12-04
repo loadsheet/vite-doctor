@@ -1,4 +1,14 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { Argument, ObjectExpression } from "oxc-parser";
+import {
+  propertyIdentifier,
+  scopeNode,
+  staticString,
+  unwrapExpression,
+  walk,
+  type Node,
+  type NodeOf,
+  type WrapperSet,
+} from "../../../../core/ast.js";
 import { resolve } from "pathe";
 import type {
   RuleFileSystem,
@@ -19,7 +29,7 @@ import {
   templateAstFromDescriptor,
   walkTemplate,
 } from "../../../../core/internal/template.js";
-import type { LocaleMessage } from "./i18n-locales.js";
+import { staticKeyName, type LocaleMessage } from "./i18n-locales.js";
 import { escapeRegExp } from "../../../../core/internal/utils.js";
 
 interface DynamicReference {
@@ -180,18 +190,14 @@ function scanTemplate(
       return;
     }
     if (node.type === TemplateNodeType.INTERPOLATION) {
-      scanTemplateExpression(node.content as TemplateExpressionNode, file, scope, usage);
+      scanTemplateExpression(node.content, file, scope, usage);
       return;
     }
     if (node.type !== TemplateNodeType.DIRECTIVE) return;
     if (node.name === "t" && node.exp) {
       const expression = parseTemplateExpression(node.exp);
       const path =
-        expression?.type === "ObjectExpression"
-          ? (expression as AnyNode).properties?.find(
-              (property: AnyNode) => staticName(property.key) === "path",
-            )?.value
-          : expression;
+        expression?.type === "ObjectExpression" ? propertyValue(expression, "path") : expression;
       recordKeyArgument(path, file, expressionLocation(expression, node.exp), "t", usage);
     }
     if (node.name === "slot") return;
@@ -200,27 +206,36 @@ function scanTemplate(
   });
 }
 
+function propertyValue(object: ObjectExpression, name: string) {
+  for (const property of object.properties)
+    if (property.type === "Property" && staticKeyName(property.key) === name) return property.value;
+  return undefined;
+}
+
 function recordObjectBinding(
-  expression: AnyNode,
+  input: Node | null,
   key: string,
   file: string,
   location: { start: number; end: number },
   usage: TranslationUsage,
 ) {
-  expression = unwrap(expression);
+  const expression = unwrap(input);
   if (expression?.type !== "ObjectExpression") {
     recordKeyArgument(null, file, location, "t", usage);
     return;
   }
-  for (const property of expression.properties ?? []) {
-    if (property.type === "SpreadElement")
+  for (const property of expression.properties) {
+    if (property.type === "SpreadElement") {
       recordObjectBinding(property.argument, key, file, location, usage);
-    else if (
-      (!property.computed && staticName(property.key) === key) ||
-      (property.computed && property.key?.value === key)
+      continue;
+    }
+    const literalKey = property.key.type === "Literal" ? property.key.value : undefined;
+    if (
+      (!property.computed && staticKeyName(property.key) === key) ||
+      (property.computed && literalKey === key)
     )
       recordKeyArgument(property.value, file, location, "t", usage);
-    else if (property.computed && typeof property.key?.value !== "string")
+    else if (property.computed && typeof literalKey !== "string")
       recordKeyArgument(null, file, location, "t", usage);
   }
 }
@@ -242,7 +257,7 @@ function scanTemplateExpression(
 }
 
 function walkCalls(
-  ast: unknown,
+  ast: Node,
   file: string,
   scope: FileScope,
   usage: TranslationUsage,
@@ -251,9 +266,10 @@ function walkCalls(
   walk(ast, (node) => {
     if (node.type !== "CallExpression") return;
     const kind = calleeKind(node.callee, scope);
-    if (!kind || !node.arguments?.[0]) return;
+    const argument = node.arguments.at(0);
+    if (!kind || !argument) return;
     recordKeyArgument(
-      node.arguments[0],
+      argument,
       file,
       { start: node.start + offset, end: node.end + offset },
       kind,
@@ -264,7 +280,7 @@ function walkCalls(
 }
 
 function recordKeyArgument(
-  argument: AnyNode,
+  argument: Node | null | undefined,
   file: string,
   location: { start: number; end: number },
   kind: KeyFunction,
@@ -290,7 +306,7 @@ function recordKeyArgument(
 }
 
 function expressionLocation(
-  parsed: AnyNode,
+  parsed: Node | null,
   expression: TemplateExpressionNode,
 ): { start: number; end: number } {
   return parsed
@@ -300,14 +316,15 @@ function expressionLocation(
 
 /** Each candidate is the key as literal parts, with `null` where a runtime value goes. */
 function keyCandidates(
-  node: AnyNode,
+  input: Node | null | undefined,
   bindings: FileScope["bindings"] | undefined,
   firstFieldSeparators: Set<string>,
   seen = new Set<ScopeVariable>(),
 ): Array<Array<string | null>> {
-  node = unwrap(node);
+  const node = unwrap(input);
   if (!node) return [[null]];
-  const candidates = (child: AnyNode) => keyCandidates(child, bindings, firstFieldSeparators, seen);
+  const candidates = (child: Node | null | undefined) =>
+    keyCandidates(child, bindings, firstFieldSeparators, seen);
   if (node.type === "Identifier") {
     const binding = bindings?.get(node);
     const definition = binding?.defs[0];
@@ -322,19 +339,19 @@ function keyCandidates(
     )
       return [[null]];
     seen.add(binding);
-    const result = candidates(definition.node.init);
+    const result = candidates(scopeNode(definition.node.init));
     seen.delete(binding);
     return result;
   }
-  if (node.type === "MemberExpression" && node.computed && node.property?.value === 0) {
+  if (node.type === "MemberExpression" && node.computed && literalValue(node.property) === 0) {
     const call = unwrap(node.object);
-    const callee = unwrap(call?.callee);
-    const separator = call?.arguments?.[0]?.value;
+    const callee = call.type === "CallExpression" ? unwrap(call.callee) : undefined;
+    const separator = call.type === "CallExpression" ? literalValue(call.arguments.at(0)) : null;
     if (
-      call?.type === "CallExpression" &&
+      call.type === "CallExpression" &&
       callee?.type === "MemberExpression" &&
       !callee.computed &&
-      callee.property.name === "split" &&
+      propertyIdentifier(callee) === "split" &&
       hasFirstSplitField(call.arguments) &&
       (separator === "," || separator === "|" || separator === ":")
     ) {
@@ -343,17 +360,16 @@ function keyCandidates(
         receivers.length <= MAX_KEY_CANDIDATES &&
         receivers.every((parts) => parts.every((part) => typeof part === "string"))
       )
-        return receivers.map((parts) => [parts.join("").split(separator, 1)[0] ?? ""]);
+        return receivers.map((parts) => [parts.join("").split(separator, 1).at(0) ?? ""]);
       firstFieldSeparators.add(separator);
     }
   }
-  if (typeof node.value === "string" && (node.type === "Literal" || node.type === "StringLiteral"))
-    return [[node.value]];
+  if (node.type === "Literal" && typeof node.value === "string") return [[node.value]];
   if (node.type === "TemplateLiteral") {
     const parts: Array<string | null> = [];
-    (node.quasis ?? []).forEach((quasi: AnyNode, index: number) => {
+    node.quasis.forEach((quasi, index) => {
       if (index > 0) parts.push(null);
-      parts.push(quasi.value?.cooked ?? quasi.value?.raw ?? "");
+      parts.push(quasi.value.cooked ?? quasi.value.raw);
     });
     return [parts];
   }
@@ -370,9 +386,13 @@ function keyCandidates(
   return [[null]];
 }
 
-function hasFirstSplitField(args: AnyNode[]): boolean {
+function literalValue(node: Node | undefined) {
+  return node?.type === "Literal" ? node.value : undefined;
+}
+
+function hasFirstSplitField(args: Argument[]): boolean {
   if (args.length === 1) return true;
-  const limit = unwrap(args[1])?.value;
+  const limit = literalValue(unwrap(args.at(1)));
   return (
     args.length === 2 &&
     typeof limit === "number" &&
@@ -382,27 +402,27 @@ function hasFirstSplitField(args: AnyNode[]): boolean {
   );
 }
 
-function calleeKind(callee: AnyNode, scope: FileScope): KeyFunction | null {
-  callee = unwrap(callee);
-  if (callee?.type === "Identifier") {
+function calleeKind(input: Node, scope: FileScope): KeyFunction | null {
+  const callee = unwrap(input);
+  if (callee.type === "Identifier") {
     const binding = scope.bindings.get(callee);
     const callback = binding && scope.callbacks.get(binding);
     return callback ?? scope.aliases.get(callee.name) ?? KEY_FUNCTIONS.get(callee.name) ?? null;
   }
-  if (callee?.type !== "MemberExpression" || callee.computed) return null;
-  const name = staticName(callee.property);
+  if (callee.type !== "MemberExpression" || callee.computed) return null;
+  const name = staticKeyName(callee.property);
   const kind = name ? KEY_FUNCTIONS.get(name) : undefined;
-  if (!kind) return null;
-  if (name!.startsWith("$") || mentionsI18n(callee.object)) return kind;
+  if (!name || !kind) return null;
+  if (name.startsWith("$") || mentionsI18n(callee.object)) return kind;
   const object = unwrap(callee.object);
-  return object?.type === "Identifier" && scope.i18nObjects.has(object.name) ? kind : null;
+  return object.type === "Identifier" && scope.i18nObjects.has(object.name) ? kind : null;
 }
 
 function collectScope(ast: ParsedScriptAst): FileScope {
   const scope = emptyScope();
   const manager = analyzeScriptProgram(ast, "module");
   const translators = new Map<ScopeVariable, KeyFunction>();
-  const calls: AnyNode[] = [];
+  const calls: NodeOf<"CallExpression">[] = [];
   for (const item of manager.scopes)
     for (const { identifier, resolved } of item.references)
       if (resolved) scope.bindings.set(identifier, resolved);
@@ -410,19 +430,18 @@ function collectScope(ast: ParsedScriptAst): FileScope {
     if (node.type === "CallExpression") calls.push(node);
     if (node.type !== "VariableDeclarator") return;
     const init = unwrap(node.init);
-    const fromUseI18n =
-      init?.type === "CallExpression" && unwrap(init.callee)?.type === "Identifier"
-        ? unwrap(init.callee).name === "useI18n"
-        : false;
+    const initCallee = init?.type === "CallExpression" ? unwrap(init.callee) : undefined;
+    const fromUseI18n = initCallee?.type === "Identifier" && initCallee.name === "useI18n";
     if (!fromUseI18n && !mentionsI18n(init)) return;
-    if (node.id?.type === "Identifier") scope.i18nObjects.add(node.id.name);
-    if (node.id?.type !== "ObjectPattern") return;
-    for (const property of node.id.properties ?? []) {
-      const name = staticName(property.key);
+    if (node.id.type === "Identifier") scope.i18nObjects.add(node.id.name);
+    if (node.id.type !== "ObjectPattern") return;
+    for (const property of node.id.properties) {
+      if (property.type === "RestElement") continue;
+      const name = staticKeyName(property.key);
       const kind = name ? KEY_FUNCTIONS.get(name) : undefined;
       const value =
-        property.value?.type === "AssignmentPattern" ? property.value.left : property.value;
-      if (kind && value?.type === "Identifier") {
+        property.value.type === "AssignmentPattern" ? property.value.left : property.value;
+      if (kind && value.type === "Identifier") {
         scope.aliases.set(value.name, kind);
         const binding = scope.bindings.get(value);
         if (binding && fromUseI18n) translators.set(binding, kind);
@@ -445,7 +464,7 @@ function collectScope(ast: ParsedScriptAst): FileScope {
       if (argument.type === "SpreadElement") break;
       const binding = scope.bindings.get(unwrap(argument));
       const kind = binding && translators.get(binding);
-      const param = fn.params[index];
+      const param = fn.params.at(index);
       if (!kind || param?.type !== "Identifier") continue;
       const callback = manager
         .getDeclaredVariables(fn)
@@ -461,12 +480,12 @@ function collectScope(ast: ParsedScriptAst): FileScope {
   return scope;
 }
 
-function mentionsI18n(node: AnyNode): boolean {
-  node = unwrap(node);
+function mentionsI18n(input: Node | null | undefined): boolean {
+  let node = unwrap(input);
   while (node) {
     if (node.type === "Identifier") return /i18n/i.test(node.name);
     if (node.type === "MemberExpression") {
-      if (/i18n/i.test(staticName(node.property) ?? "")) return true;
+      if (/i18n/i.test(staticKeyName(node.property) ?? "")) return true;
       node = unwrap(node.object);
     } else if (node.type === "CallExpression") {
       node = unwrap(node.callee);
@@ -485,19 +504,19 @@ function scanUnparsed(file: string, text: string, usage: TranslationUsage) {
     /(?<![\w$])\$?(?:t|te|tc|tm)\s*(?:\?\.\s*)?\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g,
   )) {
     usage.references++;
-    if (match[1] === "`" && match[2]!.includes("${")) continue;
-    usage.keys.add(unescapeString(match[2]!, match[1]!));
+    if (match[1] === "`" && match[2].includes("${")) continue;
+    usage.keys.add(unescapeString(match[2], match[1]));
   }
   for (const match of text.matchAll(/\b(?:keypath|path)\s*=\s*(['"])([^'"]+)\1/g))
-    usage.keys.add(match[2]!);
+    usage.keys.add(match[2]);
 }
 
 // Starts a candidate at every quote so text such as "Don't" cannot swallow a later literal.
 // Spans between two literals also land in the set; only exact key matches are ever looked up.
 function collectStringLiterals(text: string, literals: Set<string>) {
   for (const match of text.matchAll(/(?=(['"`])((?:\\.|(?!\1)[^\\\n])*)\1)/g)) {
-    const value = match[2]!;
-    if (value && value.length <= 200) literals.add(unescapeString(value, match[1]!));
+    const value = match[2];
+    if (value && value.length <= 200) literals.add(unescapeString(value, match[1]));
   }
 }
 
@@ -507,7 +526,7 @@ const LINKED_MESSAGE =
 function collectLinkedKeys(message: LocaleMessage, usage: TranslationUsage) {
   if (!message.value.includes("@")) return;
   for (const match of message.value.matchAll(LINKED_MESSAGE)) {
-    const key = match[2] ?? match[3] ?? match[5]?.replace(/\.+$/, "");
+    const key = match.at(2) ?? match.at(3) ?? match.at(5)?.replace(/\.+$/, "");
     if (key) {
       usage.keys.add(key.trim());
       continue;
@@ -537,39 +556,19 @@ function collectSourceFiles(fs: RuleFileSystem, root: string): string[] {
   return files.sort();
 }
 
-function staticName(node: AnyNode): string | null {
-  if (node?.type === "Identifier") return node.name;
-  if (node?.type === "Literal" || node?.type === "StringLiteral") return String(node.value);
-  return null;
-}
+// Local wrapper set: unlike TYPE_PARENS_CHAIN_AWAIT it leaves `<T>value` alone, so such a key
+// stays dynamic as it always has.
+const WRAPPERS: WrapperSet = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "ParenthesizedExpression",
+  "ChainExpression",
+  "AwaitExpression",
+]);
 
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    (node.type === "TSAsExpression" ||
-      node.type === "TSSatisfiesExpression" ||
-      node.type === "TSNonNullExpression" ||
-      node.type === "ParenthesizedExpression" ||
-      node.type === "ChainExpression" ||
-      node.type === "AwaitExpression")
-  )
-    node = node.expression ?? node.argument;
-  return node;
-}
-
-function walk(node: unknown, visit: (node: AnyNode) => void) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, visit);
-    return;
-  }
-  const typed = node as AnyNode;
-  if (typeof typed.type === "string") visit(typed);
-  for (const key in typed) {
-    if (key === "__doctorParent" || key === "comments") continue;
-    const value = typed[key];
-    if (value && typeof value === "object") walk(value, visit);
-  }
+function unwrap<T extends Node | null | undefined>(node: T) {
+  return unwrapExpression(node, WRAPPERS);
 }
 
 function unescapeString(value: string, quote: string): string {
@@ -577,10 +576,9 @@ function unescapeString(value: string, quote: string): string {
   // Let the parser decode escapes without evaluating any source expression.
   const parsed = parseScriptResult("literal.js", `${quote}${value}${quote}`);
   if (!parsed.ast || parsed.errors.length) return value;
-  const statement = (parsed.ast as AnyNode).body?.[0];
-  const expression = statement?.expression;
-  if (typeof expression?.value === "string") return expression.value;
-  if (expression?.type === "TemplateLiteral" && expression.expressions.length === 0)
-    return expression.quasis[0]?.value.cooked ?? value;
-  return value;
+  const statement = parsed.ast.body.at(0);
+  return (
+    staticString(statement?.type === "ExpressionStatement" ? statement.expression : undefined) ??
+    value
+  );
 }
