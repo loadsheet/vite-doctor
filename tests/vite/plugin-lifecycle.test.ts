@@ -7,6 +7,7 @@ import { buildNuxt, loadNuxt } from "nuxt/kit";
 import {
   build,
   createBuilder,
+  createLogger,
   resolveConfig,
   type Logger,
   type Plugin,
@@ -14,6 +15,7 @@ import {
 } from "vite";
 import { expect, test, vi } from "vite-plus/test";
 import { createRule, defineDoctorExtension, defineRulePack } from "../../src/extension.ts";
+import { surfaceRunInput } from "../../src/plugin-surface.ts";
 import { doctor } from "../../src/plugin.ts";
 
 async function withProject(run: (root: string) => Promise<void>) {
@@ -26,6 +28,44 @@ async function withProject(run: (root: string) => Promise<void>) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("keeps alias evidence absent for a partial hook resolve config", () => {
+  const { vite } = surfaceRunInput(
+    {
+      root: process.cwd(),
+      command: "build",
+      logger: createLogger("silent"),
+      resolve: { extensions: [".ts"] },
+    },
+    {},
+  );
+
+  expect(vite.inventory.aliases).toEqual([]);
+  expect(vite.evidence.importResolution.aliases).toBeUndefined();
+  expect(vite.evidence.importResolution.environments.client?.extensions).toEqual([".ts"]);
+});
+
+test.each([
+  { build: undefined, available: false },
+  { build: {}, available: false },
+  { build: { ssr: false }, available: true },
+])(
+  "requires an explicit client build.ssr=false in an SSR hook config ($build)",
+  ({ build, available }) => {
+    const { vite } = surfaceRunInput(
+      {
+        root: process.cwd(),
+        command: "build",
+        logger: createLogger("silent"),
+        build: { ssr: true },
+        environments: { client: { consumer: "client", resolve: { extensions: [".ts"] }, build } },
+      },
+      {},
+    );
+
+    expect(vite.evidence.clientEnvAvailable).toBe(available);
+  },
+);
 
 test.each([
   { viteEnvironmentApi: false, indirect: false, srcDir: "app" },

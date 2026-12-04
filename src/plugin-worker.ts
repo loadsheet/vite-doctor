@@ -6,7 +6,8 @@ import {
   type SurfaceWorkerResolution,
 } from "./plugin-run.js";
 
-const port = parentPort!;
+if (!parentPort) throw new Error("plugin-worker runs only as a worker thread.");
+const port = parentPort;
 const pending = new Map<number, ReturnType<typeof Promise.withResolvers<string | undefined>>>();
 let nextRequest = 0;
 const send = (message: SurfaceWorkerMessage) => port.postMessage(message);
@@ -19,6 +20,7 @@ port.on("message", (reply: SurfaceWorkerResolution) => {
 
 try {
   const outcome = await runSurfaceDoctor(
+    // The plugin starts this worker with the Surface Report input; Node types workerData as any.
     workerData as SurfaceReportInput,
     [],
     (source, importer) => {

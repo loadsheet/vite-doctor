@@ -1,4 +1,4 @@
-import type { RuleExample } from "./source.js";
+import type { RuleExample } from "./source/types.js";
 
 export interface RuleDocumentationMetadata {
   description: string;

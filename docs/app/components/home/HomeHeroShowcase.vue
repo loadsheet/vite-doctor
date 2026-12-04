@@ -14,8 +14,10 @@ const tabRefs = ref<HTMLButtonElement[]>([]);
 function focusTab(offset: number) {
   const index = tabs.findIndex((tab) => tab.id === active.value);
   const next = (index + offset + tabs.length) % tabs.length;
-  active.value = tabs[next]!.id;
-  tabRefs.value[next]?.focus();
+  const tab = tabs.at(next);
+  if (!tab) return;
+  active.value = tab.id;
+  tabRefs.value.at(next)?.focus();
 }
 
 const cliFindings = [

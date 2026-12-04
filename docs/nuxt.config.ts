@@ -1,4 +1,5 @@
 import { defineNuxtConfig } from "nuxt/config";
+import type { NuxtConfig } from "nuxt/schema";
 import { join } from "pathe";
 import { env, process } from "std-env";
 import { readdirSync, rmSync } from "node:fs";
@@ -169,7 +170,9 @@ export default defineNuxtConfig({
   future: { compatibilityVersion: 4 },
 
   compatibilityDate: "2026-05-11",
-} as any);
+  // The cast is needed because module options (`doctor`, `site`, ...) are typed only by the generated
+  // .nuxt types, and NuxtConfig omits Nitro options such as `prerender.concurrency` and route `headers`.
+} as NuxtConfig);
 
 // `nuxi dev` stops its fork with SIGTERM before the close hook runs, so
 // databases left by dead processes are also swept on the next start.
@@ -179,7 +182,9 @@ function removeContentLocalDatabases(shouldRemove: (pid: number) => boolean) {
     if (!pid || !shouldRemove(pid)) continue;
     try {
       rmSync(join(tempDir, file), { force: true });
-    } catch {}
+    } catch {
+      // A file that cannot be removed now stays for the next start to sweep.
+    }
   }
 }
 
@@ -188,6 +193,7 @@ function isRunning(pid: number) {
     kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    // EPERM means the process exists but belongs to another user.
+    return error instanceof Error && "code" in error && error.code === "EPERM";
   }
 }

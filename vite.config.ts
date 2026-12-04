@@ -128,6 +128,7 @@ export default defineConfig({
           "src/core/internal/{auto-import-edges,facts,git-change-ranges,rule-execution}.ts",
           "src/core/{reports.ts,reports/*.ts}",
           "src/doctor-process/**/*.ts",
+          "src/*.ts",
         ],
         rules: {
           "typescript/no-explicit-any": "error",

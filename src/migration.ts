@@ -13,6 +13,7 @@ import { projectWorkspacePackages } from "./core/internal/applicability.js";
 import { autoRegisteredNuxtLayers } from "./core/internal/nuxt-config.js";
 import { owningWorkspacePackage } from "./core/internal/workspace-packages.js";
 import { workspaceProjectView } from "./core/internal/workspace-nuxt.js";
+import type { DoctorRule, WorkspacePackage } from "./core/primitives.js";
 import { runViteDoctor, viteDoctorRulePacks } from "./doctor.js";
 import { viteDoctorVersion } from "./version.js";
 
@@ -89,16 +90,14 @@ export async function createMigrationReport(
   validateTargets(current, targetSpec.requested);
   const directH3 = targetSpec.requested.includes("h3@2");
   const providerH3 = targetSpec.runtime.nitro !== undefined;
+  const standaloneNitro = targetSpec.requested.includes("nitro@3");
   const runtimeTarget: RuntimeTarget = {
     ...targetSpec.runtime,
     h3Owner: directH3 ? (providerH3 ? "both" : "project") : "nitro",
-    standaloneNitro: targetSpec.requested.includes("nitro@3"),
+    standaloneNitro,
   };
   const targetProject = await detectProject(root, "auto", runtimeTarget);
   const packs = await viteDoctorRulePacks({ root, framework: current.framework });
-  const activated: string[] = [];
-  const retained: string[] = [];
-  const migrationScopes = new Map<string, Map<string, "source" | "dependencies">>();
   const packages = projectWorkspacePackages(current);
   const unshimmedScopes = new Set(
     packages
@@ -109,32 +108,120 @@ export async function createMigrationReport(
       })
       .map(({ root }) => root),
   );
-  const explicitNitroOnly = runtimeTarget.standaloneNitro && !targetSpec.runtime.nuxt;
+  const explicitNitroOnly = standaloneNitro && !targetSpec.runtime.nuxt;
   if (explicitNitroOnly) {
-    const blockedScopes = packages.flatMap(({ root }) => {
-      const graph = workspaceProjectView(current, root).runtimeGraph;
-      if (graph?.nuxtServerBuilder === "vite")
-        return [
-          {
-            root,
-            instruction:
-              "Nuxt selects the Vite server builder in this package, not Nitro. Switch the effective server builder to Nitro before applying Nitro 3 or H3 v2 source changes.",
-          },
-        ];
-      const nitro = graph?.packages.nitro;
-      if (nitro?.owner !== "nuxt" || isInstalledNitro3(nitro)) return [];
+    const blockedScopes = nitroOnlyBlockedScopes(current, packages);
+    if (blockedScopes.length) targetSpec.blockedScopes = blockedScopes;
+  }
+  const { activated, retained, migrationScopes } = ruleMigrationScopes(
+    packs.flatMap((pack) => pack.rules),
+    packages,
+    current,
+    targetProject,
+    { directH3, providerH3, explicitNitroOnly },
+  );
+  const result = await runViteDoctor({
+    root,
+    runtimeTarget,
+    rules: migrationScopes.size ? [...migrationScopes.keys()].join(",") : "__doctor_no_rules__",
+    cache: false,
+  });
+  const { sourceDiagnostics, targetDiagnostics } = await stageDiagnostics(
+    root,
+    result.diagnostics,
+    packages,
+    migrationScopes,
+    unshimmedScopes,
+  );
+  const diagnostics = [...sourceDiagnostics, ...targetDiagnostics];
+  const changes = dependencyChanges(current, targetProject, targetSpec.requested);
+  return {
+    version: viteDoctorVersion,
+    reportVersion: 1,
+    command: "migrate",
+    root,
+    framework: current.framework,
+    target: targetSpec,
+    applicability: {
+      activated: activated.sort(),
+      retained: retained.sort(),
+    },
+    stages: [
+      {
+        id: "source",
+        title: "Safe source changes before the dependency upgrade",
+        diagnostics: sourceDiagnostics,
+      },
+      {
+        id: "dependencies",
+        title: "Dependency, configuration, and coupled source changes",
+        diagnostics: targetDiagnostics,
+        changes,
+      },
+      {
+        id: "deferred",
+        title: "Checks after the target runtime is installed",
+        checks: deferredChecks(
+          changes.length > 0 || (!explicitNitroOnly && !targetSpec.blockedScopes),
+          targetSpec.requested.includes("h3@2"),
+        ),
+      },
+    ],
+    summary: {
+      diagnostics: diagnostics.length,
+      errors: diagnostics.filter((item) => item.severity === "blocker" || item.severity === "error")
+        .length,
+      warnings: diagnostics.filter((item) => item.severity === "warn").length,
+      dependencyChanges: changes.length,
+    },
+  };
+}
+
+type MigrationScopes = Map<string, Map<string, "source" | "dependencies">>;
+
+/** Packages where Nuxt, not the project, decides whether Nitro 3 can apply. */
+function nitroOnlyBlockedScopes(
+  current: ProjectInfo,
+  packages: WorkspacePackage[],
+): NonNullable<MigrationReport["target"]["blockedScopes"]> {
+  return packages.flatMap(({ root }) => {
+    const graph = workspaceProjectView(current, root).runtimeGraph;
+    if (graph?.nuxtServerBuilder === "vite")
       return [
         {
           root,
           instruction:
-            "Nuxt manages Nitro in this package. Check the effective server builder and Nitro version before applying Nitro 3 or H3 v2 source changes. If your Nuxt version supports opting into Nitro 3, select that builder and declare and install nitro; otherwise plan the Nuxt upgrade with --to nuxt@5.",
+            "Nuxt selects the Vite server builder in this package, not Nitro. Switch the effective server builder to Nitro before applying Nitro 3 or H3 v2 source changes.",
         },
       ];
-    });
-    if (blockedScopes.length) targetSpec.blockedScopes = blockedScopes;
-  }
+    const nitro = graph?.packages.nitro;
+    if (nitro?.owner !== "nuxt" || isInstalledNitro3(nitro)) return [];
+    return [
+      {
+        root,
+        instruction:
+          "Nuxt manages Nitro in this package. Check the effective server builder and Nitro version before applying Nitro 3 or H3 v2 source changes. If your Nuxt version supports opting into Nitro 3, select that builder and declare and install nitro; otherwise plan the Nuxt upgrade with --to nuxt@5.",
+      },
+    ];
+  });
+}
 
-  for (const rule of packs.flatMap((pack) => pack.rules)) {
+/**
+ * For each Rule, the packages where the target activates it, staged as `source` when it already
+ * applies and `dependencies` when it applies only after the upgrade.
+ */
+function ruleMigrationScopes(
+  rules: DoctorRule[],
+  packages: WorkspacePackage[],
+  current: ProjectInfo,
+  targetProject: ProjectInfo,
+  h3: { directH3: boolean; providerH3: boolean; explicitNitroOnly: boolean },
+): { activated: string[]; retained: string[]; migrationScopes: MigrationScopes } {
+  const { directH3, providerH3, explicitNitroOnly } = h3;
+  const activated: string[] = [];
+  const retained: string[] = [];
+  const migrationScopes: MigrationScopes = new Map();
+  for (const rule of rules) {
     let becameActive = false;
     let stayedActive = false;
     const scopes = new Map<string, "source" | "dependencies">();
@@ -165,13 +252,20 @@ export async function createMigrationReport(
     if (becameActive) activated.push(rule.meta.id);
     if (scopes.size) migrationScopes.set(rule.meta.id, scopes);
   }
+  return { activated, retained, migrationScopes };
+}
 
-  const result = await runViteDoctor({
-    root,
-    runtimeTarget,
-    rules: migrationScopes.size ? [...migrationScopes.keys()].join(",") : "__doctor_no_rules__",
-    cache: false,
-  });
+/**
+ * Splits the target run's Diagnostics into the source and dependency stages. A source Diagnostic of
+ * an H3 Rule moves to the dependency stage when the installed graph, still shimmed, does not report it.
+ */
+async function stageDiagnostics(
+  root: string,
+  diagnostics: Diagnostic[],
+  packages: WorkspacePackage[],
+  migrationScopes: MigrationScopes,
+  unshimmedScopes: Set<string>,
+): Promise<{ sourceDiagnostics: MigrationDiagnostic[]; targetDiagnostics: MigrationDiagnostic[] }> {
   const shimSensitiveRules = [...migrationScopes]
     .filter(
       ([id, scopes]) =>
@@ -190,7 +284,7 @@ export async function createMigrationReport(
   );
   const sourceDiagnostics: MigrationDiagnostic[] = [];
   const targetDiagnostics: MigrationDiagnostic[] = [];
-  for (const item of result.diagnostics) {
+  for (const item of diagnostics) {
     const owner = owningWorkspacePackage(packages, relative(root, item.file));
     let stage = migrationScopes.get(item.ruleId)?.get(owner);
     if (
@@ -203,74 +297,42 @@ export async function createMigrationReport(
     if (stage === "source") sourceDiagnostics.push(migrationDiagnostic(root, item));
     if (stage === "dependencies") targetDiagnostics.push(migrationDiagnostic(root, item));
   }
-  const diagnostics = [...sourceDiagnostics, ...targetDiagnostics];
-  const changes = dependencyChanges(current, targetProject, targetSpec.requested);
-  return {
-    version: viteDoctorVersion,
-    reportVersion: 1,
-    command: "migrate",
-    root,
-    framework: current.framework,
-    target: targetSpec,
-    applicability: {
-      activated: activated.sort(),
-      retained: retained.sort(),
-    },
-    stages: [
-      {
-        id: "source",
-        title: "Safe source changes before the dependency upgrade",
-        diagnostics: sourceDiagnostics,
-      },
-      {
-        id: "dependencies",
-        title: "Dependency, configuration, and coupled source changes",
-        diagnostics: targetDiagnostics,
-        changes,
-      },
-      {
-        id: "deferred",
-        title: "Checks after the target runtime is installed",
-        checks: [
-          ...(changes.length || (!explicitNitroOnly && !targetSpec.blockedScopes)
-            ? [
-                {
-                  id: "install-target",
-                  instruction:
-                    "Install the target dependency graph with the project package manager.",
-                },
-              ]
-            : []),
-          ...(targetSpec.requested.includes("h3@2")
-            ? [
-                {
-                  id: "serve-h3-app",
-                  instruction:
-                    "Where the app is served with createServer(toNodeListener(app)), serve it with serve(app) from h3, which runs on srvx, or replace toNodeListener with toNodeHandler.",
-                },
-              ]
-            : []),
+  return { sourceDiagnostics, targetDiagnostics };
+}
+
+function deferredChecks(
+  installTarget: boolean,
+  h3Target: boolean,
+): MigrationDeferredStage["checks"] {
+  return [
+    ...(installTarget
+      ? [
           {
-            id: "rerun-doctor",
-            instruction:
-              "Run vite-doctor again without migrate so Doctor verifies the runtime versions that were actually installed.",
+            id: "install-target",
+            instruction: "Install the target dependency graph with the project package manager.",
           },
+        ]
+      : []),
+    ...(h3Target
+      ? [
           {
-            id: "run-project-checks",
+            id: "serve-h3-app",
             instruction:
-              "Run the project's type checks, tests, and production build on the installed target.",
+              "Where the app is served with createServer(toNodeListener(app)), serve it with serve(app) from h3, which runs on srvx, or replace toNodeListener with toNodeHandler.",
           },
-        ],
-      },
-    ],
-    summary: {
-      diagnostics: diagnostics.length,
-      errors: diagnostics.filter((item) => item.severity === "blocker" || item.severity === "error")
-        .length,
-      warnings: diagnostics.filter((item) => item.severity === "warn").length,
-      dependencyChanges: changes.length,
+        ]
+      : []),
+    {
+      id: "rerun-doctor",
+      instruction:
+        "Run vite-doctor again without migrate so Doctor verifies the runtime versions that were actually installed.",
     },
-  };
+    {
+      id: "run-project-checks",
+      instruction:
+        "Run the project's type checks, tests, and production build on the installed target.",
+    },
+  ];
 }
 
 export function formatMigrationReport(
@@ -458,6 +520,7 @@ function dependencyChanges(
       changes.push(...h3DependencyChanges(project));
       continue;
     }
+    // validateTargets accepted only `<runtime>@<major>` targets of known runtime packages.
     const [runtimeName, targetMajor] = target.split("@") as [RuntimePackageName, string];
     for (const { root, declaredRuntimes } of packages) {
       if (!declaredRuntimes?.includes(runtimeName)) continue;
@@ -471,9 +534,9 @@ function dependencyChanges(
         kind: "dependency",
         package: runtimeName,
         ...(file ? { file } : {}),
-        from: current?.version,
+        from: current.version,
         to: `${runtimeName}@${targetMajor}`,
-        instruction: `Update ${current?.name ?? runtimeName}${current?.version ? ` from ${current.version}` : ""} to ${runtimeName}@${targetMajor}${file ? ` in ${file}` : ""}.`,
+        instruction: `Update ${current.name ?? runtimeName}${current.version ? ` from ${current.version}` : ""} to ${runtimeName}@${targetMajor}${file ? ` in ${file}` : ""}.`,
       });
     }
   }

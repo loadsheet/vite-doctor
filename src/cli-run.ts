@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { CliSurfaceOptions } from "./cli-main.js";
+import type { CliSurfaceOptions } from "./cli-options.js";
 import { writeStdout } from "./cli-stdout.js";
 import { viteDoctorVersion } from "./version.js";
 

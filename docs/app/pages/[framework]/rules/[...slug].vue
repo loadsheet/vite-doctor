@@ -1,16 +1,15 @@
 <script setup lang="ts">
-import { FRAMEWORK_META, FRAMEWORKS, type Framework } from "../../../utils/rule-metadata";
+import { FRAMEWORK_META, isFramework } from "../../../utils/rule-metadata";
 
 definePageMeta({
   layout: "docs",
-  validate: (route) => FRAMEWORKS.includes(String(route.params.framework) as Framework),
+  validate: (route) => isFramework(String(route.params.framework)),
 });
 
 const route = useRoute();
 const path = computed(() => route.path);
-const framework = computed(() => String(route.params.framework) as Framework);
+const framework = useRouteFramework();
 const meta = computed(() => FRAMEWORK_META[framework.value]);
-const tocPage = computed(() => rule.value as any);
 
 const { data: rule } = await useRuleContent(path);
 
@@ -53,7 +52,7 @@ useSeoMeta({
     </UPageBody>
 
     <template #right>
-      <DocsAsideRight :page="tocPage" />
+      <DocsAsideRight :page="rule" />
     </template>
   </UPage>
 </template>

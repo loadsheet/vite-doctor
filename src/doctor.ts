@@ -187,14 +187,20 @@ async function loadHostExtensionEntry(entry: string): Promise<DoctorExtension> {
       reason: error instanceof Error ? error.message : String(error),
     });
   }
-  const extension = module.default as Partial<DoctorExtension> | undefined;
-  if (!extension || typeof extension !== "object" || typeof extension.name !== "string") {
+  const extension = module.default;
+  if (!isDoctorExtension(extension)) {
     throw doctorInternalDiagnostics.DOC0029({
       entry,
       reason: "the default export is not a Doctor Extension.",
     });
   }
-  return extension as DoctorExtension;
+  return extension;
+}
+
+function isDoctorExtension(value: unknown): value is DoctorExtension {
+  return (
+    typeof value === "object" && value !== null && "name" in value && typeof value.name === "string"
+  );
 }
 
 export async function cleanViteDoctorCache(

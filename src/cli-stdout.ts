@@ -12,10 +12,11 @@ export function holdStdout(): () => void {
   if (reportWrite) return () => {};
   const own = Object.getOwnPropertyDescriptor(process.stdout, "write");
   reportWrite = process.stdout.write.bind(process.stdout);
+  // One arrow cannot restate write's overloads; it forwards each of them to stderr unchanged.
   process.stdout.write = ((...args: Parameters<Write>) => process.stderr.write(...args)) as Write;
   return () => {
     if (own) Object.defineProperty(process.stdout, "write", own);
-    else delete (process.stdout as { write?: unknown }).write;
+    else Reflect.deleteProperty(process.stdout, "write");
     reportWrite = undefined;
   };
 }

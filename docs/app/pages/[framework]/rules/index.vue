@@ -1,19 +1,12 @@
 <script setup lang="ts">
-import { FRAMEWORK_META, FRAMEWORKS, type Framework } from "../../../utils/rule-metadata";
+import { isFramework } from "../../../utils/rule-metadata";
 
 definePageMeta({
   layout: "docs",
-  validate: (route) => FRAMEWORKS.includes(String(route.params.framework) as Framework),
+  validate: (route) => isFramework(String(route.params.framework)),
 });
 
-const route = useRoute();
-const framework = computed(() => String(route.params.framework) as Framework);
-const meta = computed(() => FRAMEWORK_META[framework.value]);
-
-useSeoMeta({
-  title: () => `${meta.value.label} rules`,
-  description: () => `Browse ${meta.value.label} Doctor rules and installation guidance.`,
-});
+const framework = useRouteFramework();
 </script>
 
 <template>

@@ -1,8 +1,8 @@
 import { isBuiltin } from "node:module";
 import { decodedMappings, TraceMap } from "@jridgewell/trace-mapping";
-import type { Node } from "oxc-parser";
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { Plugin } from "vite";
+import type { Node } from "./core/ast.js";
 import { walkAstFacts } from "./core/internal/facts.js";
 import { analyzeScript, scopeDialect } from "./core/internal/script-scope.js";
 import type { ViteBuildEnvironment } from "./rule-packs/vite/rules/build-evidence.js";
@@ -128,8 +128,7 @@ function traceReads(
       .map((ref) => ref.identifier.range[0]),
   );
   const dynamic = new Map<number, string[]>();
-  walkAstFacts(generated.ast, (node) => {
-    const expression = node as Node;
+  walkAstFacts(generated.ast, (expression) => {
     if (expression.type !== "ImportExpression") return;
     const source = importString(expression.source);
     if (!source?.startsWith(".")) return;
@@ -189,8 +188,7 @@ function importUses(text: string, file: string): Map<number, ImportUse> {
       dynamic: false,
     });
   }
-  walkAstFacts(scope.ast, (node) => {
-    const expression = node as Node;
+  walkAstFacts(scope.ast, (expression) => {
     if (expression.type !== "ImportExpression") return;
     const specifier = importString(expression.source);
     if (specifier && isBuiltin(specifier))
