@@ -1,11 +1,20 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { Program } from "oxc-parser";
 import type { RuleContext } from "../../../../core/index.js";
 import {
   resolvesToModuleBinding,
   staticMemberName,
 } from "../../../../core/internal/request-values.js";
 import { findStatementBinding } from "../../../../core/internal/script-index.js";
-import { nearestFunctionOrProgram, type AnyNode } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { nearestFunctionOrProgram } from "./shared.js";
+import {
+  isNodeOf,
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 export interface SourceRange {
   start: number;
@@ -15,33 +24,40 @@ export interface SourceRange {
 // `<script setup>` bindings belong to one component instance and its top level runs on every
 // render; only a plain `<script>` block is evaluated once per module.
 export function blockRange(ctx: RuleContext, block: "script" | "scriptSetup"): SourceRange | null {
-  const loc = (ctx.sfc?.descriptor as AnyNode)?.[block]?.loc;
+  // Boundary: SfcHandle types its descriptor as unknown; @vue/compiler-sfc parsed it.
+  const loc = (ctx.sfc?.descriptor as SFCDescriptor | undefined)?.[block]?.loc;
   return loc ? { start: loc.start.offset, end: loc.end.offset } : null;
 }
 
-export function inRange(node: AnyNode, range: SourceRange | null) {
+export function inRange(node: Node, range: SourceRange | null) {
   return Boolean(range && node.start >= range.start && node.end <= range.end);
 }
 
-const sfcScopes = new WeakMap<object, Map<string, AnyNode>>();
+const sfcScopes = new WeakMap<Program, Map<string, Program>>();
 
-export function setupBinding(program: AnyNode, name: string, setup: SourceRange | null) {
+export function setupBinding(program: Node, name: string, setup: SourceRange | null) {
   return setup ? bindingInRange(program, name, setup) : null;
 }
 
-export function bindingInRange(program: AnyNode, name: string, range: SourceRange) {
+export function bindingInRange(program: Node, name: string, range: SourceRange) {
+  // resolveLexicalBinding types its scope as a Node, but only ever passes the Program.
+  if (program.type !== "Program") return null;
   let scopes = sfcScopes.get(program);
   if (!scopes) sfcScopes.set(program, (scopes = new Map()));
   const key = `${range.start}:${range.end}`;
   let scope = scopes.get(key);
   if (!scope) {
-    scope = { type: "Program", body: program.body.filter((node: AnyNode) => inRange(node, range)) };
+    scope = { ...program, body: program.body.filter((node) => inRange(node, range)) };
     scopes.set(key, scope);
   }
   return findStatementBinding(scope, name);
 }
 
-export function resolvesToModuleState(node: AnyNode, program: AnyNode, setup: SourceRange | null) {
+export function resolvesToModuleState(
+  node: NodeOf<"Identifier">,
+  program: Program,
+  setup: SourceRange | null,
+) {
   return (
     resolvesToModuleBinding(node, node.name) &&
     (!inRange(node, setup) || !setupBinding(program, node.name, setup))
@@ -56,7 +72,7 @@ export function moduleScriptRange(ctx: RuleContext): SourceRange | null {
 }
 
 /** A write that can run while the server renders a request, as far as the file shows. */
-export function isRequestTimeWrite(ctx: RuleContext, node: AnyNode, setup: SourceRange | null) {
+export function isRequestTimeWrite(ctx: RuleContext, node: Node, setup: SourceRange | null) {
   if (nearestFunctionOrProgram(node)?.type === "Program" && !inRange(node, setup)) return false;
   if (followsServerReturn(ctx, node)) return false;
   return !ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt);
@@ -64,7 +80,7 @@ export function isRequestTimeWrite(ctx: RuleContext, node: AnyNode, setup: Sourc
 
 // An `if (import.meta.server) return` earlier in an enclosing block, including the blocks of
 // functions that register the callback holding the write.
-function followsServerReturn(ctx: RuleContext, node: AnyNode) {
+function followsServerReturn(ctx: RuleContext, node: Node) {
   for (let child = node, current = parentOf(node); current;) {
     if (current.type === "BlockStatement" || current.type === "Program") {
       for (const statement of current.body) {
@@ -78,11 +94,11 @@ function followsServerReturn(ctx: RuleContext, node: AnyNode) {
   return false;
 }
 
-function isServerReturnGuard(ctx: RuleContext, statement: AnyNode) {
+function isServerReturnGuard(ctx: RuleContext, statement: Node) {
   if (statement.type !== "IfStatement") return false;
   const exit =
     statement.consequent.type === "BlockStatement"
-      ? statement.consequent.body[0]
+      ? statement.consequent.body.at(0)
       : statement.consequent;
   return (
     exit?.type === "ReturnStatement" &&
@@ -90,8 +106,8 @@ function isServerReturnGuard(ctx: RuleContext, statement: AnyNode) {
   );
 }
 
-function isServerTest(ctx: RuleContext, test: AnyNode): boolean {
-  if (test?.type === "LogicalExpression" && test.operator === "||")
+function isServerTest(ctx: RuleContext, test: Node): boolean {
+  if (test.type === "LogicalExpression" && test.operator === "||")
     return (
       isServerTest(ctx, unwrapExpression(test.left, TYPE_AND_PARENS)) ||
       isServerTest(ctx, unwrapExpression(test.right, TYPE_AND_PARENS))
@@ -111,16 +127,17 @@ function isServerTest(ctx: RuleContext, test: AnyNode): boolean {
  */
 export function importedName(
   ctx: RuleContext,
-  callee: AnyNode,
+  callee: Node,
   fromSource: (source: string) => boolean,
   { fallbackOnStaleAutoImports = false } = {},
 ): string | null {
-  const namespace = callee?.type === "MemberExpression";
+  const namespace = callee.type === "MemberExpression";
   const reference = namespace ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
-  if (reference?.type !== "Identifier") return null;
+  if (reference.type !== "Identifier") return null;
   if (!resolvesToModuleBinding(reference, reference.name)) return null;
-  let program = reference;
-  while (parentOf(program)) program = parentOf(program);
+  let root: Node = reference;
+  for (let parent = parentOf(root); parent; parent = parentOf(root)) root = parent;
+  const program = isNodeOf(root, "Program") ? root : undefined;
   const nuxt = ctx.project.nuxt;
   const staleFallback = fallbackOnStaleAutoImports && !nuxt?.autoImportsAuthoritative;
   const registryName = (name: string) => {
@@ -134,21 +151,26 @@ export function importedName(
   };
   const setup = blockRange(ctx, "scriptSetup");
   const script = moduleScriptRange(ctx);
-  const setupDeclaration = setupBinding(program, reference.name, setup);
+  const setupDeclaration = program ? setupBinding(program, reference.name, setup) : null;
   const binding = ctx.file.relativePath.endsWith(".vue")
     ? ((inRange(reference, setup) || parentOf(setupDeclaration)?.type === "ImportDeclaration"
         ? setupDeclaration
-        : null) ?? (script ? bindingInRange(program, reference.name, script) : null))
-    : findStatementBinding(program, reference.name);
+        : null) ?? (script && program ? bindingInRange(program, reference.name, script) : null))
+    : findStatementBinding(root, reference.name);
   if (binding) {
-    if (binding.type !== (namespace ? "ImportNamespaceSpecifier" : "ImportSpecifier")) return null;
     const declaration = parentOf(binding);
-    if (binding.importKind === "type" || declaration.importKind === "type") return null;
-    const name = namespace
-      ? staticMemberName(callee)
-      : String(binding.imported?.name ?? binding.imported?.value);
+    if (declaration?.type !== "ImportDeclaration" || declaration.importKind === "type") return null;
+    let name: string | undefined;
+    if (namespace) {
+      if (binding.type !== "ImportNamespaceSpecifier") return null;
+      name = staticMemberName(callee);
+    } else {
+      if (binding.type !== "ImportSpecifier" || binding.importKind === "type") return null;
+      name =
+        binding.imported.type === "Identifier" ? binding.imported.name : binding.imported.value;
+    }
     if (!name) return null;
-    const source = String(declaration.source.value);
+    const source = declaration.source.value;
     if (source !== "#imports") return fromSource(source) ? name : null;
     return registryName(name);
   }

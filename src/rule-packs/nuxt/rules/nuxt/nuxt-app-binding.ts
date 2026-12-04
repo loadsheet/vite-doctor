@@ -1,6 +1,5 @@
 import type { NuxtProjectInfo } from "../../../../core/index.js";
 import type { ScopeReference } from "../../../../core/internal/script-scope.js";
-import type { AnyNode } from "./shared.js";
 
 /**
  * Whether `reference` names the Nuxt app export `name` from `#app/<module>`: an auto-import Nuxt
@@ -17,11 +16,11 @@ export function isNuxtAppExport(
   if (!binding) return nuxt.autoImportEnabled && isNuxtAutoImport(reference.identifier.name);
   return binding.defs.some((definition) => {
     if (definition.type !== "ImportBinding") return false;
-    const { node, parent } = definition as { node: AnyNode; parent: AnyNode };
+    const { node, parent } = definition;
     if (
       node.type !== "ImportSpecifier" ||
       node.importKind === "type" ||
-      parent?.type !== "ImportDeclaration" ||
+      parent.type !== "ImportDeclaration" ||
       parent.importKind === "type"
     )
       return false;
@@ -64,14 +63,15 @@ export function isVueLifecycleExport(
   if (!reference.resolved) return nuxt.autoImportEnabled && autoImport(reference.identifier.name);
   return reference.resolved.defs.some((definition) => {
     if (definition.type !== "ImportBinding") return false;
-    const { node, parent } = definition as { node: AnyNode; parent: AnyNode };
+    const { node, parent } = definition;
     if (
       node.type !== "ImportSpecifier" ||
       node.importKind === "type" ||
+      parent.type !== "ImportDeclaration" ||
       parent.importKind === "type"
     )
       return false;
-    const name = node.imported.name ?? node.imported.value;
+    const name = node.imported.type === "Identifier" ? node.imported.name : node.imported.value;
     return parent.source.value === "vue"
       ? names.has(name)
       : parent.source.value === "#imports" && autoImport(name);

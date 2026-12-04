@@ -3,6 +3,7 @@ import {
   createRule,
   diagnosticForCode,
   type Confidence,
+  type DoctorSeverity,
   type SourceRange,
   type RuleContext,
   type TemplateElementNode,
@@ -15,9 +16,8 @@ import {
   findAncestor,
   nearestFunctionOrProgram,
   walkScriptLocal,
-  type AnyNode,
 } from "../../../../core/rule-authoring.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { parentOf, TYPE_PARENS_CHAIN, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export { createRule };
 export {
@@ -94,9 +94,9 @@ export const BROWSER_GLOBALS = new Set([
 ]);
 export function report(
   ctx: RuleContext,
-  node: AnyNode,
+  node: unknown,
   ruleId: string,
-  severity: any,
+  severity: DoctorSeverity,
   category: string,
   message: string,
   suggestion: string,
@@ -116,23 +116,20 @@ export function report(
   });
 }
 
-export function hasPriorAwaitInSameExecutionScope(node: AnyNode): boolean {
+export function hasPriorAwaitInSameExecutionScope(node: Node): boolean {
   const scope = nearestFunctionOrProgram(node);
   if (!scope) return false;
   let seenAwait = false;
-  const targetStart = node.start ?? node.range?.[0] ?? 0;
   walkScriptLocal(scope.body ?? scope, (current) => {
     if (seenAwait || current.type !== "AwaitExpression") return;
     if (nearestFunctionOrProgram(current) !== scope) return;
-    const end = current.end ?? current.range?.[1];
     seenAwait =
-      (end !== undefined && end <= targetStart) ||
-      findAncestor(current, (parent) => parent === node) !== null;
+      current.end <= node.start || findAncestor(current, (parent) => parent === node) !== null;
   });
   return seenAwait;
 }
 
-export function resolveLocalCalleeName(ctx: RuleContext, node: AnyNode): string | null {
+export function resolveLocalCalleeName(ctx: RuleContext, node: unknown): string | null {
   const name = ctx.helpers.getCalleeName(node);
   if (!name) return null;
   return getLocalAliasMap(ctx).get(name) ?? name;
@@ -147,7 +144,7 @@ function getLocalAliasMap(ctx: RuleContext): Map<string, string> {
   // An alias initializer must spell an auto-import name, unless escapes hide it.
   if (!NUXT_AUTO_IMPORT_TEXT_RE.test(ctx.file.text)) return aliases;
   walkScriptLocal(ctx.file.scriptAst, (node) => {
-    if (node.type !== "VariableDeclarator" || node.id?.type !== "Identifier") return;
+    if (node.type !== "VariableDeclarator" || node.id.type !== "Identifier") return;
     const initName = ctx.helpers.getCalleeName({ callee: node.init });
     if (initName && NUXT_AUTO_IMPORTS.has(initName)) aliases.set(node.id.name, initName);
   });
@@ -162,7 +159,14 @@ export function includeTrailingNewline(text: string, end: number) {
       : end;
 }
 
-const CLASS_MEMBERS = new Set([
+type ClassMember = NodeOf<
+  | "PropertyDefinition"
+  | "MethodDefinition"
+  | "AccessorProperty"
+  | "TSAbstractPropertyDefinition"
+  | "TSAbstractMethodDefinition"
+>;
+const CLASS_MEMBERS: ReadonlySet<string> = new Set<ClassMember["type"]>([
   "PropertyDefinition",
   "MethodDefinition",
   "AccessorProperty",
@@ -170,7 +174,11 @@ const CLASS_MEMBERS = new Set([
   "TSAbstractMethodDefinition",
 ]);
 
-export function isObjectPropertyKey(node: AnyNode) {
+function isClassMember(node: Node | undefined): node is ClassMember {
+  return node !== undefined && CLASS_MEMBERS.has(node.type);
+}
+
+export function isObjectPropertyKey(node: Node): boolean {
   const parent = node.parent ?? parentOf(node);
   if (
     parent?.type === "Property" &&
@@ -182,25 +190,25 @@ export function isObjectPropertyKey(node: AnyNode) {
     return parent.key === node && !parent.shorthand;
   }
   return (
-    (CLASS_MEMBERS.has(parent?.type) && parent.key === node && !parent.computed) ||
-    (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) ||
-    (parent?.type === "StaticMemberExpression" && parent.property === node)
+    (isClassMember(parent) && parent.key === node && !parent.computed) ||
+    (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
   );
 }
 
-export function isVueUseBrowserGlobalTarget(node: AnyNode) {
+const VUEUSE_TARGET_CALLS = new Set([
+  "useEventListener",
+  "useScroll",
+  "useScrollLock",
+  "useElementBounding",
+  "useIntersectionObserver",
+  "useResizeObserver",
+]);
+
+export function isVueUseBrowserGlobalTarget(node: Node): boolean {
   const parent = parentOf(node) ?? node.parent;
-  if (!parent || parent.type !== "CallExpression") return false;
-  if (!parent.arguments?.includes(node)) return false;
-  const callee = parent.callee?.name;
-  return (
-    callee === "useEventListener" ||
-    callee === "useScroll" ||
-    callee === "useScrollLock" ||
-    callee === "useElementBounding" ||
-    callee === "useIntersectionObserver" ||
-    callee === "useResizeObserver"
-  );
+  if (parent?.type !== "CallExpression") return false;
+  if (!parent.arguments.some((argument) => argument === node)) return false;
+  return parent.callee.type === "Identifier" && VUEUSE_TARGET_CALLS.has(parent.callee.name);
 }
 
 const REQUEST_URL_PROPERTIES = new Set([
@@ -213,31 +221,39 @@ const REQUEST_URL_PROPERTIES = new Set([
   "search",
 ]);
 
-function outerExpression(node: AnyNode) {
-  while (
-    parentOf(node)?.expression === node &&
-    (parentOf(node).type === "ChainExpression" ||
-      unwrapExpression(parentOf(node), TYPE_AND_PARENS) !== parentOf(node))
-  ) {
-    node = parentOf(node);
+const OUTER_WRAPPERS: ReadonlySet<string> = TYPE_PARENS_CHAIN;
+
+/** `node` with the type syntax, parentheses and optional chains around it. */
+function outerExpression(node: Node): Node {
+  for (let parent = parentOf(node); parent; parent = parentOf(node)) {
+    if (!OUTER_WRAPPERS.has(parent.type) || !("expression" in parent)) break;
+    if (parent.expression !== node) break;
+    node = parent;
   }
   return node;
 }
 
-function memberAccess(object: AnyNode) {
+function memberAccess(object: Node): NodeOf<"MemberExpression"> | undefined {
   object = outerExpression(object);
   const member = parentOf(object);
   return member?.type === "MemberExpression" && member.object === object ? member : undefined;
 }
 
-function isRequestUrlRead(node: AnyNode) {
+function identifierName(node: Node): string | undefined {
+  return node.type === "Identifier" ? node.name : undefined;
+}
+
+function isRequestUrlRead(node: Node): boolean {
+  const name = identifierName(node);
   let location = node;
-  if (node.name === "window" || node.name === "document") {
-    location = memberAccess(node);
-    if (staticMemberName(location) !== "location") return false;
-  } else if (node.name !== "location") return false;
+  if (name === "window" || name === "document") {
+    const member = memberAccess(node);
+    if (!member || staticMemberName(member) !== "location") return false;
+    location = member;
+  } else if (name !== "location") return false;
 
   const access = memberAccess(location);
+  if (!access) return false;
   const property = staticMemberName(access);
   if (!property || !REQUEST_URL_PROPERTIES.has(property)) return false;
   let target = outerExpression(access);
@@ -249,7 +265,11 @@ function isRequestUrlRead(node: AnyNode) {
       parent.type === "ForOfStatement"
     )
       return parent.left !== target;
-    if (parent.type === "UpdateExpression" || parent.operator === "delete") return false;
+    if (
+      parent.type === "UpdateExpression" ||
+      (parent.type === "UnaryExpression" && parent.operator === "delete")
+    )
+      return false;
     if (
       parent.type !== "ArrayPattern" &&
       parent.type !== "ObjectPattern" &&
@@ -266,8 +286,8 @@ function isRequestUrlRead(node: AnyNode) {
   return true;
 }
 
-export function replacementForBrowserGlobal(node: AnyNode, moduleScope = false) {
-  const name: string = node.name;
+export function replacementForBrowserGlobal(node: Node, moduleScope = false) {
+  const name = identifierName(node);
   if (moduleScope) {
     return isRequestUrlRead(node)
       ? "This read runs when the module is imported, which <ClientOnly> and onMounted() can't defer. Turn the value into a function that reads useRequestURL(), which works on the server and the client, and call it from setup, a plugin or middleware."
@@ -293,6 +313,11 @@ export function simpleTagRenameFix(text: string, node: TemplateElementNode, repl
   };
 }
 
-export function isNewDate(node: AnyNode) {
-  return node.type === "NewExpression" && node.callee?.name === "Date" && !node.arguments?.length;
+export function isNewDate(node: Node): boolean {
+  return (
+    node.type === "NewExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === "Date" &&
+    node.arguments.length === 0
+  );
 }

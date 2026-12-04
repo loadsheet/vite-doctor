@@ -1,13 +1,12 @@
 import { join, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { readExportedNuxtOption } from "../../../../core/internal/nuxt-config.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import {
   aliasLayers,
   readNuxtAppSourceDirectory,
   readNuxtConfigFile,
 } from "./app-source-directory.js";
-import { unwrapExpression, type WrapperSet } from "../../../../core/ast.js";
+import { unwrapExpression, type Node, type WrapperSet } from "../../../../core/ast.js";
 
 const PLUGIN_EXTENSIONS = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
 const WRAPPERS: WrapperSet = new Set([
@@ -84,7 +83,7 @@ function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
     if (plugins?.type !== "ArrayExpression") return { modes: new Map(), complete: false };
     const registrations = new Map<string, PluginModes>();
     const definiteRegistrations = new Set<string>();
-    for (const element of plugins.elements ?? []) {
+    for (const element of plugins.elements) {
       if (!element) continue;
       const entry = pluginEntry(unwrapExpression(element, WRAPPERS));
       if (!entry) return { modes: new Map(), complete: false };
@@ -111,17 +110,18 @@ function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
   return { modes, complete };
 }
 
-function pluginEntry(entry: AnyNode): ({ src: string } & PluginModes) | null {
-  if (entry?.type === "Literal" && typeof entry.value === "string")
+function pluginEntry(entry: Node): ({ src: string } & PluginModes) | null {
+  if (entry.type === "Literal" && typeof entry.value === "string")
     return { src: entry.value, clientOnly: false, allowsServerSuffix: true };
-  if (entry?.type !== "ObjectExpression") return null;
-  const values = new Map<string, unknown>();
-  for (const property of entry.properties ?? []) {
+  if (entry.type !== "ObjectExpression") return null;
+  const values = new Map<unknown, unknown>();
+  for (const property of entry.properties) {
     if (property.type !== "Property" || property.kind !== "init" || property.computed) return null;
+    const { key } = property;
     const value = unwrapExpression(property.value, WRAPPERS);
     values.set(
-      property.key?.name ?? property.key?.value,
-      value?.type === "Literal" ? value.value : value,
+      key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined,
+      value.type === "Literal" ? value.value : value,
     );
   }
   const src = values.get("src");
@@ -143,7 +143,7 @@ function resolvePluginSources(
   aliases?: Record<string, string>,
 ) {
   const alias = /^(~~|@@|~|@)\/(.+)$/.exec(src);
-  const base = alias ? (aliases?.[alias[1]!] ?? (alias[1]!.length === 2 ? root : srcDir)) : root;
+  const base = alias ? (aliases?.[alias[1]] ?? (alias[1].length === 2 ? root : srcDir)) : root;
   if (!base) return [];
   const path = resolve(root, base, alias?.[2] ?? src);
   if (ctx.fs.stat(path)?.isFile()) return [path];

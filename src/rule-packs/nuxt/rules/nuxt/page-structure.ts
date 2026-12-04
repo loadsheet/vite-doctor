@@ -34,8 +34,12 @@ import {
   propertyName,
   topLevelBindings,
   unwrap,
+  type TopLevelBinding,
 } from "./nuxt-config-ast.js";
-import type { AnyNode } from "./shared.js";
+import type { Expression, ObjectPropertyKind, Program } from "oxc-parser";
+import { isNodeOf, type Node } from "../../../../core/ast.js";
+
+const NO_BINDINGS: ReadonlyMap<string, TopLevelBinding> = new Map();
 
 // nuxt.options.extensions, which Nuxt scans pages/ and layouts/ with.
 const NUXT_EXTENSIONS = /\.(?:vue|[cm]?[jt]sx?)$/;
@@ -120,8 +124,8 @@ export function reachableOutlets(
   const seen = new Map<string, boolean>();
   const usages: ComponentUsageFact[] = [];
   let unknown: string | undefined;
-  while (queue.length) {
-    const { file, certain } = queue.shift()!;
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const { file, certain } = next;
     if (seen.get(file) === true || (seen.has(file) && !certain)) continue;
     seen.set(file, certain);
     const node = graph.components.get(file);
@@ -183,7 +187,7 @@ function componentsByName(graph: ComponentUsageGraph): Map<string, string[]> {
 function tagCandidates(tag: string, byName: Map<string, string[]>): string[] {
   const files: string[] = [];
   for (let index = 0; index < tag.length; index++) {
-    if (index && !/[A-Z]/.test(tag[index]!)) continue;
+    if (index && !/[A-Z]/.test(tag[index])) continue;
     files.push(...(byName.get(tag.slice(index)) ?? []));
   }
   return files;
@@ -228,7 +232,7 @@ export function unreadLayers(ctx: RuleContext, layers: NuxtAppSource[]): string 
     return `${known - layers.length} Nuxt layer(s) of the app are outside the Doctor Run.`;
   if (layers.length !== 1 || (projectApp && ctx.project.nuxt?.manifest?.hasManifest))
     return undefined;
-  const config = readNuxtConfigFile(ctx, layers[0]!.root);
+  const config = readNuxtConfigFile(ctx, layers[0].root);
   if (config && /\bextends\s*:/.test(config.text))
     return `${displayPath(ctx, config.file)} extends layers Doctor cannot read without a Nuxt manifest.`;
   return undefined;
@@ -247,12 +251,12 @@ function readLayerConfigFlag(
     state: "unknown",
     reason: `${displayPath(ctx, file)} ${why}`,
   });
-  const program = parseScript(file, text) as AnyNode;
-  const bindings = program ? topLevelBindings(program) : new Map();
-  const object = program ? exportedConfigObject(program, bindings) : null;
+  const program = parseScript(file, text);
+  const bindings = topLevelBindings(program);
+  const object = exportedConfigObject(program, bindings);
   if (!object)
     return mentioned ? unknown(`sets app.${key} in a config Doctor cannot read.`) : undefined;
-  for (const property of object.properties ?? []) {
+  for (const property of object.properties) {
     if (property.type !== "Property") {
       if (mentioned) return unknown(`spreads values that may set app.${key}.`);
       continue;
@@ -265,14 +269,14 @@ function readLayerConfigFlag(
     )
       return unknown(`sets app.${key} for one environment only.`);
   }
-  const appProperty = (object.properties ?? []).find(
-    (property: AnyNode) => property.type === "Property" && propertyName(property) === "app",
-  );
+  const appProperty = object.properties
+    .filter((property) => property.type === "Property")
+    .find((property) => propertyName(property) === "app");
   if (!appProperty) return undefined;
   const app = objectExpression(appProperty.value, bindings);
   if (!app) return mentioned ? unknown(`computes app, which may set app.${key}.`) : undefined;
-  let value: AnyNode;
-  for (const property of app.properties ?? []) {
+  let value: Node | null = null;
+  for (const property of app.properties) {
     if (property.type !== "Property") {
       if (mentioned) return unknown(`spreads values into app that may set ${key}.`);
       continue;
@@ -290,7 +294,7 @@ export interface ParsedSfc {
   text: string;
   template: TemplateRootNode | null;
   /** `<script setup>` and `<script>` top-level statements. */
-  script: AnyNode;
+  script: Program | null;
 }
 
 export async function readSfc(ctx: RuleContext, file: string): Promise<ParsedSfc | undefined> {
@@ -300,18 +304,22 @@ export async function readSfc(ctx: RuleContext, file: string): Promise<ParsedSfc
   return {
     text,
     template: sfc.getTemplateAst(),
-    script: sfc.getScriptAst() as AnyNode,
+    script: scriptProgram(sfc.getScriptAst()),
   };
+}
+
+function scriptProgram(ast: unknown): Program | null {
+  return isNodeOf(ast, "Program") ? ast : null;
 }
 
 export type MetaFlag = "on" | "off" | "unknown" | undefined;
 
 /** A `definePageMeta()` key as the page sets it statically; undefined when it does not set it. */
-export function pageMetaFlag(script: AnyNode, key: string): MetaFlag {
+export function pageMetaFlag(script: Program | null | undefined, key: string): MetaFlag {
   return pageMetaValue(script, key, transitionFlag);
 }
 
-export function transitionFlag(value: AnyNode): MetaFlag {
+export function transitionFlag(value: Node | null | undefined): MetaFlag {
   if (value?.type === "ObjectExpression") return "on";
   if (value?.type === "Literal") {
     if (value.value === null) return undefined;
@@ -321,17 +329,22 @@ export function transitionFlag(value: AnyNode): MetaFlag {
 }
 
 export function pageMetaValue<T>(
-  script: AnyNode,
+  script: Program | null | undefined,
   key: string,
-  read: (value: AnyNode) => T,
+  read: (value: Node | null) => T,
 ): T | "unknown" | undefined {
   let result: T | "unknown" | undefined;
   for (const statement of script?.body ?? []) {
     const call = unwrap(statement.type === "ExpressionStatement" ? statement.expression : null);
-    if (call?.type !== "CallExpression" || call.callee?.name !== "definePageMeta") continue;
-    const meta = unwrap(call.arguments?.[0]);
+    if (
+      call?.type !== "CallExpression" ||
+      call.callee.type !== "Identifier" ||
+      call.callee.name !== "definePageMeta"
+    )
+      continue;
+    const meta = unwrap(call.arguments.at(0));
     if (meta?.type !== "ObjectExpression") return "unknown";
-    for (const property of meta.properties ?? []) {
+    for (const property of meta.properties) {
       if (property.type !== "Property" || propertyName(property) === null) result = "unknown";
       else if (propertyName(property) === key) result = read(unwrap(property.value));
     }
@@ -372,11 +385,12 @@ export function templateRootShape(root: TemplateRootNode): RootShape {
     const [first] = node.branches;
     roots.push({
       type: node.branches.every((branch) => branch.tagType === 2) ? "slot" : "element",
-      start: first!.loc.start.offset,
-      end: first!.loc.end.offset,
+      start: first.loc.start.offset,
+      end: first.loc.end.offset,
     });
   }
-  const [first, second] = roots;
+  const first = roots.at(0);
+  const second = roots.at(1);
   if (!first) return { kind: "unknown" };
   if (!second) {
     if (first.type === "element") return { kind: "single" };
@@ -385,8 +399,9 @@ export function templateRootShape(root: TemplateRootNode): RootShape {
     return first.type === "text" ? { kind: "text", node: first } : { kind: "comment", node: first };
   }
   const content = roots.filter((node) => node.type !== "comment");
-  if (content.length === 1 && content[0]!.type === "slot") return { kind: "unknown" };
-  if (content.length === 1 && content[0]!.type === "element")
+  if (content.length === 1 && content[0].type === "slot") return { kind: "unknown" };
+  if (content.length === 1 && content[0].type === "element")
+    // Two or more roots with one that is not a comment: the others are comments.
     return { kind: "comment", node: roots.find((node) => node.type === "comment")! };
   return { kind: "multiple", count: roots.length, node: second };
 }
@@ -418,7 +433,7 @@ export function conventionalPagesDirectory(
   layers = nuxtLayerSources(ctx).find((app) => isProjectApp(ctx, app)),
 ): string | undefined {
   if (!layers || layers.length !== 1 || !isProjectApp(ctx, layers)) return undefined;
-  const [layer] = layers;
+  const layer = layers.at(0);
   if (!layer) return undefined;
   if (layer.srcDir !== layer.root && layer.srcDir !== join(layer.root, "app")) return undefined;
   const preparedDir =
@@ -439,16 +454,16 @@ export function conventionalPagesDirectory(
     return undefined;
   const config = readNuxtConfigFile(ctx, layer.root);
   if (config) {
-    const program = parseScript(config.file, config.text) as AnyNode;
+    const program = parseScript(config.file, config.text);
     if (
-      !program ||
-      program.body.some((statement: AnyNode) => statement.type !== "ExportDefaultDeclaration")
+      !isNodeOf(program, "Program") ||
+      program.body.some((statement) => statement.type !== "ExportDefaultDeclaration")
     )
       return undefined;
-    const object = exportedConfigObject(program, new Map());
+    const object = exportedConfigObject(program, NO_BINDINGS);
     if (
       !object ||
-      object.properties.some((property: AnyNode) => {
+      object.properties.some((property) => {
         if (property.type !== "Property" || property.computed || property.kind !== "init")
           return true;
         const name = propertyName(property);
@@ -459,7 +474,7 @@ export function conventionalPagesDirectory(
             name,
           ) ||
           (name === "alias" && mayAliasPages(property.value)) ||
-          (name === "pages" && unwrap(property.value)?.value !== true)
+          (name === "pages" && !isTrue(unwrap(property.value)))
         );
       })
     )
@@ -470,11 +485,15 @@ export function conventionalPagesDirectory(
   return join(srcDir, "pages");
 }
 
-function mayAliasPages(value: AnyNode): boolean {
+function isTrue(node: Node | null): boolean {
+  return node?.type === "Literal" && node.value === true;
+}
+
+function mayAliasPages(value: Expression): boolean {
   const aliases = unwrap(value);
   return (
     aliases?.type !== "ObjectExpression" ||
-    aliases.properties.some((property: AnyNode) => {
+    aliases.properties.some((property) => {
       const name = propertyName(property);
       return property.type !== "Property" || property.computed || !name || name === "pages";
     })
@@ -510,13 +529,12 @@ export interface PageRoute {
 function staticPagesDisable(ctx: RuleContext, layer: NuxtAppSource): boolean | "unknown" {
   const config = readNuxtConfigFile(ctx, layer.root);
   if (!config || /pages:(?:extend|resolved)/.test(config.text)) return false;
-  const program = parseScript(config.file, config.text) as AnyNode;
+  const program = parseScript(config.file, config.text);
   if (!program) return false;
-  const object = exportedConfigObject(program, new Map());
-  const properties = object?.properties;
+  const object = exportedConfigObject(program, NO_BINDINGS);
   if (
-    !properties ||
-    properties.some((property: AnyNode) => {
+    !object ||
+    object.properties.some((property) => {
       const name = propertyName(property);
       return (
         property.type !== "Property" ||
@@ -528,24 +546,28 @@ function staticPagesDisable(ctx: RuleContext, layer: NuxtAppSource): boolean | "
     })
   )
     return false;
+  // The check above leaves only `key: value` properties.
+  const properties = object.properties.filter((property) => property.type === "Property");
   const pages = unwrap(
-    properties.findLast((property: AnyNode) => propertyName(property) === "pages")?.value,
+    properties.findLast((property) => propertyName(property) === "pages")?.value,
   );
   let enabled = pages;
   if (pages?.type === "ObjectExpression") {
     if (
       pages.properties.some(
-        (property: AnyNode) =>
+        (property) =>
           property.type !== "Property" || property.kind !== "init" || !propertyName(property),
       )
     )
       return false;
     enabled = unwrap(
-      pages.properties.findLast((property: AnyNode) => propertyName(property) === "enabled")?.value,
+      pages.properties
+        .filter((property) => property.type === "Property")
+        .findLast((property) => propertyName(property) === "enabled")?.value,
     );
   }
   if (enabled?.type !== "Literal" || enabled.value !== false) return false;
-  const hooks = properties.findLast((property: AnyNode) => propertyName(property) === "hooks");
+  const hooks = properties.findLast((property) => propertyName(property) === "hooks");
   if (hooks) {
     const value = unwrap(hooks.value);
     if (value?.type !== "ObjectExpression" || !value.properties.every(isShutdownHook))
@@ -557,12 +579,11 @@ function staticPagesDisable(ctx: RuleContext, layer: NuxtAppSource): boolean | "
 // Nuxt calls these from `nuxt.close()`, after the pages module has registered its routes.
 const shutdownHooks = new Set(["close"]);
 
-function isShutdownHook(property: AnyNode): boolean {
+function isShutdownHook(property: ObjectPropertyKind): boolean {
+  if (property.type !== "Property" || property.kind !== "init") return false;
   const name = propertyName(property);
   const handler = unwrap(property.value);
   return (
-    property.type === "Property" &&
-    property.kind === "init" &&
     !!name &&
     shutdownHooks.has(name) &&
     (handler?.type === "FunctionExpression" || handler?.type === "ArrowFunctionExpression")
@@ -592,7 +613,7 @@ export function pageRoutes(ctx: RuleContext, layers: NuxtAppSource[], sources: r
     );
   }
   if (pages.length || layers.length !== 1 || unreadLayers(ctx, layers)) return undefined;
-  const layer = layers[0]!;
+  const layer = layers[0];
   const disabled = staticPagesDisable(ctx, layer);
   if (disabled === true) return [];
   if (disabled === "unknown") return undefined;
@@ -631,10 +652,10 @@ export function registeredLayouts(
   if (
     layers.length !== 1 ||
     unreadLayers(ctx, layers) ||
-    !scanIsReliable(ctx, layers[0]!, "layouts")
+    !scanIsReliable(ctx, layers[0], "layouts")
   )
     return undefined;
-  const dir = join(layers[0]!.srcDir, "layouts");
+  const dir = join(layers[0].srcDir, "layouts");
   const files = sources.filter((file) => isInsideDir(file, dir) && isScannedNuxtFile(file));
   return files
     .filter((file) => !/^index\.[^.]+$/.test(relative(dir, file)))
@@ -672,6 +693,6 @@ export function mainApp(ctx: RuleContext, layers: NuxtAppSource[]): string | nul
   const index = owners.findIndex((entries) => entries.length);
   if (index !== 0 && unreadLayers(ctx, layers)) return null;
   if (index < 0) return undefined;
-  const files = owners[index]!;
-  return files.length === 1 ? join(layers[index]!.srcDir, files[0]!.name) : null;
+  const files = owners[index];
+  return files.length === 1 ? join(layers[index].srcDir, files[0].name) : null;
 }
