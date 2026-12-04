@@ -1,13 +1,13 @@
 import { resolveLexicalBinding } from "../../../../../core/internal/request-values.js";
 import {
   isFunctionNode,
-  isNode,
   parentOf,
   propertyName,
   unwrapExpression,
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
+  childNodes,
 } from "../../../../../core/ast.js";
 
 /** A value no single node spells: no value, some falsy value, or one the check cannot know. */
@@ -277,15 +277,6 @@ function statementsResult(statements: readonly Node[], matches: ReadPredicate): 
 }
 
 /** Keys of a node that hold no child node. */
-const NON_CHILD_KEYS = new Set(["type", "loc", "range", "start", "end", "parent", "raw"]);
-
-/** The child nodes of `node`, found from its own properties rather than its visitor keys. */
-function childNodes(node: Node): Node[] {
-  return Object.entries(node).flatMap(([key, value]: [string, unknown]) => {
-    if (NON_CHILD_KEYS.has(key)) return [];
-    return (Array.isArray(value) ? value : [value]).filter(isNode);
-  });
-}
 
 function containsBreakToLabel(node: Node, label: string): boolean {
   if (node.type === "BreakStatement") return node.label?.name === label;

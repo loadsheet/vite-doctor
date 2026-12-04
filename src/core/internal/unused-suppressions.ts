@@ -18,12 +18,12 @@ import {
   configuredDiagnosticSeverity,
   meetsMinimumSeverity,
   pushDiagnostic,
-  readFileSyncIfExists,
   ruleCoverage,
 } from "./diagnostics.js";
 import { lineColumnAt } from "./line-index.js";
 import type { ScanSession } from "./scan-session.js";
 import { owningWorkspacePackage } from "./workspace-packages.js";
+import { readFileSyncIfExists } from "./utils.js";
 
 // Doctor's reports of `doctor-disable` directives and config `suppressions` entries that matched
 // nothing in a full Doctor Run.

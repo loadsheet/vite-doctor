@@ -1,4 +1,3 @@
-import type { ModuleExportName } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "../../../../../core/internal/script-scope.js";
 import {
   declaredVariables,
@@ -26,12 +25,6 @@ const FACTORIES = new Map<string, Shape>([
 ]);
 const VUE_SOURCES = new Set(["vue", "@vue/reactivity", "#imports"]);
 
-// Identical to moduleExportName in require-use-prefix/bindings.ts and exportName in
-// vite/rules/virtual-ids/modules.ts: core/ast.ts has no home for it yet.
-export function exportedName(node: ModuleExportName): string {
-  return node.type === "Identifier" ? node.name : node.value;
-}
-
 /** Module-scope `const` bindings initialized with Vue's `reactive()` or `ref()` and exported. */
 export function exportedStates(scope: ScriptScope): ExportedState[] {
   const exportNames = new Map<string, string[]>();
@@ -52,7 +45,7 @@ export function exportedStates(scope: ScriptScope): ExportedState[] {
       if (!statement.source)
         for (const specifier of statement.specifiers)
           if (specifier.exportKind !== "type" && specifier.local.type === "Identifier")
-            addName(specifier.local.name, exportedName(specifier.exported));
+            addName(specifier.local.name, moduleExportName(specifier.exported));
     }
     if (
       statement.type === "ExportDefaultDeclaration" &&

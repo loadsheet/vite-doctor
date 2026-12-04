@@ -7,12 +7,12 @@ import {
   type NodeOf,
   memberName,
   propertyKeyOrIndex,
+  moduleExportName,
 } from "../../../../../core/ast.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
 import {
   defaultValues,
   isStateCall,
-  moduleName,
   objectProperty,
   reassignments,
   resolveName,
@@ -348,8 +348,8 @@ function importedFunction(
             return { fn: init, module };
         }
       for (const specifier of statement.specifiers) {
-        if (moduleName(specifier.exported) !== name) continue;
-        const local = moduleName(specifier.local);
+        if (moduleExportName(specifier.exported) !== name) continue;
+        const local = moduleExportName(specifier.local);
         if (statement.source?.value)
           return importedFunction(state, module, statement.source.value, local, depth + 1);
         const binding = topLevelBinding(module.program, local);

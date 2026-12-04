@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { glob } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "pathe";
 import type {
@@ -25,7 +25,7 @@ import { detectNuxtModuleDefinitions } from "./nuxt-module-inventory.js";
 import { ProjectFileWalk, rememberProjectFileWalk } from "./project-files.js";
 import { loadTypeScript } from "./lazy-parsers.js";
 import { pascalCase } from "./component-facts.js";
-import { isRecord, readJson } from "./utils.js";
+import { isRecord, readJson, readFileSyncIfExists } from "./utils.js";
 import {
   applyRuntimeTarget,
   isNuxtManifestCurrent,
@@ -709,14 +709,6 @@ function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
         { name: "defineNuxtPlugin", from: "#app/nuxt", kind: "nuxt" },
       ]
     : composables;
-}
-
-function readFileSyncIfExists(file: string): string | null {
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
 }
 
 function cleanVersion(version: string): string {

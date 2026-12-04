@@ -31,7 +31,6 @@ import { isHydratingStateValue } from "./call-flow.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import {
   constructorReturnsPrimitive,
-  isOneOf,
   unshadowedIn,
   parameterValue,
   resolveLocalValue,
@@ -51,6 +50,7 @@ import { scriptNodesOfType } from "../../../../../core/internal/script-index.js"
 import { invocationMethod, resultCallbackCall } from "./callbacks.js";
 import { rootOf } from "./flow-nodes.js";
 import { type RenderFlowSite, renderFlowSites, type ResultVariable } from "./render-flow-sites.js";
+import { isOneOf } from "../../../../../core/internal/utils.js";
 
 type Program = NodeOf<"Program">;
 type CallNode = NodeOf<"CallExpression">;

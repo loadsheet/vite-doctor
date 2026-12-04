@@ -3,6 +3,7 @@ import type { NuxtModuleDefinition, RuleContext, RuleFileSystem } from "../../..
 import type { ObjectProperty } from "oxc-parser";
 import { isNodeOf, propertyName } from "../../../../core/ast.js";
 import { toPosixPath } from "./shared.js";
+import { isInside } from "../../../../core/project-paths.js";
 
 export { findDefaultNuxtModuleDefinition } from "../../../../core/internal/nuxt-module-inventory.js";
 
@@ -34,7 +35,7 @@ export function packageModuleRuntime(ctx: RuleContext): NuxtModuleDefinition | u
       definition.kind === "package" &&
       !definition.layer &&
       definition.runtimeDir !== undefined &&
-      isInside(definition.runtimeDir, file),
+      isInside(file, definition.runtimeDir),
   );
 }
 
@@ -43,8 +44,8 @@ export function moduleDefinitionScope(ctx: RuleContext): NuxtModuleDefinition | 
   return ctx.project.nuxtModuleDefinitions?.find((definition) => {
     if (toPosixPath(definition.entry) === file) return true;
     if (definition.root === definition.entry) return false;
-    if (!isInside(definition.root, file)) return false;
-    return !definition.runtimeDir || !isInside(definition.runtimeDir, file);
+    if (!isInside(file, definition.root)) return false;
+    return !definition.runtimeDir || !isInside(file, definition.runtimeDir);
   });
 }
 
@@ -66,9 +67,4 @@ export function findProperty(object: unknown, name: string): ObjectProperty | un
   for (const property of object.properties)
     if (property.type === "Property" && propertyName(property) === name) return property;
   return undefined;
-}
-
-function isInside(directory: string, file: string): boolean {
-  const root = toPosixPath(directory).replace(/\/$/, "");
-  return file.startsWith(`${root}/`);
 }

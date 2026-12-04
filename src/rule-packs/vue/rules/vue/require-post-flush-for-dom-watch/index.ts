@@ -3,7 +3,7 @@ import type { RuleContext } from "../../../../../core/index.js";
 import { fileScriptScope, scriptMayName } from "../../../../../core/internal/script-scope.js";
 import { createRule, isNuxtVueRuntimePath, namePattern, report } from "../shared.js";
 import { isFunctionNode, scopeProgram, type Node } from "../../../../../core/ast.js";
-import { type Analysis, childNodes, vueFunction } from "./analysis.js";
+import { type Analysis, visitorChildNodes, vueFunction } from "./analysis.js";
 import { measuresAcrossFlush } from "./dom-reads.js";
 import { scan } from "./flush-scan.js";
 import { templateRefsUnderVIf } from "./template-refs.js";
@@ -96,7 +96,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         )
           result.set(node.start, { templateRef: analysis.earlyTemplateRef });
       }
-      for (const child of childNodes(analysis, node)) visit(child);
+      for (const child of visitorChildNodes(analysis, node)) visit(child);
     };
     visit(scopeProgram(scope));
     return result;

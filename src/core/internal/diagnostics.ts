@@ -34,7 +34,7 @@ import {
 } from "./scan-session.js";
 import { GitChangeUnavailableError, type ScanFileEntry } from "./source-inventory.js";
 import { scoreDiagnostics } from "./scoring.js";
-import { VERSION, isRecord, sha256, shellArgument } from "./utils.js";
+import { VERSION, isRecord, sha256, shellArgument, readFileSyncIfExists } from "./utils.js";
 import { allDiagnosticCodesByRuleId, allDiagnostics } from "../diagnostic-code-map.js";
 import { codeForRuleId, diagnosticForCode } from "../diagnostics.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
@@ -692,12 +692,4 @@ function reportUnresolvedRuntime(
     confidence: "manifest-backed",
     analysisPhase: "manifest",
   });
-}
-
-export function readFileSyncIfExists(file: string): string | null {
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
 }

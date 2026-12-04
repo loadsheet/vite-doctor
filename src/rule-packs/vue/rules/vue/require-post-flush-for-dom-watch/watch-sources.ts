@@ -1,6 +1,6 @@
 import { isFunctionNode, scopeNode, type Node } from "../../../../../core/ast.js";
 import { unwrapTs } from "../vue-api.js";
-import { type Analysis, bindingOf, childNodes, vueFunction } from "./analysis.js";
+import { type Analysis, bindingOf, visitorChildNodes, vueFunction } from "./analysis.js";
 import { literalKey, pathKey, staticPath, staticProperty } from "./paths.js";
 
 /** The initializer of a variable definition's declarator, if it has one. */
@@ -82,7 +82,7 @@ export function collectSource(
     return;
   }
   if (!getter && node.type !== "ArrayExpression") return;
-  for (const child of childNodes(analysis, node))
+  for (const child of visitorChildNodes(analysis, node))
     collectSource(analysis, child, options, getter, !getter);
 }
 

@@ -1,11 +1,12 @@
 import type { DoctorRunOptions } from "../config.js";
+import { stringOrUndefined } from "./utils.js";
 
 export function applyDoctorOptions(
   options: DoctorRunOptions,
   flags: Record<string, unknown>,
 ): void {
   if (flags.changed) options.changed = true;
-  options.analyses = stringFlag(flags.analyses) ?? options.analyses;
+  options.analyses = stringOrUndefined(flags.analyses) ?? options.analyses;
   if (flags.structuralReview) options.structuralReview = true;
   if (flags.profile) options.profile = true;
   if (flags.newOnly) options.newOnly = true;
@@ -17,18 +18,19 @@ export function applyDoctorOptions(
   if (flags.maxWarnings !== undefined) options.maxWarnings = Number(flags.maxWarnings);
   options.framework =
     // validateCliRunOptions rejects a framework or severity Doctor does not know.
-    (stringFlag(flags.framework) as DoctorRunOptions["framework"]) ?? options.framework;
-  options.rules = stringFlag(flags.rules) ?? options.rules;
+    (stringOrUndefined(flags.framework) as DoctorRunOptions["framework"]) ?? options.framework;
+  options.rules = stringOrUndefined(flags.rules) ?? options.rules;
   options.severity =
     // validateCliRunOptions rejects a framework or severity Doctor does not know.
-    (stringFlag(flags.severity) as DoctorRunOptions["severity"]) ?? options.severity;
+    (stringOrUndefined(flags.severity) as DoctorRunOptions["severity"]) ?? options.severity;
   const strict = Array.isArray(flags.strict) ? flags.strict.at(-1) : flags.strict;
   options.extends =
     withStrictFlag(parseExtendsFlag(flags.extends), strict === true) ?? options.extends;
-  options.since = stringFlag(flags.since) ?? options.since;
-  options.baseline = stringFlag(flags.baseline) ?? options.baseline;
+  options.since = stringOrUndefined(flags.since) ?? options.since;
+  options.baseline = stringOrUndefined(flags.baseline) ?? options.baseline;
   // formatFlag checks the format against the ones the command supports.
-  options.format = (stringFlag(flags.format) as DoctorRunOptions["format"]) ?? options.format;
+  options.format =
+    (stringOrUndefined(flags.format) as DoctorRunOptions["format"]) ?? options.format;
   if (flags.full) options.maxChars = Number.POSITIVE_INFINITY;
   if (flags.maxChars !== undefined) options.maxChars = Number(flags.maxChars);
 }
@@ -55,8 +57,4 @@ function withStrictFlag(
   if (value === undefined || value === "strict") return "strict";
   if (value === "auto") return ["auto", "strict"];
   return value.includes("strict") ? value : [...value, "strict"];
-}
-
-export function stringFlag(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
 }

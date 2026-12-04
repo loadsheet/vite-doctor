@@ -8,11 +8,16 @@ import {
   collectStores,
   findStoreCalls,
   implicitImportsEnabled,
-  programOf,
   storeRange,
   type StoreCall,
 } from "./store-inventory.js";
-import { scopeNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
+import {
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  scopeProgram,
+} from "../../../core/ast.js";
 
 const RULE_ID = "pinia/stores/no-module-scope-store";
 
@@ -173,7 +178,7 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
     return (binding?.name === "createPinia" && isPiniaSource(binding.from)) || testingPinia(init);
   }
   let active = false;
-  for (const statement of programOf(scope).body) {
+  for (const statement of scopeProgram(scope).body) {
     if (statement.end > call.call.start) break;
     if (call.contextOf(statement) !== "module") continue;
     const declaration =

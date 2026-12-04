@@ -1,4 +1,4 @@
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "pathe";
+import { basename, dirname, extname, join, relative, resolve } from "pathe";
 import type { Declaration } from "oxc-parser";
 import type ts from "typescript";
 import { createRule, type ImportGraph, type RuleContext } from "../../../core/index.js";
@@ -15,6 +15,7 @@ import {
   patternNames,
   type Node,
 } from "../../../core/ast.js";
+import { isInside } from "../../../core/project-paths.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -147,7 +148,7 @@ async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
     if (
       /(?:^|\/)(?:nuxt|nitro|vite|vitest)\.config\.[cm]?[jt]s$/.test(path) ||
       /\.server\.[cm]?[jt]sx?$/.test(path) ||
-      serverDirs.some((dir) => within(dir, file))
+      serverDirs.some((dir) => isInside(file, dir))
     )
       buildOnlyEntries.add(file);
     else if (SSR_ENTRY_RE.test(path)) likelySsrEntries.add(file);
@@ -161,7 +162,7 @@ async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
       (!fromBuild.has(file) ||
         file.endsWith(".vue") ||
         /(?:\.client|\/entry-client)\.[cm]?[jt]sx?$/.test(file) ||
-        runtimeDirs.some((dir) => within(dir, file))),
+        runtimeDirs.some((dir) => isInside(file, dir))),
   );
   maybeClient.push(...(await htmlClientEntries(ctx, fromBuild)));
   for (const file of reachableFiles(graph, maybeClient, buildOnlyEntries)) fromBuild.delete(file);
@@ -209,11 +210,6 @@ function reachableFiles(
     }
   }
   return visited;
-}
-
-function within(root: string, file: string): boolean {
-  const path = relative(root, file);
-  return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
 }
 
 function moduleInfo(ctx: RuleContext, file: string): ModuleInfo | null {

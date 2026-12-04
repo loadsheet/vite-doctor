@@ -25,7 +25,7 @@ export interface Analysis {
 }
 
 /** The nodes below `node`, in the scope AST's visitor-key order. */
-export function childNodes(analysis: Analysis, node: Node): Node[] {
+export function visitorChildNodes(analysis: Analysis, node: Node): Node[] {
   const children: Node[] = [];
   for (const key of analysis.visitorKeys[node.type] ?? []) {
     const value: unknown = Reflect.get(node, key);

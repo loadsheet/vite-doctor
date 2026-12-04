@@ -1,11 +1,5 @@
 import type { SFCBlock } from "@vue/compiler-sfc";
-import type {
-  CallExpression,
-  Expression,
-  ObjectExpression,
-  ObjectProperty,
-  Program,
-} from "oxc-parser";
+import type { CallExpression, Expression, ObjectExpression, ObjectProperty } from "oxc-parser";
 import { relative } from "pathe";
 import type { NuxtProjectInfo, RuleContext } from "../../../core/index.js";
 import {
@@ -40,6 +34,7 @@ import {
   TYPE_AND_PARENS,
   walk,
   type Node,
+  scopeProgram,
 } from "../../../core/ast.js";
 
 /** How Pinia exposes a store key: `createSetupStore()` sorts setup results the same way. */
@@ -158,7 +153,7 @@ export async function collectStores(ctx: RuleContext): Promise<StoreCollection> 
     storeCalls.set(module.file, ranges);
     const nuxt = nuxtForFile(ctx, module.file);
     const implicit = implicitImportsEnabled(ctx, module.file);
-    walkWithAncestors(programOf(scope), [], (call, ancestors) => {
+    walkWithAncestors(scopeProgram(scope), [], (call, ancestors) => {
       if (call.type !== "CallExpression" || !isDefineStoreCall(call, scope, nuxt, implicit)) return;
       ranges.push([call.start, call.end]);
       const definition = readStoreDefinition(call, ancestors);
@@ -205,11 +200,6 @@ async function analyzeSource(file: string, text: string): Promise<AnalyzedSource
       script: range(descriptor.script),
     }
   );
-}
-
-/** The oxc program scope analysis ran on. */
-export function programOf(scope: ScriptScope): Program {
-  return scope.ast;
 }
 
 function isDefineStoreCall(
@@ -461,7 +451,7 @@ function storeExportNames(
 ): string[] {
   const names = new Set<string>();
   const binding = located.store.binding;
-  for (const statement of programOf(scope).body) {
+  for (const statement of scopeProgram(scope).body) {
     if (statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
       if (
@@ -528,7 +518,7 @@ export async function findStoreCalls(
         isComponentSetup(ctx, file, source, fn, parents),
       );
     const uses: Array<{ node: CallExpression; target: SetupStoreUseTarget }> = [];
-    walk(programOf(scope), (node, parent) => {
+    walk(scopeProgram(scope), (node, parent) => {
       if (parent) parents.set(node, parent);
       if (node.type !== "CallExpression") return;
       const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);

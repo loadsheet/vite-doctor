@@ -9,6 +9,7 @@ import {
   TYPE_AND_PARENS,
   unwrapExpression,
   walk,
+  literalKeyValue,
 } from "../../ast.js";
 import {
   type CallExpression,
@@ -237,15 +238,6 @@ function mayReferenceFromSfc(name: string, program: Node | undefined, context: G
     mayReference(template?.content ?? "") ||
     cssVars.some(mayReference)
   );
-}
-
-/**
- * The name or literal value a property key spells as written: `a`, `#a`, `"a"` or `1`. Unlike
- * `propertyKey` in core/ast.ts it keeps number and boolean values and reads computed identifiers.
- */
-export function literalKeyValue(key: Node): unknown {
-  if (key.type === "Identifier" || key.type === "PrivateIdentifier") return key.name;
-  return key.type === "Literal" ? key.value : undefined;
 }
 
 export function computedSetterInvocations(

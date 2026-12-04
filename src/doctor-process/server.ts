@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { lstatSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { errorCode, isRecord } from "../core/internal/utils.js";
+import { errorCode, isRecord, isStringRecord, isStringArray } from "../core/internal/utils.js";
 import { viteDoctorVersion } from "../version.js";
 import { captureRun, DoctorEngine } from "./engine.js";
 import {
@@ -244,14 +244,6 @@ function runRequest(
   )
     return undefined;
   return { kind, token, key, root, cwd, args, env };
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return isRecord(value) && Object.values(value).every((item) => typeof item === "string");
 }
 
 function isDoctorProcessPaths(value: unknown): value is DoctorProcessPaths {

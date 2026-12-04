@@ -9,7 +9,6 @@ import {
 import { type PathKey, pathKey } from "./path-key.js";
 import {
   arrayElementCount,
-  isOneOf,
   localObjectProperty,
   resolveLocalValue,
   VALUE_WRAPPERS,
@@ -27,6 +26,7 @@ import {
   scopeBody,
   scriptParent,
 } from "./flow-nodes.js";
+import { isOneOf } from "../../../../../core/internal/utils.js";
 
 type CallNode = NodeOf<"CallExpression">;
 

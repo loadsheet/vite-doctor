@@ -16,7 +16,7 @@ import { subset, validRange } from "semver";
 import type { RuleFileSystem } from "../../../../core/index.js";
 import { autoRegisteredNuxtLayers } from "../../../../core/internal/nuxt-config.js";
 import { parseScript } from "./script.js";
-import { escapeRegExp, isRecord } from "../../../../core/internal/utils.js";
+import { escapeRegExp, isRecord, stringOrUndefined } from "../../../../core/internal/utils.js";
 
 export interface LocaleFile {
   path: string;
@@ -578,8 +578,4 @@ function isLocaleFileName(name: string): boolean {
 
 function stripExtension(name: string): string {
   return basename(name).replace(/\.(json|[cm]?[jt]s)$/, "");
-}
-
-function stringOrUndefined(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
 }

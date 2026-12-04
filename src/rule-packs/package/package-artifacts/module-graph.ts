@@ -6,16 +6,10 @@ import {
   PARENS,
   type Node,
   type NodeOf,
+  isIdentifierNamed,
 } from "../../../core/ast.js";
 import { shadowsName } from "./bindings.js";
-import {
-  treeHas,
-  isFunctionLike,
-  accessName,
-  isIdentifier,
-  stringLiteralText,
-  outerParens,
-} from "./nodes.js";
+import { treeHas, isFunctionLike, accessName, stringLiteralText, outerParens } from "./nodes.js";
 import { hasAncestor, isUnconditional } from "./unconditional.js";
 
 export const declarationExtension = /\.d\.[cm]?ts$/;
@@ -272,8 +266,8 @@ export function importEdges(
           : undefined);
       const receiver = member.type === "MemberExpression" ? member.object : undefined;
       if (
-        (commonjs && isIdentifier(member, "require") && !shadowsName(node, "require")) ||
-        (isIdentifier(receiver, "module") &&
+        (commonjs && isIdentifierNamed(member, "require") && !shadowsName(node, "require")) ||
+        (isIdentifierNamed(receiver, "module") &&
           memberName === "require" &&
           commonjs &&
           !shadowsName(node, "module"))
@@ -281,7 +275,7 @@ export function importEdges(
         add(node.arguments.at(0), false, isUnconditional(node, false), "commonjs");
       else if (
         commonjs &&
-        isIdentifier(receiver, "require") &&
+        isIdentifierNamed(receiver, "require") &&
         memberName === "resolve" &&
         !shadowsName(node, "require")
       )

@@ -1,4 +1,3 @@
-import type { ModuleExportName } from "oxc-parser";
 import {
   isFunctionNode,
   patternNames,
@@ -8,6 +7,7 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  moduleExportName,
 } from "../../../../../core/ast.js";
 import { type ScriptModule } from "./index.js";
 import { parentOrImported, SSR_WRAPPERS, walkRuntime } from "./syntax.js";
@@ -85,7 +85,11 @@ function statementsBinding(statements: readonly Node[], name: string): Binding |
         )
           return { kind: "other" };
         return specifier.type === "ImportSpecifier"
-          ? { kind: "import", source: statement.source.value, name: moduleName(specifier.imported) }
+          ? {
+              kind: "import",
+              source: statement.source.value,
+              name: moduleExportName(specifier.imported),
+            }
           : specifier.type === "ImportNamespaceSpecifier"
             ? { kind: "import", source: statement.source.value, name: "*" }
             : { kind: "other" };
@@ -101,11 +105,6 @@ function bindsName(pattern: Node | null | undefined, name: string): boolean {
   if (pattern?.type === "VariableDeclaration")
     return pattern.declarations.some((item) => bindsName(item.id, name));
   return patternNames(pattern).includes(name);
-}
-
-/** The name an import or export specifier spells: `a` and `"a"` give `a`. */
-export function moduleName(name: ModuleExportName): string {
-  return name.type === "Identifier" ? name.name : name.value;
 }
 
 /** The default values a parameter declares, including defaults inside its destructuring. */

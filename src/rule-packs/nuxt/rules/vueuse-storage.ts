@@ -6,7 +6,7 @@ import { nuxtForFile, resolvedCalleeImport } from "../../pinia/rules/shared.js";
 import { diagnostics } from "../diagnostics.js";
 import { provenBrowserGlobalSsrCaller } from "./nuxt/browser-global-callers.js";
 import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
-import { isClientOnlyPath, isRuntimeAppFile } from "./nuxt/shared.js";
+import { isClientOnlyPath, isRuntimeAppFile, unscoped } from "./nuxt/shared.js";
 import {
   isFunctionNode,
   isUndefined,
@@ -15,7 +15,6 @@ import {
   propertyName,
   unwrapExpression,
   TYPE_AND_PARENS,
-  type IsGlobal,
   type Node,
   type NodeOf,
 } from "../../../core/ast.js";
@@ -57,9 +56,6 @@ const BROWSER_STORAGES = new Set([
   "window.localStorage",
   "window.sessionStorage",
 ]);
-
-// No app shadows `undefined`, so an argument named `undefined` is taken as the global.
-const GLOBAL_UNDEFINED: IsGlobal = () => true;
 
 export const requireInitOnMountedStorage = createRule({
   meta: {
@@ -267,7 +263,7 @@ function usesBrowserStorage(ctx: RuleContext, call: Call, composable: StorageCom
     const storage = call.arguments.at(shape.storage);
     // With ssrHandlers enabled, @vueuse/nuxt backs the default storage of useStorage() with
     // cookies. Doctor cannot see that module option, so it skips the default storage there.
-    if (!storage || isUndefined(storage, GLOBAL_UNDEFINED)) {
+    if (!storage || isUndefined(storage, unscoped)) {
       if (hasVueUseNuxt(ctx)) return false;
     } else if (!BROWSER_STORAGES.has(ctx.helpers.getNodeName(storage) ?? "")) return false;
   }
@@ -279,7 +275,7 @@ function readsOnSetup(call: Call, composable: StorageComposable) {
     call.arguments.at(STORAGE_COMPOSABLES[composable].options),
     TYPE_AND_PARENS,
   );
-  if (!options || isUndefined(options, GLOBAL_UNDEFINED)) return true;
+  if (!options || isUndefined(options, unscoped)) return true;
   if (options.type !== "ObjectExpression") return false;
   let initOnMounted: Node | undefined;
   for (const property of options.properties) {

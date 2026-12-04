@@ -17,6 +17,7 @@ import {
   TYPE_AND_PARENS,
   unwrapExpression,
   walk,
+  literalKeyValue,
 } from "../../ast.js";
 import { getCalleeName, getNodeName, isTypeOnlyContext, type MaybeNode } from "./scope.js";
 import { isFrameworkApiReference, TIMER_CALLBACK_CALLEES } from "./framework-calls.js";
@@ -25,7 +26,6 @@ import {
   type GuardContext,
   isClientOnlyExecutionContext,
 } from "./guard-context.js";
-import { literalKeyValue } from "./server-values.js";
 import { isDeferredCallback } from "./watchers.js";
 
 const CLIENT_LIFECYCLE_OPTIONS = new Set(["beforeMount", "mounted", "beforeUnmount", "unmounted"]);

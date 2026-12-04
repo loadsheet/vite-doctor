@@ -2,9 +2,8 @@ import { statSync } from "node:fs";
 import { consola } from "consola";
 import type { DoctorReportFormat, DoctorRunOptions } from "./core/index.js";
 import { selectDoctorPresentation } from "./core/internal/agent-runtime.js";
-import { stringFlag } from "./core/internal/cli.js";
 import { CliConfigError } from "./cli-config.js";
-import { errorCode } from "./core/internal/utils.js";
+import { errorCode, stringOrUndefined } from "./core/internal/utils.js";
 import { writeStdout } from "./cli-stdout.js";
 import { viteDoctorVersion } from "./version.js";
 
@@ -44,7 +43,7 @@ export function formatFlag(
   value: unknown,
   supported: ReadonlySet<DoctorReportFormat>,
 ): DoctorReportFormat | undefined {
-  const explicit = stringFlag(value);
+  const explicit = stringOrUndefined(value);
   if (!explicit) return undefined;
   const format = reportFormats.find((candidate) => candidate === explicit);
   if (!format) {

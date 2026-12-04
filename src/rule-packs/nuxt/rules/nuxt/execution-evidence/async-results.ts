@@ -10,7 +10,7 @@ import {
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import { containingFunction, type Parents, resolveLocalBinding } from "./bindings.js";
-import { isOneOf, unshadowedIn, resolveLocalValue, VALUE_WRAPPERS } from "./values.js";
+import { unshadowedIn, resolveLocalValue, VALUE_WRAPPERS } from "./values.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import { patternPath } from "./projection.js";
 import { parameterContributesToReturn, returnIsOverridden } from "./callbacks.js";
@@ -25,6 +25,7 @@ import {
   scriptParent,
   scriptRootOf,
 } from "./flow-nodes.js";
+import { isOneOf } from "../../../../../core/internal/utils.js";
 
 type CallNode = NodeOf<"CallExpression">;
 type YieldNode = NodeOf<"YieldExpression">;
