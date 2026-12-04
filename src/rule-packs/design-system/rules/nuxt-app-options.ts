@@ -3,7 +3,7 @@ import type { NuxtProjectInfo, RuleContext, RuleFileSystem } from "../../../core
 import {
   autoRegisteredNuxtLayers,
   readExportedNuxtOption,
-} from "../../../core/internal/runtime-graph.js";
+} from "../../../core/internal/nuxt-config.js";
 
 const NUXT_CONFIG_SCRIPT_EXTENSIONS = ["js", "ts", "mjs", "cjs", "mts", "cts"];
 const NUXT_CONFIG_DATA_EXTENSIONS = ["json", "jsonc", "json5", "yaml", "yml", "toml"];

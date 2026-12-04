@@ -36,7 +36,8 @@ export async function watchDoctorRuns(options: WatchOptions): Promise<number> {
       exitCode = await engine.enqueue(options.run);
     } finally {
       running = false;
-      if (pending !== undefined && !options.signal.aborted) void rerun();
+      // A change during the run left a new `pending`; rerun returns at once when none did.
+      if (!options.signal.aborted) void rerun();
     }
   };
   const root = resolve(options.root);

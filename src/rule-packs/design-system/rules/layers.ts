@@ -1,10 +1,11 @@
 import { dirname, isAbsolute, join, resolve } from "pathe";
 import { parse as parseCss } from "postcss";
 import type { RuleContext } from "../../../core/index.js";
+import { staticString } from "../../../core/ast.js";
 import {
   autoRegisteredNuxtLayers,
   readExportedNuxtOption,
-} from "../../../core/internal/runtime-graph.js";
+} from "../../../core/internal/nuxt-config.js";
 import { baseUtility, colorUtility } from "./tailwind.js";
 
 /** What the package layers a Nuxt app extends declare, as far as Doctor could read them. */
@@ -242,16 +243,15 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
     const entries: string[] = [];
     let unreadable = value === null && (inPackage || /\bextends\b/.test(text));
     for (const item of items) {
-      const layer = item?.type === "ArrayExpression" ? item.elements?.[0] : item;
-      if (layer?.type === "Literal" && typeof layer.value === "string") entries.push(layer.value);
-      else if (layer?.type === "TemplateLiteral" && !layer.expressions?.length)
-        entries.push(layer.quasis[0].value.cooked);
-      else unreadable = true;
+      const layer = item?.type === "ArrayExpression" ? item.elements.at(0) : item;
+      const entry = staticString(layer);
+      if (entry === undefined) unreadable = true;
+      else entries.push(entry);
     }
     const cssValue = inPackage ? readExportedNuxtOption(path, text, "css") : undefined;
     const css: (string | undefined)[] = (
       cssValue?.type === "ArrayExpression" ? cssValue.elements : []
-    ).map(staticString);
+    ).map((element) => staticString(element));
     const srcDir = readExportedNuxtOption(path, text, "srcDir");
     const localAliases = readExportedNuxtOption(path, text, "experimental", "localLayerAliases");
     return {
@@ -284,11 +284,4 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
     localLayerAliases: undefined,
     customPaths: false,
   };
-}
-
-function staticString(value: ReturnType<typeof readExportedNuxtOption>): string | undefined {
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && !value.expressions?.length)
-    return value.quasis[0].value.cooked;
-  return undefined;
 }

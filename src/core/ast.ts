@@ -281,6 +281,13 @@ export function acquireScope(scope: ScriptScope, node: Node, inner = false) {
   return scope.scopeManager.acquire(node as never, inner);
 }
 
+/** The value of a literal: `"a"`, `1`, `true` or `null`. Any other node gives `undefined`. */
+export function literalValueOf(
+  node: Node | null | undefined,
+): NodeOf<"Literal">["value"] | undefined {
+  return node?.type === "Literal" ? node.value : undefined;
+}
+
 /** Whether `predicate` holds for `root` or any node below it, in `walk` order. */
 export function hasNode(root: Node, predicate: (node: Node) => boolean): boolean {
   let found = false;

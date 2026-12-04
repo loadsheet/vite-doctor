@@ -15,7 +15,7 @@ import { camelize, pascalCase, tagCandidates } from "./component-facts.js";
 import { sourceFacts, walkAstFacts } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
 import { NUXT_CLIENT_ONLY_TAG, nuxtDefaultSlotSsr } from "./sfc.js";
-import { createGraphIndex, type GraphIndex } from "./workspace-graph.js";
+import { createGraphIndex, type GraphIndex } from "./workspace-graph-index.js";
 
 const graphs = new WeakMap<ScanSession, Promise<ComponentUsageGraph>>();
 type LookupRegistry = ReadonlyMap<string, { server: string[]; browser: string[] }>;

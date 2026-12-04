@@ -280,7 +280,7 @@ export function addConsumerSsrEvidence(
     item.framework === "nuxt" ? serverRenders(item) : item.ssr !== undefined,
   );
   for (let index = 0; index < queue.length; index++) {
-    const consumer = queue[index]!;
+    const consumer = queue[index];
     const manifest =
       consumer.framework === "nuxt"
         ? null
@@ -339,6 +339,10 @@ function detectPackageFramework(
  * devDependencies to build and test against it, which says nothing about their own code.
  * A Nuxt module package is Nuxt too, so the module-authoring Rules read its module definition.
  */
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+}
+
 function isNuxtApp(
   directory: string,
   manifest: PackageManifest | null,
@@ -424,12 +428,7 @@ function readManifest(file: string): PackageManifest | null {
       "peerDependencies",
     ] as const) {
       const dependencies = value[key];
-      if (
-        isRecord(dependencies) &&
-        Object.values(dependencies).every((item) => typeof item === "string")
-      ) {
-        manifest[key] = dependencies as Record<string, string>;
-      }
+      if (isStringRecord(dependencies)) manifest[key] = dependencies;
     }
     if (isRecord(value.peerDependenciesMeta)) {
       manifest.peerDependenciesMeta = Object.fromEntries(

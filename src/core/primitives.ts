@@ -601,7 +601,7 @@ export interface DoctorExtension {
  * the run is given an input for it. Without an input Doctor never calls `collect`, so a run sends
  * no request it wasn't asked to send.
  */
-export interface EvidenceSource<Input = unknown> {
+export interface EvidenceSource<Input = any> {
   /**
    * Names the run input (`sources[name]`), the CLI flags (`--<name>-<option>`), the Runtime
    * Evidence entry Rules read, and the source of its evidence gaps.

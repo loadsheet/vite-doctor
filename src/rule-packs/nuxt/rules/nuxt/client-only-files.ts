@@ -1,6 +1,6 @@
 import { join, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import { readExportedNuxtOption } from "../../../../core/internal/nuxt-config.js";
 import type { AnyNode } from "../../../../core/rule-authoring.js";
 import {
   aliasLayers,

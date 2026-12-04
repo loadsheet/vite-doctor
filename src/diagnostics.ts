@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "./core/diagnostics.js";
 
-const viteDiagnosticRegistry = defineDoctorDiagnostics([
+export const viteDiagnosticEntries = [
   { code: "VITE0001", ruleId: "vite/assets/no-dynamic-new-url" },
   { code: "VITE0002", ruleId: "vite/assets/no-public-src-import" },
   { code: "VITE0003", ruleId: "vite/assets/no-src-absolute-public-url" },
@@ -41,6 +41,8 @@ const viteDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "VITE0032", ruleId: "vite/plugin/no-unreachable-hook" },
 
   { code: "VITE0033", ruleId: "vite/build/no-node-builtin-in-client-chunk" },
-]);
+] as const;
+
+const viteDiagnosticRegistry = defineDoctorDiagnostics(viteDiagnosticEntries);
 
 export const diagnostics = viteDiagnosticRegistry.diagnostics;

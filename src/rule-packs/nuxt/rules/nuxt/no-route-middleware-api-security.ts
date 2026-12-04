@@ -8,10 +8,10 @@ import {
 import { AnyNode, createRule, toPosixPath, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
-  autoRegisteredNuxtLayers,
   // oxlint-disable-next-line no-restricted-imports -- compares config mtimes, so the Rule declares cacheScope "none".
   isNuxtManifestConfigurationCurrent,
 } from "../../../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../../../core/internal/nuxt-config.js";
 
 export const noRouteMiddlewareApiSecurity = createRule({
   meta: {

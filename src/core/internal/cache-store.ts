@@ -1,75 +1,48 @@
-import { randomUUID } from "node:crypto";
 import {
-  closeSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
-  unlinkSync,
-  writeFileSync,
   type Stats,
 } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, isAbsolute, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Diagnostic as NosticsDiagnostic } from "nostics";
 import { resolve } from "pathe";
 import type { Diagnostic, FileFacts, ProjectInfo } from "../primitives.js";
 import type { RuleInputs } from "./rule-inputs.js";
 import type { SourceInventoryMemo } from "./source-inventory.js";
-import { isRecord, sha256 } from "./utils.js";
+import { writeFileAtomic } from "./atomic-write.js";
+import {
+  acquireStoreLock,
+  assertCacheDirectory,
+  assertCachePath,
+  releaseStoreLock,
+  UnrecognizedStoreLockError,
+} from "./cache-directory.js";
+import {
+  CACHE_STORE_VERSION,
+  engineIdentity,
+  isEvidenceGaps,
+  isStoreIndex,
+  matches,
+  readStore,
+  ruleInputValue,
+  textDigest,
+  type Signature,
+  type StoredFile,
+  type StoredRuleResult,
+  type StoreIndex,
+} from "./cache-store-format.js";
+import { errorCode, isRecord, ownValue, sha256 } from "./utils.js";
 
 const CACHE_STORE_FILE = "store.json";
-const CACHE_STORE_VERSION = 9;
-// A file modified within one timestamp tick of when Doctor recorded its signature can change again
-// without changing its signature, so such a signature is not trusted. File systems that keep
-// whole-second times can tick every 2 s; others take times from a coarse clock that ticks in ms.
-const COARSE_RACY_SIGNATURE_MS = 2000;
-const RACY_SIGNATURE_MS = 100;
-const ANALYSIS_PACKAGES = [
-  "oxc-parser",
-  "@vue/compiler-sfc",
-  "vue-eslint-parser",
-  "@typescript-eslint/parser",
-  "eslint",
-  "eslint-plugin-vue",
-  "typescript",
-  "@shadcn/lint",
-];
 
 export type EvidenceGap = NonNullable<ProjectInfo["evidenceGaps"]>[number];
-
-/** size, mtimeMs, ctimeMs, ino, recordedAt, content hash ("" when only the header was read) */
-type Signature = [number, number, number, number, number, string];
 
 export type StoredDiagnostic = Omit<Diagnostic, "diagnostic"> & {
   diagnostic: { code: string; why: string; fix?: string; docs?: string; sources?: string[] };
 };
-
-/** Diagnostics a Rule reported and the Rule inputs (indexes into `inputs`) it read. */
-interface StoredRuleResult {
-  d?: StoredDiagnostic[];
-  i?: number[];
-}
-
-interface StoredFile {
-  hash: string;
-  /** Inventory identity: display path, source kind, and module name. */
-  entry: string;
-  /** Bit 1: SFC, bit 2: script AST, bit 4: template AST. */
-  shape: number;
-  gaps?: EvidenceGap[];
-  /** Index into `ruleSets`: Rules that reported nothing and read no other input. */
-  rs?: number;
-  /** Rule key index to a result with Diagnostics or Rule inputs. */
-  r?: Record<string, StoredRuleResult>;
-}
 
 export interface GraphSummary {
   files: number;
@@ -88,24 +61,6 @@ export interface CacheRunStats {
   ruleResultsComputed: number;
   ruleResultsUncacheable: number;
   graphReused: boolean;
-}
-
-interface StoreIndex {
-  version: number;
-  engine: string;
-  writtenAt: number;
-  ruleKeys: string[];
-  ruleSets: number[][];
-  inputs: Array<[string, string]>;
-  signatures: Record<string, Signature>;
-  files: Record<string, StoredFile>;
-  runs: Record<string, StoredRuleResult>;
-  graph?: { key: string; i: number[]; summary: GraphSummary };
-  /** Source inventory walk selections keyed by the walk listing and patterns. */
-  walks?: Record<string, string[]>;
-  /** Signatures of files skipped because their header marks them as generated. */
-  generated?: Record<string, Signature>;
-  lastWrite?: CacheRunStats;
 }
 
 type StoredFacts = Omit<FileFacts, "fileId">;
@@ -188,7 +143,7 @@ export class DoctorCache implements SourceInventoryMemo {
     if (!enabled) return;
     assertCachePath(this.root, this.dir);
     flushStoreWrites();
-    let loaded: ReturnType<typeof readStore>;
+    let loaded: LoadedStore | undefined;
     try {
       const storePath = this.storePath();
       this.loadedStoreSignature = fileSignature(storePath);
@@ -299,7 +254,7 @@ export class DoctorCache implements SourceInventoryMemo {
       shape: stored.shape,
       gaps: stored.gaps ?? [],
       facts: () => {
-        const facts = this.loadedFactsSection()[path];
+        const facts = ownValue(this.loadedFactsSection(), path);
         if (facts?.fileHash !== hash) return undefined;
         this.facts[path] = facts;
         return facts;
@@ -322,7 +277,8 @@ export class DoctorCache implements SourceInventoryMemo {
     // A retained store outlives the run, and File Facts can hold slices of source text or parser
     // buffers, so it keeps the stored form instead.
     this.facts[path] = residentStores
-      ? (JSON.parse(JSON.stringify(stored)) as StoredFacts)
+      ? // A JSON round trip of File Facts keeps their shape.
+        (JSON.parse(JSON.stringify(stored)) as StoredFacts)
       : stored;
     this.dirty = true;
     this.factsDirty = true;
@@ -339,8 +295,8 @@ export class DoctorCache implements SourceInventoryMemo {
     let stored: StoredRuleResult | undefined;
     if (scope === undefined) stored = loaded.runs[index];
     else {
-      const file = loaded.files[scope];
-      const current = this.files[scope];
+      const file = ownValue(loaded.files, scope);
+      const current = ownValue(this.files, scope);
       if (!file || current?.hash !== file.hash || current.entry !== file.entry) return undefined;
       stored = file.r?.[index];
       if (!stored && file.rs !== undefined && loaded.ruleSets[file.rs]?.includes(index))
@@ -440,7 +396,6 @@ export class DoctorCache implements SourceInventoryMemo {
   }
 
   private write(): void {
-    let temporary: string | undefined;
     let lock: { fd: number; path: string } | undefined;
     try {
       const path = this.storePath();
@@ -451,41 +406,27 @@ export class DoctorCache implements SourceInventoryMemo {
       // A retained run may report before this deferred write executes. Another Doctor process
       // can write a newer store in that gap; never replace it with this run's older snapshot.
       if (fileSignature(path) !== this.loadedStoreSignature) return;
-      temporary = resolve(this.dir, `.doctor-${randomUUID()}.tmp`);
-      assertCachePath(this.root, temporary);
-      const fd = openSync(temporary, "wx", 0o600);
-      try {
-        writeFileSync(fd, `${index}\n${facts.text}`);
-        renameSync(temporary, path);
-        temporary = undefined;
-        // A retained index is parsed back from what was written, so it shares nothing with this
-        // run. The written inode's stats keep a store another writer renamed over it untrusted.
-        const written: unknown = residentStores ? JSON.parse(index) : undefined;
-        if (isStoreIndex(written))
-          retainStore(
-            path,
-            { index: written, factsText: facts.text, facts: facts.parsed },
-            signatureOf(fstatSync(fd)),
-          );
-      } finally {
-        closeSync(fd);
-      }
+      const written = writeFileAtomic(path, `${index}\n${facts.text}`, { mode: 0o600 });
+      // A retained index is parsed back from what was written, so it shares nothing with this
+      // run. The written inode's stats keep a store another writer renamed over it untrusted.
+      const retained: unknown = residentStores ? JSON.parse(index) : undefined;
+      if (written && isStoreIndex(retained))
+        retainStore(
+          path,
+          { index: retained, factsText: facts.text, facts: facts.parsed },
+          signatureOf(written),
+        );
     } catch (error) {
       if (error instanceof UnrecognizedStoreLockError) console.warn(error.message);
       // Cache writes are best-effort and must not change Diagnostics.
     } finally {
-      if (temporary) {
-        try {
-          rmSync(temporary, { force: true });
-        } catch {}
-      }
       if (lock) releaseStoreLock(lock);
     }
   }
 
   private keepInactiveResults(loaded: StoreIndex, active: ReadonlySet<string>): void {
     const keep = (scope: string | undefined, index: number, result: StoredRuleResult) => {
-      const key = loaded.ruleKeys[index];
+      const key = loaded.ruleKeys.at(index);
       if (key === undefined || active.has(key)) return;
       const current = this.ruleKeys.get(key);
       if (current !== undefined) {
@@ -524,7 +465,7 @@ export class DoctorCache implements SourceInventoryMemo {
       this.runs[index] = result;
       return;
     }
-    const file = this.files[scope];
+    const file = ownValue(this.files, scope);
     if (!file) return;
     if (!result.d && !result.i) {
       let empty = this.emptyRules.get(scope);
@@ -539,7 +480,7 @@ export class DoctorCache implements SourceInventoryMemo {
     const sets = new Map<string, number>();
     const ruleSets: number[][] = [];
     for (const [path, empty] of this.emptyRules) {
-      const file = this.files[path];
+      const file = ownValue(this.files, path);
       if (!file) continue;
       const set = [...empty].sort((left, right) => left - right);
       const key = set.join(",");
@@ -576,13 +517,13 @@ export class DoctorCache implements SourceInventoryMemo {
       this.loadedFactsText !== undefined &&
       loaded &&
       paths.length === Object.keys(loaded.files).length &&
-      paths.every((path) => loaded.files[path]?.hash === this.files[path]!.hash)
+      paths.every((path) => loaded.files[path]?.hash === this.files[path].hash)
     )
       return { text: this.loadedFactsText, parsed: this.loadedFacts };
     const facts: Record<string, StoredFacts> = {};
     for (const path of paths) {
-      const stored = this.facts[path] ?? this.loadedFactsSection()[path];
-      if (stored?.fileHash === this.files[path]!.hash) facts[path] = stored;
+      const stored = ownValue(this.facts, path) ?? ownValue(this.loadedFactsSection(), path);
+      if (stored?.fileHash === this.files[path].hash) facts[path] = stored;
     }
     return { text: serializeFacts(facts), parsed: facts };
   }
@@ -591,6 +532,7 @@ export class DoctorCache implements SourceInventoryMemo {
     if (this.loadedFacts) return this.loadedFacts;
     try {
       const parsed: unknown = this.loadedFactsText ? JSON.parse(this.loadedFactsText) : {};
+      // Doctor wrote this line, and an entry is used only when its fileHash matches the file.
       this.loadedFacts = isRecord(parsed) ? (parsed as Record<string, StoredFacts>) : {};
     } catch {
       this.loadedFacts = {};
@@ -599,8 +541,10 @@ export class DoctorCache implements SourceInventoryMemo {
     return this.loadedFacts;
   }
 
+  /** Input IDs of loaded indexes, which isStoreIndex checked are in range. */
   private loadedInputIds(indexes: readonly number[] | undefined): string[] {
-    return (indexes ?? []).map((index) => this.loaded!.inputs[index]![0]);
+    const inputs = this.loaded?.inputs ?? [];
+    return (indexes ?? []).map((index) => inputs[index][0]);
   }
 
   private inputValid(index: number): boolean {
@@ -742,8 +686,9 @@ function readResidentStore(path: string): LoadedStore | undefined {
 function retainStore(path: string, store: LoadedStore, signature: string): LoadedStore {
   if (!residentStores) return store;
   residentStores.delete(path);
-  if (residentStores.size >= MAX_RESIDENT_STORES)
-    residentStores.delete(residentStores.keys().next().value!);
+  const oldest = residentStores.keys().next().value;
+  if (residentStores.size >= MAX_RESIDENT_STORES && oldest !== undefined)
+    residentStores.delete(oldest);
   const resident = { ...store, signature };
   residentStores.set(path, resident);
   return resident;
@@ -798,275 +743,6 @@ export function readCacheStatus(root: string, dir: string): CacheStatus {
   };
 }
 
-function readStore(path: string): LoadedStore | undefined {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-  const newline = text.indexOf("\n");
-  try {
-    const index: unknown = JSON.parse(newline === -1 ? text : text.slice(0, newline));
-    if (!isStoreIndex(index)) return undefined;
-    return { index, factsText: newline === -1 ? "{}" : text.slice(newline + 1) };
-  } catch {
-    return undefined;
-  }
-}
-
-function isStoreIndex(value: unknown): value is StoreIndex {
-  if (
-    !isRecord(value) ||
-    value.version !== CACHE_STORE_VERSION ||
-    typeof value.engine !== "string" ||
-    !isTimestamp(value.writtenAt) ||
-    !Array.isArray(value.ruleKeys) ||
-    !value.ruleKeys.every((key) => typeof key === "string") ||
-    !Array.isArray(value.ruleSets) ||
-    !Array.isArray(value.inputs) ||
-    !value.inputs.every(
-      (input) =>
-        Array.isArray(input) &&
-        input.length === 2 &&
-        input.every((part) => typeof part === "string"),
-    ) ||
-    !isRecord(value.signatures) ||
-    !Object.values(value.signatures).every((signature) => isSignature(signature)) ||
-    !isRecord(value.files) ||
-    !isRecord(value.runs)
-  )
-    return false;
-
-  const ruleKeys = value.ruleKeys as string[];
-  const ruleSets = value.ruleSets as unknown[];
-  const inputs = value.inputs as unknown[];
-  const files = value.files as Record<string, unknown>;
-  const runs = value.runs as Record<string, unknown>;
-  const ruleCount = ruleKeys.length;
-  if (!ruleSets.every((set) => isIndexArray(set, ruleCount))) return false;
-  if (
-    !Object.values(files).every((file) =>
-      isStoredFile(file, ruleCount, ruleSets.length, inputs.length),
-    )
-  )
-    return false;
-  if (!Object.values(runs).every((result) => isStoredRuleResult(result, inputs.length)))
-    return false;
-  if (value.graph !== undefined && !isGraphEntry(value.graph, inputs.length)) return false;
-  if (
-    value.walks !== undefined &&
-    (!isRecord(value.walks) ||
-      !Object.values(value.walks).every(
-        (files) => Array.isArray(files) && files.every((file) => typeof file === "string"),
-      ))
-  )
-    return false;
-  if (
-    value.generated !== undefined &&
-    (!isRecord(value.generated) ||
-      !Object.values(value.generated).every((signature) => isSignature(signature, true)))
-  )
-    return false;
-  return value.lastWrite === undefined || isCacheRunStats(value.lastWrite);
-}
-
-function finite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isTimestamp(value: unknown): value is number {
-  return finite(value) && Math.abs(value) <= 8.64e15;
-}
-
-function isContentHash(value: unknown, allowEmpty = false): value is string {
-  return (
-    (allowEmpty && value === "") || (typeof value === "string" && /^[a-f0-9]{64}$/.test(value))
-  );
-}
-
-function isSignature(value: unknown, allowEmpty = false): value is Signature {
-  return (
-    Array.isArray(value) &&
-    value.length === 6 &&
-    value.slice(0, 5).every(finite) &&
-    isContentHash(value[5], allowEmpty)
-  );
-}
-
-function isIndexArray(value: unknown, length: number): value is number[] {
-  return (
-    Array.isArray(value) &&
-    value.every((index) => Number.isInteger(index) && index >= 0 && index < length)
-  );
-}
-
-function isStoredDiagnostic(value: unknown): value is StoredDiagnostic {
-  if (!isRecord(value) || !isRecord(value.diagnostic)) return false;
-  const diagnostic = value.diagnostic;
-  return (
-    typeof diagnostic.code === "string" &&
-    typeof diagnostic.why === "string" &&
-    typeof value.code === "string" &&
-    typeof value.why === "string" &&
-    typeof value.ruleId === "string" &&
-    typeof value.severity === "string" &&
-    typeof value.category === "string" &&
-    typeof value.message === "string" &&
-    typeof value.file === "string" &&
-    (diagnostic.fix === undefined || typeof diagnostic.fix === "string") &&
-    (diagnostic.docs === undefined || typeof diagnostic.docs === "string") &&
-    (diagnostic.sources === undefined ||
-      (Array.isArray(diagnostic.sources) &&
-        diagnostic.sources.every((source) => typeof source === "string")))
-  );
-}
-
-function isStoredRuleResult(value: unknown, inputCount: number): value is StoredRuleResult {
-  return (
-    isRecord(value) &&
-    (value.d === undefined || (Array.isArray(value.d) && value.d.every(isStoredDiagnostic))) &&
-    (value.i === undefined || isIndexArray(value.i, inputCount))
-  );
-}
-
-function isStoredFile(
-  value: unknown,
-  ruleCount: number,
-  ruleSetCount: number,
-  inputCount: number,
-): value is StoredFile {
-  return (
-    isRecord(value) &&
-    typeof value.hash === "string" &&
-    isContentHash(value.hash) &&
-    value.hash.length === 64 &&
-    typeof value.entry === "string" &&
-    finite(value.shape) &&
-    (value.gaps === undefined || isEvidenceGaps(value.gaps)) &&
-    (value.rs === undefined ||
-      (typeof value.rs === "number" &&
-        Number.isInteger(value.rs) &&
-        value.rs >= 0 &&
-        value.rs < ruleSetCount)) &&
-    (value.r === undefined ||
-      (isRecord(value.r) &&
-        Object.entries(value.r).every(
-          ([index, result]) =>
-            Number.isInteger(Number(index)) &&
-            Number(index) >= 0 &&
-            Number(index) < ruleCount &&
-            isStoredRuleResult(result, inputCount),
-        )))
-  );
-}
-
-function isGraphEntry(value: unknown, inputCount: number): value is StoreIndex["graph"] {
-  if (
-    !isRecord(value) ||
-    typeof value.key !== "string" ||
-    !isIndexArray(value.i, inputCount) ||
-    !isRecord(value.summary)
-  )
-    return false;
-  const summary = value.summary;
-  return ["files", "importEdges", "exportEdges", "virtualRoots", "cycles"].every((key) =>
-    finite(summary[key]),
-  );
-}
-
-function isCacheRunStats(value: unknown): value is CacheRunStats {
-  return (
-    isRecord(value) &&
-    [
-      "at",
-      "files",
-      "filesRead",
-      "filesParsed",
-      "ruleResultsReused",
-      "ruleResultsComputed",
-      "ruleResultsUncacheable",
-    ].every((key) => finite(value[key])) &&
-    typeof value.graphReused === "boolean"
-  );
-}
-
-function isEvidenceGaps(value: unknown): value is EvidenceGap[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      (gap) =>
-        isRecord(gap) &&
-        typeof gap.source === "string" &&
-        typeof gap.message === "string" &&
-        Array.isArray(gap.files) &&
-        gap.files.every((file) => typeof file === "string"),
-    )
-  );
-}
-
-function matches(signature: Signature, stats: Stats): boolean {
-  return (
-    signature[0] === stats.size &&
-    signature[1] === stats.mtimeMs &&
-    signature[2] === stats.ctimeMs &&
-    signature[3] === stats.ino &&
-    !isRacy(signature)
-  );
-}
-
-function isRacy(signature: Signature): boolean {
-  const coarse = signature[1] % 1000 === 0 && signature[2] % 1000 === 0;
-  const window = coarse ? COARSE_RACY_SIGNATURE_MS : RACY_SIGNATURE_MS;
-  return Math.max(signature[1], signature[2]) + window > signature[4];
-}
-
-function textDigest(text: string | undefined): string {
-  return text === undefined ? "-" : sha256(text);
-}
-
-function ruleInputValue(
-  id: string,
-  inputs: RuleInputs,
-  textHash: (path: string) => string,
-): string {
-  const target = id.slice(2);
-  switch (id[0]) {
-    case "t":
-      return textHash(target);
-    case "e":
-      return inputs.entry(target)?.kind ?? "-";
-    case "z":
-      return String(inputs.entry(target)?.size ?? "-");
-    case "m":
-      return String(inputs.entry(target)?.mtimeMs ?? "-");
-    case "d": {
-      const entries = inputs.dir(target);
-      if (!entries) return "-";
-      return sha256(
-        entries
-          .map((entry) => {
-            const kind = entry.isFile()
-              ? "f"
-              : entry.isDirectory()
-                ? "d"
-                : entry.isSymbolicLink()
-                  ? "l"
-                  : "o";
-            return `${kind}${entry.name}`;
-          })
-          .join("/"),
-      );
-    }
-    case "r":
-      return inputs.realpath(target) ?? "-";
-    case "g":
-      return sha256(inputs.glob(target).join("\0"));
-    default:
-      return `unknown:${randomUUID()}`;
-  }
-}
-
 export function serializeDiagnostics(
   diagnostics: readonly Diagnostic[],
 ): StoredDiagnostic[] | undefined {
@@ -1092,140 +768,20 @@ export function reviveDiagnostic(stored: StoredDiagnostic): Diagnostic {
   return { ...stored, diagnostic: new NosticsDiagnostic(stored.diagnostic) };
 }
 
-let engine: string | undefined;
-
-/** Identifies the analysis code, so a store written by another build or dependency set is ignored. */
-function engineIdentity(): string {
-  if (engine) return engine;
-  const require = createRequire(import.meta.url);
-  const versions = ANALYSIS_PACKAGES.map((name) => `${name}@${packageVersion(require, name)}`);
-  let build = "";
-  try {
-    const stats = statSync(fileURLToPath(import.meta.url));
-    build = `${stats.size}:${stats.mtimeMs}`;
-  } catch {}
-  engine = sha256(JSON.stringify({ store: CACHE_STORE_VERSION, versions, build }));
-  return engine;
-}
-
-function packageVersion(require: NodeJS.Require, name: string): string {
-  let directory: string;
-  try {
-    directory = dirname(require.resolve(name));
-  } catch {
-    return "?";
-  }
-  while (true) {
-    try {
-      const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));
-      if (manifest.name === name) return String(manifest.version);
-    } catch {}
-    const parent = dirname(directory);
-    if (parent === directory) return "?";
-    directory = parent;
-  }
-}
-
-const STORE_LOCK_PREFIX = ".store-lock-";
-
-// Claims written where /proc/self/ns/pid is missing (macOS, Windows) carry no PID namespace,
-// so Doctor cannot tell a live writer from an exited one and never reclaims them.
-class UnrecognizedStoreLockError extends Error {
-  constructor() {
-    super(
-      "Doctor cache persistence is blocked by a store lock whose owner Doctor cannot check; stop all Doctor processes sharing this cache, then run `vite-doctor cache clean` with the same cache configuration to rebuild it.",
-    );
-  }
-}
-
-function acquireStoreLock(root: string, dir: string): { fd: number; path: string } {
-  const namespace = pidNamespaceIdentity();
-  const name = `${STORE_LOCK_PREFIX}${process.pid}-${namespace ?? "unknown"}-${randomUUID()}`;
-  const path = resolve(dir, name);
-  assertCachePath(root, path);
-  const lock = { fd: openSync(path, "wx", 0o600), path };
-  try {
-    writeFileSync(path, JSON.stringify({ pid: process.pid, namespace }), { flag: "w" });
-    // Publish ownership atomically in the name, then check for other writers.
-    // Unique claims let concurrent reclaimers remove only a dead owner's file.
-    for (const entry of readdirSync(dir)) {
-      if (entry === name || !entry.startsWith(STORE_LOCK_PREFIX)) continue;
-      const [ownerText, ownerNamespace] = entry.slice(STORE_LOCK_PREFIX.length).split("-");
-      const owner = Number(ownerText);
-      if (
-        !Number.isSafeInteger(owner) ||
-        owner <= 0 ||
-        namespace === undefined ||
-        ownerNamespace === undefined ||
-        !/^\d+$/.test(ownerNamespace) ||
-        ownerNamespace !== namespace ||
-        processIsAlive(owner)
-      ) {
-        if (
-          !Number.isSafeInteger(owner) ||
-          owner <= 0 ||
-          ownerNamespace === undefined ||
-          !/^\d+$/.test(ownerNamespace)
-        ) {
-          throw new UnrecognizedStoreLockError();
-        }
-        throw new Error("Doctor cache store has an active writer.");
-      }
-      try {
-        unlinkSync(resolve(dir, entry));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-    }
-    return lock;
-  } catch (error) {
-    releaseStoreLock(lock);
-    throw error;
-  }
-}
-
-function pidNamespaceIdentity(): string | undefined {
-  try {
-    return String(statSync("/proc/self/ns/pid").ino);
-  } catch {
-    return undefined;
-  }
-}
-
-function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-function releaseStoreLock(lock: { fd: number; path: string }): void {
-  try {
-    closeSync(lock.fd);
-  } catch {
-  } finally {
-    try {
-      unlinkSync(lock.path);
-    } catch {}
-  }
-}
-
 export function cleanCacheDirectory(root: string, dir: string): void {
   assertCacheDirectory(resolve(root), dir);
   let stats;
   try {
     stats = lstatSync(dir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errorCode(error) === "ENOENT") return;
     throw error;
   }
   if (stats.isSymbolicLink()) {
     try {
       assertCacheDirectory(realpathSync(root), realpathSync(dir));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (errorCode(error) === "ENOENT") {
         rmSync(dir, { force: true });
         return;
       }
@@ -1238,45 +794,4 @@ export function cleanCacheDirectory(root: string, dir: string): void {
     }
   }
   rmSync(dir, { recursive: true, force: true });
-}
-
-function assertCacheDirectory(root: string, dir: string): void {
-  const relativeDir = relative(root, dir);
-  if (
-    !relativeDir ||
-    isAbsolute(relativeDir) ||
-    relativeDir === ".." ||
-    relativeDir.startsWith(`..${sep}`)
-  ) {
-    throw new Error("Doctor cache directory must be inside the project root.");
-  }
-}
-
-function assertCacheInside(root: string, path: string): void {
-  const relativePath = relative(root, path);
-  if (isAbsolute(relativePath) || relativePath === ".." || relativePath.startsWith(`..${sep}`)) {
-    throw new Error("Doctor cache directory must be inside the project root.");
-  }
-}
-
-function assertCachePath(root: string, path: string): void {
-  assertCacheDirectory(root, path);
-  const canonicalRoot = realpathSync(root);
-  let current = path;
-  while (true) {
-    const stats = lstatSync(current, { throwIfNoEntry: false });
-    if (stats) {
-      let canonical: string;
-      try {
-        canonical = realpathSync(current);
-      } catch {
-        throw new Error("Doctor cache directory must be inside the project root.");
-      }
-      assertCacheInside(canonicalRoot, canonical);
-      return;
-    }
-    const parent = resolve(current, "..");
-    if (parent === current) return;
-    current = parent;
-  }
 }

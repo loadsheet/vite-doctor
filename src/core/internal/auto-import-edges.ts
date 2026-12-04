@@ -10,7 +10,7 @@ import type {
   SourceRange,
 } from "../primitives.js";
 import type { ScanSession } from "./scan-session.js";
-import type { GraphIndex } from "./workspace-graph.js";
+import type { GraphIndex } from "./workspace-graph-index.js";
 import { loadSourceFile, walkAstFacts } from "./facts.js";
 import { verifyNitroAutoImportScan } from "./nitro-auto-import-scan.js";
 import { appAliases, sourcePath } from "./nuxt-import-paths.js";

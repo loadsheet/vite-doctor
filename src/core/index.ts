@@ -20,10 +20,10 @@ import {
 } from "./internal/scan-session.js";
 import {
   applyPolicyFilters,
-  applyRequestedFixes,
   createResult,
   reportRuntimeInventoryUnknown,
 } from "./internal/diagnostics.js";
+import { applyRequestedFixes } from "./internal/fix-application.js";
 import { reportRuntimeFrameworkDiagnostics } from "./internal/runtime-diagnostics.js";
 
 export * from "./primitives.js";

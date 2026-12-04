@@ -9,7 +9,7 @@ import {
   type RuleFileSystem,
 } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-import { autoRegisteredNuxtLayers } from "../../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../../core/internal/nuxt-config.js";
 import {
   isPublicAuthOperation,
   rootMiddlewareConfiguration,

@@ -18,13 +18,13 @@ import {
   resolveProjectDoctorConfig,
 } from "./core/internal/scan-session.js";
 import { registerBuiltinFileRules } from "./core/internal/file-rule-shards.js";
+import { readJson } from "./core/internal/utils.js";
 import {
   detectWorkspacePackages,
   nuxtInventoryOwner,
   packageFrameworks,
   workspaceFramework,
 } from "./core/internal/workspace-packages.js";
-import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isAbsolute, join } from "pathe";
 import { doctorInternalDiagnostics } from "./core/internal-diagnostic-handles.js";
@@ -242,12 +242,4 @@ async function requestedFrameworks(
 
 function withDistributionVersion<T extends { version: string }>(item: T): T {
   return { ...item, version: viteDoctorVersion };
-}
-
-function readJson<T>(file: string): T | null {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return null;
-  }
 }

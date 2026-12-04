@@ -118,11 +118,6 @@
     },
     {
       "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
-      "file": "src/core/internal/project.ts",
-      "reason": "Project manifests are read tolerantly and every consumed field receives a runtime fallback."
-    },
-    {
-      "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
       "file": "src/core/internal/rule-execution.ts",
       "reason": "RuleContext.getJson() explicitly delegates the local file contract to the Rule author."
     },
@@ -133,8 +128,8 @@
     },
     {
       "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
-      "file": "src/doctor.ts",
-      "reason": "The package manifest reader only consumes optional dependency maps through defensive lookups."
+      "file": "src/core/internal/utils.ts",
+      "reason": "The shared manifest reader preserves the existing caller-supplied type contract for local package manifests and Nuxt-generated Doctor manifests."
     },
     {
       "ruleId": "typescript/boundaries/no-unvalidated-deserialization",

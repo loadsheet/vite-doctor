@@ -11,11 +11,8 @@ import { langFromFile, parseScriptResult, parseScriptSync } from "../../core/int
 import { parseSfcFile, parseVueScriptsResult } from "../../core/internal/sfc.js";
 import type { NuxtAppInventoryInputs } from "../../core/primitives.js";
 import { nitroStorageInputs, nuxtIgnoreFileHash } from "../../core/internal/nuxt-inventory.js";
-import {
-  autoRegisteredNuxtLayers,
-  nuxtServerInventory,
-  resolveRuntimeGraph,
-} from "../../core/internal/runtime-graph.js";
+import { nuxtServerInventory, resolveRuntimeGraph } from "../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../core/internal/nuxt-config.js";
 import {
   captureNitroAutoImportScan,
   loadNitroScanner,

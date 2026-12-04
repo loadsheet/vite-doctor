@@ -5,6 +5,7 @@ import type {
   RuntimeGraph,
   RuntimePackageName,
 } from "../primitives.js";
+import { isRecord } from "./utils.js";
 import { workspaceProjectView } from "./workspace-nuxt.js";
 
 /** npm package names that install each runtime, the canonical name first. */
@@ -32,18 +33,20 @@ export function declaredRuntimes(
   manifest: object | null,
   manifestPath?: string,
 ): RuntimePackageName[] {
-  const fields = manifest as Partial<Record<string, unknown>> | null;
+  const fields = isRecord(manifest) ? manifest : null;
   const keys = (key: string) => {
     const value = fields?.[key];
     return value && typeof value === "object" ? Object.keys(value) : [];
   };
-  const peerMeta = fields?.peerDependenciesMeta as
-    | Partial<Record<string, { optional?: unknown }>>
-    | undefined;
+  const peerMeta = fields?.peerDependenciesMeta;
+  const isOptionalPeer = (name: string) => {
+    const meta = isRecord(peerMeta) ? peerMeta[name] : undefined;
+    return isRecord(meta) && meta.optional === true;
+  };
   const required = new Set([
     ...keys("dependencies"),
     ...keys("devDependencies"),
-    ...keys("peerDependencies").filter((name) => peerMeta?.[name]?.optional !== true),
+    ...keys("peerDependencies").filter((name) => !isOptionalPeer(name)),
   ]);
   const optional = new Set(
     [...keys("optionalDependencies"), ...keys("peerDependencies")].filter(
@@ -53,6 +56,7 @@ export function declaredRuntimes(
   const declares = (name: string) =>
     required.has(name) ||
     (optional.has(name) && manifestPath !== undefined && resolvesFrom(manifestPath, name));
+  // Object.keys widens the keys of runtimePackageNames to string.
   return (Object.keys(runtimePackageNames) as RuntimePackageName[]).filter((runtime) =>
     runtimePackageNames[runtime].some(declares),
   );
@@ -64,7 +68,9 @@ function resolvesFrom(manifestPath: string, name: string): boolean {
     try {
       require.resolve(request);
       return true;
-    } catch {}
+    } catch {
+      // Packages without an exported package.json still resolve by name, so try the next request.
+    }
   }
   return false;
 }

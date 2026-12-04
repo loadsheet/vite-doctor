@@ -53,7 +53,7 @@ export function createDoctorDiagnosticsHost(): DoctorDiagnosticsHost {
     defineDiagnostics: defineDoctorDiagnostics,
     register(registry) {
       for (const [code, handle] of Object.entries(registry.diagnostics)) {
-        if (logger[code]) throw doctorInternalDiagnostics.DOC0012({ code });
+        if (Object.hasOwn(logger, code)) throw doctorInternalDiagnostics.DOC0012({ code });
         logger[code] = handle;
       }
     },
@@ -83,49 +83,44 @@ export function defineDoctorDiagnostics<const Entries extends readonly DoctorDia
 ): DoctorDiagnosticRegistry<Entries[number]["code"], Entries[number]["ruleId"]> {
   type Code = Entries[number]["code"];
   type RuleId = Entries[number]["ruleId"];
+  const list: readonly { code: Code; ruleId: RuleId; docs?: string | false }[] = entries;
   const seenCodes = new Set<string>();
-  for (const entry of entries) {
+  for (const entry of list) {
     if (seenCodes.has(entry.code)) throw doctorInternalDiagnostics.DOC0012({ code: entry.code });
-    if (RETIRED_DIAGNOSTIC_CODES[entry.code])
+    if (Object.hasOwn(RETIRED_DIAGNOSTIC_CODES, entry.code))
       throw new Error(`${entry.code} is retired; give ${entry.ruleId} a new code.`);
     seenCodes.add(entry.code);
   }
-  const docsByCode = Object.fromEntries(
-    entries.map((entry) => [entry.code, diagnosticDocsUrl(entry, options.docsBase)]),
-  ) as Record<Code, string | undefined>;
-  const codes = Object.fromEntries(
-    entries.map((entry) => [
-      entry.code,
-      {
-        why: (params: DoctorDiagnosticParams) => params.why,
-        fix: (params: DoctorDiagnosticParams) => params.fix,
-        docs: docsByCode[entry.code as Code] ?? false,
-      },
-    ]),
-  ) as Record<
-    Code,
-    {
-      why: (params: DoctorDiagnosticParams) => string;
-      fix: (params: DoctorDiagnosticParams) => string;
-      docs?: string | false;
-    }
-  >;
-  const codesByRuleIdAll = new Map<string, string[]>();
-  for (const entry of entries) {
-    const codes = codesByRuleIdAll.get(entry.ruleId) ?? [];
-    codes.push(entry.code);
-    codesByRuleIdAll.set(entry.ruleId, codes);
+  const docsByCode: Partial<Record<Code, string>> = {};
+  const codesByRuleId = new Map<RuleId, Code>();
+  const codesByRuleIdAll = new Map<RuleId, Code[]>();
+  for (const entry of list) {
+    docsByCode[entry.code] = diagnosticDocsUrl(entry, options.docsBase);
+    codesByRuleId.set(entry.ruleId, entry.code);
+    const ruleCodes = codesByRuleIdAll.get(entry.ruleId);
+    if (ruleCodes) ruleCodes.push(entry.code);
+    else codesByRuleIdAll.set(entry.ruleId, [entry.code]);
   }
+  const codes = Object.fromEntries(
+    list.map((entry) => {
+      const docs: string | false = docsByCode[entry.code] ?? false;
+      return [
+        entry.code,
+        {
+          why: (params: DoctorDiagnosticParams) => params.why,
+          fix: (params: DoctorDiagnosticParams) => params.fix,
+          docs,
+        },
+      ];
+    }),
+  );
+  // The loop above gave every code and Rule ID in `entries` its key, so the records are complete.
   return {
-    codesByRuleId: Object.fromEntries(entries.map((entry) => [entry.ruleId, entry.code])) as Record<
-      RuleId,
-      Code
-    >,
-    codesByRuleIdAll: Object.fromEntries(
-      [...codesByRuleIdAll].map(([ruleId, codes]) => [ruleId, codes]),
-    ) as unknown as Record<RuleId, readonly Code[]>,
-    docsByCode,
-    diagnostics: defineNosticsDiagnostics({ codes }) as unknown as {
+    codesByRuleId: Object.fromEntries(codesByRuleId) as Record<RuleId, Code>,
+    codesByRuleIdAll: Object.fromEntries(codesByRuleIdAll) as Record<RuleId, Code[]>,
+    docsByCode: docsByCode as Record<Code, string | undefined>,
+    // nostics keys its handles by the codes object, whose keys are exactly `Code`.
+    diagnostics: defineNosticsDiagnostics({ codes }) as {
       readonly [Key in Code]: DoctorDiagnosticHandle;
     },
   };

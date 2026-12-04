@@ -26,6 +26,7 @@ import type { prepareViteDoctorEvidenceSources } from "./doctor.js";
 import { githubAnnotations } from "./core/internal/github-annotations.js";
 import { readViteConfigDoctor } from "./core/internal/vite-config-doctor.js";
 import { findViteConfigFile } from "./core/internal/vite-config-file.js";
+import { errorCode } from "./core/internal/utils.js";
 import { RemovedRuntimeEvidenceActivationError } from "./core/primitives.js";
 import type { DoctorProcessStatus } from "./doctor-process/client.js";
 import { DOCTOR_PROCESS_ENV } from "./doctor-process/protocol.js";
@@ -819,12 +820,6 @@ function createCliConfigError(file: string, error: unknown): CliConfigError {
     `Could not load Doctor config at ${file}: ${reason}`,
     errorCode(error),
   );
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && "code" in error && typeof error.code === "string"
-    ? error.code
-    : undefined;
 }
 
 function isLoadedConfigValidationError(error: unknown, options: DoctorRunOptions): boolean {

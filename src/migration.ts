@@ -10,7 +10,7 @@ import type {
 } from "./core/index.js";
 import { detectProject, evaluateRuleApplicability } from "./core/index.js";
 import { projectWorkspacePackages } from "./core/internal/applicability.js";
-import { autoRegisteredNuxtLayers } from "./core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "./core/internal/nuxt-config.js";
 import { owningWorkspacePackage } from "./core/internal/workspace-packages.js";
 import { workspaceProjectView } from "./core/internal/workspace-nuxt.js";
 import { runViteDoctor, viteDoctorRulePacks } from "./doctor.js";
