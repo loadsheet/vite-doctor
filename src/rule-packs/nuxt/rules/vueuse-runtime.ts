@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { parseScript } from "../../../core/internal/script.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
+import { isNodeOf, type Node } from "../../../core/ast.js";
 import {
   classifyNuxtFile,
   isExplicitPlugin,
@@ -14,6 +14,7 @@ import {
   propertyValue,
   topLevelBindings,
   unwrap,
+  type TopLevelBinding,
 } from "./nuxt/nuxt-config-ast.js";
 
 const configExtensions = [".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"];
@@ -50,12 +51,13 @@ function isVueUseAppFile(ctx: RuleContext): boolean {
 
 function isReactJsx(ctx: RuleContext): boolean {
   if (!/\.[jt]sx$/.test(ctx.file.path)) return false;
-  const program: AnyNode = ctx.file.scriptAst;
-  return (program?.body ?? []).some(
-    (node: AnyNode) =>
+  const program = ctx.file.scriptAst;
+  if (!isNodeOf(program, "Program")) return false;
+  return program.body.some(
+    (node) =>
       node.type === "ImportDeclaration" &&
       node.importKind !== "type" &&
-      ["react", "react-dom", "react/jsx-runtime"].includes(node.source?.value),
+      ["react", "react-dom", "react/jsx-runtime"].includes(node.source.value),
   );
 }
 
@@ -69,8 +71,8 @@ function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
     .map((extension) => join(root, `nuxt.config${extension}`))
     .find((path) => ctx.fs.exists(path));
   const source = config && ctx.fs.readText(config);
-  const program: AnyNode = config && source ? parseScript(config, source) : null;
-  if (config && program) {
+  const program = config && source ? parseScript(config, source) : null;
+  if (config && isNodeOf(program, "Program")) {
     const readFileNames = new Set<string>();
     for (const statement of program.body) {
       if (
@@ -79,7 +81,11 @@ function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
       )
         continue;
       for (const specifier of statement.specifiers) {
-        if (specifier.type === "ImportSpecifier" && specifier.imported.name === "readFileSync")
+        if (
+          specifier.type === "ImportSpecifier" &&
+          specifier.imported.type === "Identifier" &&
+          specifier.imported.name === "readFileSync"
+        )
           readFileNames.add(specifier.local.name);
       }
     }
@@ -122,7 +128,10 @@ function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
   return files;
 }
 
-function boundValue(node: AnyNode, bindings: Map<string, AnyNode>): AnyNode {
+function boundValue(
+  node: Node | null | undefined,
+  bindings: ReadonlyMap<string, TopLevelBinding>,
+): Node | null {
   const value = unwrap(node);
   return value?.type === "Identifier" ? unwrap(bindings.get(value.name)) : value;
 }
@@ -134,7 +143,7 @@ function localPluginPath(path: string, root: string, srcDir: string): string | u
   if (/^\.{1,2}\//.test(path)) return resolve(root, path);
 }
 
-function inlinedFilePath(node: AnyNode, readers: ReadonlySet<string>): string | undefined {
+function inlinedFilePath(node: Node | null, readers: ReadonlySet<string>): string | undefined {
   let value = unwrap(node);
   while (
     value?.type === "CallExpression" &&
@@ -144,10 +153,21 @@ function inlinedFilePath(node: AnyNode, readers: ReadonlySet<string>): string | 
   ) {
     value = unwrap(value.callee.object);
   }
-  if (value?.type !== "CallExpression" || !readers.has(value.callee.name)) return;
-  const url = value.arguments[0];
-  if (url?.type !== "NewExpression" || url.callee.name !== "URL") return;
-  const [path, base] = url.arguments;
+  if (
+    value?.type !== "CallExpression" ||
+    value.callee.type !== "Identifier" ||
+    !readers.has(value.callee.name)
+  )
+    return;
+  const url = value.arguments.at(0);
+  if (
+    url?.type !== "NewExpression" ||
+    url.callee.type !== "Identifier" ||
+    url.callee.name !== "URL"
+  )
+    return;
+  const path = url.arguments.at(0);
+  const base = url.arguments.at(1);
   if (
     path?.type === "Literal" &&
     typeof path.value === "string" &&

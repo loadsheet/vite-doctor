@@ -3,6 +3,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { pathToRegexp } from "path-to-regexp";
 import { join, relative } from "pathe";
 import { createRouter, toRouteMatcher } from "radix3";
+import type { Expression, ObjectExpression } from "oxc-parser";
 import type { ProjectInfo, RuleFileSystem } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import {
@@ -140,6 +141,7 @@ export function otherRouteOwners(fs: RuleFileSystem, project: ProjectInfo) {
     if (/\.(?!html$)[^.]+$/.test(last)) return true;
     const file = join(publicDir, decodePath(route));
     if (file.startsWith(`${publicDir}/`) && fs.stat(file)?.isFile()) return true;
+    // radix3 drops the route data type in `toRouteMatcher`; only `redirect` and `proxy` are read.
     const rule = defu({}, ...routeRules.matchAll(route).reverse()) as RouteRule;
     return (
       Boolean(rule.redirect || rule.proxy) ||
@@ -167,7 +169,7 @@ function pagePatterns(
       ? undefined
       : (manifest?.routes ??
         (manifest?.pages?.length || manifest?.resolvedApp?.pagesResolved
-          ? manifest?.pages?.map(({ fullPath, path }) => ({
+          ? manifest.pages?.map(({ fullPath, path }) => ({
               path: fullPath ?? path,
               alias: undefined,
             }))
@@ -241,10 +243,12 @@ function staticRouteRules(
   root: string,
   known: Record<string, unknown> | undefined,
 ): RouteRules | null {
+  // Nuxt route rules are objects; only `redirect` and `proxy` are read.
+  const knownRules = known as RouteRules | undefined;
   const files = configFiles.map((name) => join(root, name)).filter((file) => fs.exists(file));
-  if (!files.length) return (known ?? {}) as RouteRules;
+  if (!files.length) return knownRules ?? {};
   if (files.length !== 1) return null;
-  const file = files[0]!;
+  const file = files[0];
   const text = fs.readText(file);
   const scope = text !== undefined ? analyzeScript(text, scopeDialect(file)) : undefined;
   if (!scope) return null;
@@ -253,9 +257,9 @@ function staticRouteRules(
   if (!config) return null;
   const nitro = config.has("nitro")
     ? properties(objectExpression(config.get("nitro"), bindings))
-    : new Map();
+    : new Map<string, Expression>();
   if (!nitro) return null;
-  function readRules(options: Map<string, any>): RouteRules | null {
+  function readRules(options: Map<string, Expression>): RouteRules | null {
     if (!options.has("routeRules")) return {};
     const rules = properties(objectExpression(options.get("routeRules"), bindings));
     if (!rules) return null;
@@ -278,16 +282,17 @@ function staticRouteRules(
       }),
     );
   }
-  const appRules = known ?? readRules(config);
+  const appRules = knownRules ?? readRules(config);
   const nitroRules = readRules(nitro);
-  return appRules && nitroRules ? (defu(nitroRules, appRules) as RouteRules) : null;
+  return appRules && nitroRules ? defu<RouteRules, [RouteRules]>(nitroRules, appRules) : null;
 }
 
-function properties(object: any): Map<string, any> | null {
+function properties(object: ObjectExpression | null): Map<string, Expression> | null {
   if (!object) return null;
-  const entries = new Map<string, any>();
+  const entries = new Map<string, Expression>();
   for (const property of object.properties) {
-    const name = property.type === "Property" ? propertyName(property) : null;
+    if (property.type !== "Property") return null;
+    const name = propertyName(property);
     if (name === null) return null;
     entries.set(name, property.value);
   }

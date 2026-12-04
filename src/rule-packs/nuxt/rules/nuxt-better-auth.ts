@@ -1,4 +1,4 @@
-import { parseSync } from "oxc-parser";
+import { parseSync, type Expression, type Program } from "oxc-parser";
 import { join, resolve } from "pathe";
 import {
   createRule,
@@ -8,7 +8,15 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
+import {
+  defaultExportOf,
+  isFunctionNode,
+  isNode,
+  unwrapExpression,
+  type FunctionNode,
+  type Node,
+  type WrapperSet,
+} from "../../../core/ast.js";
 
 // Modules that mount the Better Auth handler at /api/auth/** themselves; nuxt-better-auth does it
 // through its nitro-better-auth Nitro module.
@@ -26,6 +34,12 @@ const NUXT_CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map(
   (extension) => `nuxt.config.${extension}`,
 );
 const AUTH_CATCH_ALL_ROUTE = /^\/api\/auth\/(?:\*\*(?::\w+)?|\[\.\.\.\w*\])$/;
+// Unlike core's TYPE_AND_PARENS, the config read does not look through `x!` or `<T>x`.
+const CONFIG_WRAPPERS: WrapperSet = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "ParenthesizedExpression",
+]);
 
 export const requireStandardAuthHandlerMount = createRule({
   meta: {
@@ -103,39 +117,35 @@ function configModules(file: string, text: string): string[] | undefined {
       for (const specifier of statement.specifiers)
         if (specifier.type === "ImportDefaultSpecifier")
           imports.set(specifier.local.name, statement.source.value);
-  let config = program.body.find(
-    (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
-  )?.declaration;
-  while (
-    ["TSAsExpression", "TSSatisfiesExpression", "ParenthesizedExpression"].includes(config?.type)
-  )
-    config = config.expression;
+  let config: Node | undefined = unwrapExpression(defaultExportOf(program), CONFIG_WRAPPERS);
   if (config?.type === "CallExpression" && config.arguments.length === 1)
-    config = config.arguments[0];
+    config = config.arguments.at(0);
   if (config?.type !== "ObjectExpression") return undefined;
-  let modules: AnyNode;
-  let modulesSeen = false;
+  let modules: Expression | undefined;
   let modulesUnknown = false;
   for (const property of config.properties) {
     if (property.type === "SpreadElement") {
       // A later spread may replace an earlier static modules property.
-      if (modulesSeen) modulesUnknown = true;
+      if (modules) modulesUnknown = true;
       continue;
     }
     // Dynamic unrelated properties do not prevent us from reading a static modules entry.
-    if (property.type !== "Property" || property.computed) continue;
-    if ((property.key.name ?? property.key.value) === "modules") {
+    if (property.computed) continue;
+    const { key } = property;
+    if (
+      (key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined) ===
+      "modules"
+    ) {
       modules = property.value;
-      modulesSeen = true;
       modulesUnknown = false;
     }
   }
   if (modulesUnknown) return undefined;
-  if (!modulesSeen) return [];
+  if (!modules) return [];
   if (modules.type !== "ArrayExpression") return undefined;
   const names: string[] = [];
   for (const entry of modules.elements) {
-    const name = entry?.type === "ArrayExpression" ? entry.elements[0] : entry;
+    const name = entry?.type === "ArrayExpression" ? entry.elements.at(0) : entry;
     if (name?.type === "Literal" && typeof name.value === "string") names.push(name.value);
     else if (name?.type === "Identifier") {
       const source = imports.get(name.name);
@@ -146,7 +156,7 @@ function configModules(file: string, text: string): string[] | undefined {
   return names;
 }
 
-function parseProgram(file: string, text: string): AnyNode {
+function parseProgram(file: string, text: string): Program | undefined {
   try {
     const parsed = parseSync(file, text, { sourceType: "module", lang: "ts" });
     return parsed.errors.length ? undefined : parsed.program;
@@ -171,17 +181,23 @@ function betterAuthCall(file: string, text: string): { start: number; end: numbe
       else if (
         specifier.type === "ImportSpecifier" &&
         specifier.importKind !== "type" &&
-        (specifier.imported.name ?? specifier.imported.value) === "betterAuth"
+        (specifier.imported.type === "Identifier"
+          ? specifier.imported.name
+          : specifier.imported.value) === "betterAuth"
       )
         callees.add(specifier.local.name);
     }
   }
   if (!callees.size && !namespaces.size) return undefined;
-  let found: AnyNode;
-  const visit = (node: AnyNode, shadowed = new Set<string>()) => {
+  let found: Node | undefined;
+  const visit = (node: unknown, shadowed = new Set<string>()) => {
     if (found || !node || typeof node !== "object") return;
     if (Array.isArray(node)) {
-      node.forEach((item: AnyNode) => visit(item, shadowed));
+      node.forEach((item) => visit(item, shadowed));
+      return;
+    }
+    if (!isNode(node)) {
+      for (const key in node) visit(Reflect.get(node, key), shadowed);
       return;
     }
     const callee = node.type === "CallExpression" ? node.callee : undefined;
@@ -197,11 +213,11 @@ function betterAuthCall(file: string, text: string): { start: number; end: numbe
       found = callee;
       return;
     }
-    if (isFunction(node)) {
+    if (isFunctionNode(node)) {
       const nestedShadowed = new Set(shadowed);
-      for (const name of functionBindings(node)) nestedShadowed.add(name);
+      addFunctionBindings(node, nestedShadowed);
       if (node.type === "FunctionExpression" && node.id?.name) nestedShadowed.add(node.id.name);
-      for (const key in node) visit(node[key], nestedShadowed);
+      for (const key in node) visit(Reflect.get(node, key), nestedShadowed);
       return;
     }
     if (node.type === "CatchClause") {
@@ -212,83 +228,70 @@ function betterAuthCall(file: string, text: string): { start: number; end: numbe
     }
     if (node.type === "BlockStatement") {
       const nestedShadowed = new Set(shadowed);
-      for (const statement of node.body ?? []) {
+      for (const statement of node.body) {
         if (statement.type === "VariableDeclaration" && statement.kind !== "var")
           for (const declaration of statement.declarations)
             addPatternNames(declaration.id, nestedShadowed);
         else if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration")
           addPatternNames(statement.id, nestedShadowed);
       }
-      for (const statement of node.body ?? []) visit(statement, nestedShadowed);
+      for (const statement of node.body) visit(statement, nestedShadowed);
       return;
     }
-    if (["ForStatement", "ForInStatement", "ForOfStatement"].includes(node.type)) {
+    if (
+      node.type === "ForStatement" ||
+      node.type === "ForInStatement" ||
+      node.type === "ForOfStatement"
+    ) {
       const nestedShadowed = new Set(shadowed);
-      const binding = node.type === "ForStatement" ? node.init : node.left;
+      const parts =
+        node.type === "ForStatement"
+          ? [node.init, node.test, node.update, node.body]
+          : [node.left, node.right, node.body];
+      const binding = parts[0];
       if (binding?.type === "VariableDeclaration" && binding.kind !== "var")
         for (const declaration of binding.declarations)
           addPatternNames(declaration.id, nestedShadowed);
       // A lexical loop binding is in scope throughout the loop expressions and body.
       // Use the nested set for every part so shadowed calls in an initializer, test,
       // update, or for-in/of RHS cannot be mistaken for the imported factory.
-      visit(node.init, nestedShadowed);
-      visit(node.left, nestedShadowed);
-      visit(node.test, nestedShadowed);
-      visit(node.right, nestedShadowed);
-      visit(node.update, nestedShadowed);
-      visit(node.body, nestedShadowed);
+      for (const part of parts) visit(part, nestedShadowed);
       return;
     }
-    for (const key in node) visit(node[key], shadowed);
+    for (const key in node) visit(Reflect.get(node, key), shadowed);
   };
   visit(program.body);
   return found && { start: found.start, end: found.end };
 }
 
-function addPatternNames(pattern: AnyNode, names: Set<string>): void {
+function addPatternNames(pattern: Node | null | undefined, names: Set<string>): void {
   if (!pattern) return;
   if (pattern.type === "Identifier") names.add(pattern.name);
   else if (pattern.type === "AssignmentPattern") addPatternNames(pattern.left, names);
   else if (pattern.type === "RestElement") addPatternNames(pattern.argument, names);
   else if (pattern.type === "ArrayPattern")
-    pattern.elements.forEach((item: AnyNode) => addPatternNames(item, names));
+    pattern.elements.forEach((item) => addPatternNames(item, names));
   else if (pattern.type === "ObjectPattern")
-    pattern.properties.forEach((property: AnyNode) =>
+    pattern.properties.forEach((property) =>
       addPatternNames(property.type === "RestElement" ? property.argument : property.value, names),
     );
 }
 
-function isFunction(node: AnyNode): boolean {
-  return ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-    node?.type,
-  );
-}
-
-function functionBindings(node: AnyNode): string[] {
-  const names: string[] = [];
-  const addPattern = (pattern: AnyNode) => {
-    if (!pattern) return;
-    if (pattern.type === "Identifier") names.push(pattern.name);
-    else if (pattern.type === "AssignmentPattern") addPattern(pattern.left);
-    else if (pattern.type === "RestElement") addPattern(pattern.argument);
-    else if (pattern.type === "ArrayPattern") pattern.elements.forEach(addPattern);
-    else if (pattern.type === "ObjectPattern")
-      pattern.properties.forEach((property: AnyNode) =>
-        addPattern(property.type === "RestElement" ? property.argument : property.value),
-      );
-  };
-  (node.params ?? []).forEach(addPattern);
-  const scan = (value: AnyNode) => {
+/** Adds the names `node`'s parameters and body declare, outside nested functions, to `names`. */
+function addFunctionBindings(node: FunctionNode, names: Set<string>): void {
+  for (const param of node.params) addPatternNames(param, names);
+  const scan = (value: unknown) => {
     if (!value || typeof value !== "object") return;
     if (Array.isArray(value)) return value.forEach(scan);
-    if (value !== node && isFunction(value)) return;
-    if (value.type === "VariableDeclarator") addPattern(value.id);
-    if (value.type === "FunctionDeclaration" || value.type === "ClassDeclaration")
-      addPattern(value.id);
-    for (const key in value) scan(value[key]);
+    if (isNode(value)) {
+      if (value !== node && isFunctionNode(value)) return;
+      if (value.type === "VariableDeclarator") addPatternNames(value.id, names);
+      if (value.type === "FunctionDeclaration" || value.type === "ClassDeclaration")
+        addPatternNames(value.id, names);
+    }
+    for (const key in value) scan(Reflect.get(value, key));
   };
   scan(node.body);
-  return names;
 }
 
 /** The first `betterAuth()` call, the server instance whose handler must be mounted. */

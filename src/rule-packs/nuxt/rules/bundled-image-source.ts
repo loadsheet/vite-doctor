@@ -11,7 +11,7 @@ import {
   topLevelBindings,
   unwrap,
 } from "./nuxt/nuxt-config-ast.js";
-import type { AnyNode } from "./nuxt/shared.js";
+import type { Node } from "../../../core/ast.js";
 
 const CONFIG_FILES = configFiles("nuxt.config");
 
@@ -57,7 +57,7 @@ function readImageAssetPaths(ctx: RuleContext): ImageAssetPaths {
   const file = CONFIG_FILES.find((name) => ctx.fs.exists(resolve(root, name)));
   const text = file && ctx.fs.readText(resolve(root, file));
   const scope = file && text ? analyzeScript(text, scopeDialect(file)) : null;
-  const bindings = scope ? topLevelBindings(scope.ast) : new Map();
+  const bindings = topLevelBindings(scope?.ast);
   const config = scope && exportedConfigObject(scope.ast, bindings);
   const dir = objectExpression(propertyValue(config, "dir"), bindings);
   const vite = objectExpression(propertyValue(config, "vite"), bindings);
@@ -93,22 +93,32 @@ function readImageAssetPaths(ctx: RuleContext): ImageAssetPaths {
   };
 }
 
-function literalAliasPath(value: AnyNode, root: string): string | undefined {
+function literalAliasPath(value: Node | null, root: string): string | undefined {
   const literal = staticString(value);
   if (literal && isAbsolute(literal)) return literal;
-  if (value?.type !== "CallExpression" || value.callee?.name !== "fileURLToPath") return;
-  const [url] = value.arguments;
-  if (url?.type !== "NewExpression" || url.callee?.name !== "URL") return;
-  const [path, from] = url.arguments;
-  const relative = staticString(path);
+  if (
+    value?.type !== "CallExpression" ||
+    value.callee.type !== "Identifier" ||
+    value.callee.name !== "fileURLToPath"
+  )
+    return;
+  const url = value.arguments.at(0);
+  if (
+    url?.type !== "NewExpression" ||
+    url.callee.type !== "Identifier" ||
+    url.callee.name !== "URL"
+  )
+    return;
+  const relative = staticString(url.arguments.at(0));
+  const from = url.arguments.at(1);
   if (
     relative?.startsWith("./") &&
     from?.type === "MemberExpression" &&
     !from.computed &&
-    from.property?.name === "url" &&
-    from.object?.type === "MetaProperty" &&
-    from.object.meta?.name === "import" &&
-    from.object.property?.name === "meta"
+    from.property.name === "url" &&
+    from.object.type === "MetaProperty" &&
+    from.object.meta.name === "import" &&
+    from.object.property.name === "meta"
   ) {
     return resolve(root, relative);
   }
