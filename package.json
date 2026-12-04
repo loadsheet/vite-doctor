@@ -69,11 +69,12 @@
     "test": "vp test --passWithNoTests --testTimeout=30000",
     "test:pack": "node tests/packed-cli.mjs",
     "perf": "node perf/lab.mjs",
-    "check": "vp check",
+    "check": "vp check && pnpm lint:words",
     "knip": "knip",
     "check:doctor": "pnpm build && pnpm --dir docs exec nuxi prepare && node dist/cli.mjs . --no-cache --max-warnings 0 --format text",
-    "release:check": "vp fmt --check && pnpm build && vp lint && pnpm knip && pnpm test && pnpm test:pack",
+    "release:check": "pnpm lint:words && vp fmt --check && pnpm build && vp lint && pnpm knip && pnpm test && pnpm test:pack",
     "prepare": "vp config",
+    "lint:words": "pnpm dlx glosslint@0.2.3 check README.md docs/content",
     "prepack": "pnpm build"
   },
   "dependencies": {
