@@ -196,10 +196,12 @@ function packageRuntimes(
   item: WorkspacePackage,
 ): Pick<WorkspacePackageActivation, "runtimes"> {
   const runtimes: NonNullable<WorkspacePackageActivation["runtimes"]> = {};
-  for (const [runtime, instance] of Object.entries(view.runtimeGraph?.packages ?? {})) {
-    // Object.entries widens the RuntimePackageName keys of packages to string.
+  const packages = view.runtimeGraph?.packages ?? {};
+  for (const runtime of Object.keys(packages)) {
+    // Object.keys widens the RuntimePackageName keys of packages to string.
     const name = runtime as RuntimePackageName;
-    if (!packageRunsRuntime(item, name)) continue;
+    const instance = packages[name];
+    if (!instance || !packageRunsRuntime(item, name)) continue;
     runtimes[name] = {
       state: instance.state,
       ...(instance.version ? { version: instance.version } : {}),
