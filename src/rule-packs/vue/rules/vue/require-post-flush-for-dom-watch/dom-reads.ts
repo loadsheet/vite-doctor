@@ -126,23 +126,21 @@ export function isDomRead(node: Node, parent: Node | undefined): boolean {
     return false;
   const property = staticProperty(node);
   const { object } = node;
+  const objectName = object.type === "Identifier" ? object.name : undefined;
   const documentQuery =
-    isIdentifierNamed(object, "document") ||
+    objectName === "document" ||
     (object.type === "MemberExpression" &&
-      isIdentifierNamed(object.object, "document") &&
+      object.object.type === "Identifier" &&
+      object.object.name === "document" &&
       ["body", "documentElement"].includes(staticProperty(object) ?? ""));
   return (
     property !== undefined &&
     (property === "getBoundingClientRect" ||
       isLayoutProperty(property) ||
-      (isIdentifierNamed(object, "window") && property === "getComputedStyle") ||
+      (objectName === "window" && property === "getComputedStyle") ||
       (documentQuery &&
         /^(querySelector|querySelectorAll|getElementById|getElementsBy.*)$/.test(property)))
   );
-}
-
-function isIdentifierNamed(node: Node, name: string): boolean {
-  return node.type === "Identifier" && node.name === name;
 }
 
 function isLayoutProperty(property: string): boolean {

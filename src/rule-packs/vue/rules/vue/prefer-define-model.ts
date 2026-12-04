@@ -51,7 +51,7 @@ export const preferDefineModel = createRule({
     if (!(ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup) return;
 
     const text: NodeText = (node) => ctx.file.text.slice(node.start, node.end);
-    const hasLocalBinding: HasLocalBinding = (node) => ctx.helpers.hasLocalBinding(node);
+    const isLocal: HasLocalBinding = (node) => ctx.helpers.hasLocalBinding(node);
     let types: LocalTypes | undefined;
     const props: ModelProp[] = [];
     const emits = new Set<string>();
@@ -65,10 +65,10 @@ export const preferDefineModel = createRule({
       CallExpression(node) {
         if (ctx.helpers.isCall(node, "defineModel")) hasDefineModel = true;
         if (ctx.helpers.isCall(node, "defineProps"))
-          props.push(...modelProps(node, types ?? new Map(), text, hasLocalBinding));
+          props.push(...modelProps(node, types ?? new Map(), text, isLocal));
         if (ctx.helpers.isCall(node, "defineEmits"))
           for (const event of emitNames(node, types ?? new Map())) emits.add(event);
-        const seededProp = vModelDefaultValueProp(node, hasLocalBinding);
+        const seededProp = vModelDefaultValueProp(node, isLocal);
         if (seededProp !== null) seeded.add(seededProp);
       },
       "Program:exit"() {

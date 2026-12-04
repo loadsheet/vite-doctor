@@ -265,14 +265,14 @@ function runtimeProps(input: Node | null | undefined): Set<string> | undefined {
 }
 
 /** The type a parameter annotates, as in `(e: 'click')`. */
-function parameterType(param: ParamPattern | undefined): TSType | undefined {
+function annotatedParamType(param: ParamPattern | undefined): TSType | undefined {
   if (!param || param.type === "TSParameterProperty") return undefined;
   return param.typeAnnotation?.typeAnnotation;
 }
 
 function typeEmits(type: TSType, types: LocalTypes, source: string): EmitsDeclaration {
   if (type.type === "TSFunctionType") {
-    const eventType = parameterType(type.params.at(0));
+    const eventType = annotatedParamType(type.params.at(0));
     const literals = literalStrings(eventType);
     if (!literals || !eventType) return { kind: "unknown" };
     return { kind: "known", names: literals, form: { style: "function", type, eventType } };
@@ -291,7 +291,7 @@ function typeEmits(type: TSType, types: LocalTypes, source: string): EmitsDeclar
     }
     if (member.type !== "TSCallSignatureDeclaration") return { kind: "unknown" };
     const first = member.params.at(0);
-    const literals = literalStrings(parameterType(first));
+    const literals = literalStrings(annotatedParamType(first));
     if (!literals) return { kind: "unknown" };
     if (calls === 0 && first?.type === "Identifier")
       param = source.slice(first.start, first.start + first.name.length);

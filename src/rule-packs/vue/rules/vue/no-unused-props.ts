@@ -102,7 +102,7 @@ function propsObjectNames(ctx: RuleContext): Set<string> | null {
   if (names.size === 0) return names;
   const followedHelpers = vueImportsOf(program, PROPS_HELPERS_ESLINT_FOLLOWS);
 
-  const escapes = someNode(program, (node, parent) => {
+  const escapes = walkFinds(program, (node, parent) => {
     if (node.type !== "Identifier" || !names.has(node.name) || declarations.has(node)) return false;
     if (!parent) return false;
     if (parent.type === "MemberExpression" && parent.object === node) return false;
@@ -191,7 +191,7 @@ function walk(
 }
 
 /** Whether `predicate` holds for a node `walk` reaches. */
-function someNode(root: Node, predicate: (node: Node, parent: Node | null) => boolean): boolean {
+function walkFinds(root: Node, predicate: (node: Node, parent: Node | null) => boolean): boolean {
   let found = false;
   walk(root, null, (node, parent) => {
     found ||= predicate(node, parent);
@@ -289,7 +289,7 @@ function isRootAttribute(prop: string, root: TemplateElementNode[]): boolean {
 
 function inheritsNoAttrs(program: Program | undefined): boolean {
   if (!program) return false;
-  return someNode(
+  return walkFinds(
     program,
     (node) =>
       node.type === "ObjectExpression" &&
@@ -327,7 +327,7 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
     )
       types.set(declaration.id.name, declaration);
   }
-  const localType = (type: NodeOf<"TSTypeReference">) =>
+  const referencedLocalType = (type: NodeOf<"TSTypeReference">) =>
     type.typeName.type === "Identifier" ? types.get(type.typeName.name) : undefined;
   const structured = (type: Node | null | undefined, seen = new Set<Node>()): boolean => {
     if (!type || seen.has(type)) return false;
@@ -351,7 +351,7 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
       case "TSTypeReference": {
         const { typeName } = type;
         if (typeName.type === "Identifier" && STRUCTURED_TYPE_NAMES.has(typeName.name)) return true;
-        const local = localType(type);
+        const local = referencedLocalType(type);
         if (local?.type === "TSInterfaceDeclaration") return true;
         return local ? structured(local.typeAnnotation, seen) : false;
       }
@@ -362,7 +362,7 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
   const members = (type: Node | null | undefined): TypeMember[] => {
     if (type?.type === "TSTypeLiteral") return type.members;
     if (type?.type === "TSTypeReference") {
-      const local = localType(type);
+      const local = referencedLocalType(type);
       if (local?.type === "TSInterfaceDeclaration") return local.body.body;
       return members(local?.typeAnnotation);
     }
