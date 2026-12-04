@@ -5,9 +5,14 @@ import {
   type RawRuleEntry,
 } from "../utils/rule-catalog.js";
 import {
+  buildFrameworkTabs,
+  buildRuleStats,
+  compareByCategoryThenId,
+  type FrameworkTabsMode,
+} from "../utils/rule-explorer.js";
+import {
   categoryLabel,
   FRAMEWORKS,
-  FRAMEWORK_META,
   type FixKind,
   type FrameworkFilter,
   type Severity,
@@ -16,7 +21,7 @@ import {
 export function useRuleExplorer(options: {
   rules: MaybeRefOrGetter<RawRuleEntry[]>;
   currentFramework: MaybeRefOrGetter<FrameworkFilter>;
-  frameworkTabsMode: MaybeRefOrGetter<"filter" | "links" | "none">;
+  frameworkTabsMode: MaybeRefOrGetter<FrameworkTabsMode>;
 }) {
   const search = ref("");
   const frameworkFilter = ref<FrameworkFilter>(toValue(options.currentFramework));
@@ -41,26 +46,9 @@ export function useRuleExplorer(options: {
     FRAMEWORKS.filter((framework) => rules.value.some((rule) => rule.framework === framework)),
   );
 
-  const frameworkTabs = computed(() => {
-    const tabs: Array<{ id: FrameworkFilter; label: string; icon: string; count: number }> = [];
-    if (toValue(options.frameworkTabsMode) === "filter") {
-      tabs.push({
-        id: "all",
-        label: "All",
-        icon: "i-lucide-list-checks",
-        count: rules.value.length,
-      });
-    }
-    for (const framework of availableFrameworks.value) {
-      tabs.push({
-        id: framework,
-        label: FRAMEWORK_META[framework].label,
-        icon: FRAMEWORK_META[framework].icon,
-        count: rules.value.filter((rule) => rule.framework === framework).length,
-      });
-    }
-    return tabs;
-  });
+  const frameworkTabs = computed(() =>
+    buildFrameworkTabs(rules.value, availableFrameworks.value, toValue(options.frameworkTabsMode)),
+  );
 
   const frameworkRules = computed(() => {
     if (toValue(options.frameworkTabsMode) !== "filter") return rules.value;
@@ -74,13 +62,7 @@ export function useRuleExplorer(options: {
       .map((category) => ({ value: category, label: categoryLabel(category) })),
   );
 
-  const sortedRules = computed(() =>
-    frameworkRules.value.slice().sort((a, b) => {
-      const category = categoryLabel(a.category).localeCompare(categoryLabel(b.category));
-      if (category) return category;
-      return a.ruleId.localeCompare(b.ruleId);
-    }),
-  );
+  const sortedRules = computed(() => frameworkRules.value.slice().sort(compareByCategoryThenId));
 
   const filteredRules = computed(() => {
     const query = search.value.trim().toLowerCase();
@@ -102,35 +84,7 @@ export function useRuleExplorer(options: {
       (toValue(options.frameworkTabsMode) === "filter" && frameworkFilter.value !== "all"),
   );
 
-  const ruleStats = computed(() => {
-    const items = frameworkRules.value;
-    return [
-      {
-        label: "Errors",
-        value: items.filter((rule) => rule.severity === "error").length,
-        icon: "i-lucide-circle-alert",
-        class: "text-rose-600 dark:text-rose-400",
-      },
-      {
-        label: "Warnings",
-        value: items.filter((rule) => rule.severity === "warn").length,
-        icon: "i-lucide-triangle-alert",
-        class: "text-amber-600 dark:text-amber-400",
-      },
-      {
-        label: "Fixes",
-        value: items.filter((rule) => rule.fix !== "no").length,
-        icon: "i-lucide-wand-sparkles",
-        class: "text-emerald-600 dark:text-emerald-400",
-      },
-      {
-        label: "Categories",
-        value: new Set(items.map((rule) => rule.category)).size,
-        icon: "i-lucide-list-filter",
-        class: "text-blue-600 dark:text-blue-400",
-      },
-    ];
-  });
+  const ruleStats = computed(() => buildRuleStats(frameworkRules.value));
 
   function resetFilters() {
     search.value = "";
