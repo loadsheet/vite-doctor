@@ -18,7 +18,7 @@ export const noAutoImportCollision = createRule({
       NuxtManifest(manifest) {
         const names = new Map<string, NonNullable<typeof manifest.autoImportEntries>>();
         for (const entry of manifest.autoImportEntries ?? manifest.autoImports.values()) {
-          if (entry.type || (entry as { disabled?: boolean }).disabled) continue;
+          if (entry.type || ("disabled" in entry && entry.disabled)) continue;
           const key = entry.as ?? entry.name;
           names.set(key, [...(names.get(key) ?? []), entry]);
         }
