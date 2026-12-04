@@ -1,5 +1,3 @@
-import type { Scope } from "eslint";
-import type { AST } from "vue-eslint-parser";
 import {
   createEslintVueRule,
   rangeFromLintMessage,
@@ -30,17 +28,27 @@ export const noMutatingProps = createEslintVueRule({
   },
 });
 
-/** A TypeScript wrapper node: the vue-eslint-parser node types leave TypeScript syntax out. */
+// Only shared.ts may name the ESLint stack (tests/core/analyzer-imports.test.ts), so these types
+// come from the ESLint types it exports.
+/** An ESTree node as ESLint types it; vue-eslint-parser's script nodes have this shape. */
+type EstreeNode = Parameters<EslintSource["code"]["getScope"]>[0];
+type EslintScope = ReturnType<EslintSource["code"]["getScope"]>;
+/** A TypeScript wrapper node: the ESTree node types leave TypeScript syntax out. */
 interface TsWrapper {
   type: "TSAsExpression" | "TSNonNullExpression";
   expression: LintNode;
-  range: [number, number];
 }
-/** A node of the AST ESLint hands to eslint-plugin-vue: ts-estree script nodes and template nodes. */
-type LintNode = AST.Node | TsWrapper;
+/** A vue-eslint-parser template node, such as `VExpressionContainer`. */
+interface TemplateNode {
+  type: `V${string}`;
+}
+/** A node of the AST ESLint hands to eslint-plugin-vue: script nodes and template nodes. */
+type LintNode = EstreeNode | TsWrapper | TemplateNode;
+type RangedNode = LintNode & { range: [number, number] };
+type NodeOfType<T extends EstreeNode["type"]> = Extract<EstreeNode, { type: T }>;
 type VisitorKeys = Readonly<Record<string, readonly string[] | undefined>>;
 
-function isLintNode(value: unknown): value is LintNode {
+function isLintNode(value: unknown): value is RangedNode {
   // The predicate trusts the parsers: every node they produce has a string `type` and a `range`.
   return (
     typeof value === "object" &&
@@ -82,7 +90,7 @@ function writesThroughRefValue(message: EslintMessage, source: EslintSource): bo
   }
   return false;
 
-  function findMutation(node: unknown): LintNode | undefined {
+  function findMutation(node: unknown): RangedNode | undefined {
     if (!isLintNode(node) || node.range[0] > start || node.range[1] < end) return;
     if (node.range[0] === start && node.range[1] === end) {
       if (
@@ -106,7 +114,7 @@ function writesThroughRefValue(message: EslintMessage, source: EslintSource): bo
 
   function isPropValueBinding(object: LintNode | null | undefined): boolean {
     if (object?.type !== "Identifier") return false;
-    let scope: Scope.Scope | null | undefined = inTemplate
+    let scope: EslintScope | null | undefined = inTemplate
       ? code.scopeManager.scopes.find((scope) => scope.type === "module")
       : code.getScope(object);
     while (scope) {
@@ -149,7 +157,7 @@ function mutationTarget(expression: LintNode | undefined): LintNode | null | und
 
 // Kept apart from core `memberName`: it also names a private field (`a.#value`) and takes this
 // parser's member nodes.
-function staticMemberName(node: AST.ESLintMemberExpression): string | undefined {
+function staticMemberName(node: NodeOfType<"MemberExpression">): string | undefined {
   const key = node.property;
   if (!node.computed)
     return key.type === "Identifier" || key.type === "PrivateIdentifier" ? key.name : undefined;
