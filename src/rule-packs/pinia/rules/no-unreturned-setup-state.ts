@@ -8,7 +8,7 @@ import {
   type LocalStateWrite,
 } from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
-import { declaredVariables, enclosing, nuxtForFile, type FunctionNode } from "./shared.js";
+import { enclosing, nuxtForFile, type FunctionNode } from "./shared.js";
 import {
   collectStores,
   readProperties,
@@ -16,14 +16,15 @@ import {
   stateFactory,
   storeRange,
   vueApiCall,
-  walk,
   type CollectedStore,
 } from "./store-inventory.js";
 import {
+  declaredVariables,
   memberName,
   scopeNode,
   unwrapExpression,
   TYPE_AND_PARENS,
+  walk,
   type Node,
 } from "../../../core/ast.js";
 
@@ -200,8 +201,7 @@ function unreturnedCandidates(
   const { file, text } = store.located.module;
   const parents = new WeakMap<Node, Node>();
   const assignments = new Map<number, AssignmentExpression>();
-  walk(scope, setup, (node, ancestors) => {
-    const parent = ancestors.at(-1);
+  walk(setup, (node, parent) => {
     if (parent) parents.set(node, parent);
     if (node.type === "AssignmentExpression") assignments.set(node.start, node);
   });

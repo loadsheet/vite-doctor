@@ -22,22 +22,23 @@ import {
   isPiniaSource,
   isTransformedAppFile,
   nuxtForFile,
-  moduleExportName,
   readStoreDefinition,
   resolvedCalleeImport,
   type FunctionNode,
   type LocatedStore,
   type SetupStoreUseTarget,
   type StoreModule,
+  walkWithAncestors,
 } from "./shared.js";
 import { storeResolver } from "./store-resolver/index.js";
 import { escapeRegExp } from "../../../core/internal/utils.js";
 import {
-  isNode,
   memberName,
+  moduleExportName,
   scopeNode,
   unwrapExpression,
   TYPE_AND_PARENS,
+  walk,
   type Node,
 } from "../../../core/ast.js";
 
@@ -157,7 +158,7 @@ export async function collectStores(ctx: RuleContext): Promise<StoreCollection> 
     storeCalls.set(module.file, ranges);
     const nuxt = nuxtForFile(ctx, module.file);
     const implicit = implicitImportsEnabled(ctx, module.file);
-    walk(scope, programOf(scope), (call, ancestors) => {
+    walkWithAncestors(programOf(scope), [], (call, ancestors) => {
       if (call.type !== "CallExpression" || !isDefineStoreCall(call, scope, nuxt, implicit)) return;
       ranges.push([call.start, call.end]);
       const definition = readStoreDefinition(call, ancestors);
@@ -401,7 +402,7 @@ export function setupReturn(scope: ScriptScope, setup: FunctionNode): ObjectExpr
   const last = setup.body.body.at(-1);
   if (last?.type !== "ReturnStatement") return undefined;
   let returns = 0;
-  walk(scope, setup.body, (node) => {
+  walk(setup.body, (node) => {
     if (DEFERRED.has(node.type) || node.type === "ClassDeclaration") return false;
     if (node.type === "ReturnStatement") returns++;
   });
@@ -527,8 +528,7 @@ export async function findStoreCalls(
         isComponentSetup(ctx, file, source, fn, parents),
       );
     const uses: Array<{ node: CallExpression; target: SetupStoreUseTarget }> = [];
-    walk(scope, programOf(scope), (node, ancestors) => {
-      const parent = ancestors.at(-1);
+    walk(programOf(scope), (node, parent) => {
       if (parent) parents.set(node, parent);
       if (node.type !== "CallExpression") return;
       const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
@@ -579,7 +579,7 @@ function useTarget(
     definition.parent.type === "ImportDeclaration" &&
     definition.parent.importKind !== "type"
   ) {
-    const binding = definition.node;
+    const binding = scopeNode(definition.node);
     let name: string | undefined;
     if (member && binding.type === "ImportNamespaceSpecifier") name = memberName(callee);
     else if (!member && binding.type === "ImportDefaultSpecifier") name = "default";
@@ -661,22 +661,4 @@ function isComponentSetup(
 
 export function storeRange(ctx: RuleContext, file: string, text: string, node: Node) {
   return ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
-}
-
-// Not core/ast.ts `walk`: this one follows scope-manager's visitor keys, as scope analysis did,
-// and passes the ancestor stack.
-export function walk(
-  scope: ScriptScope,
-  node: Node,
-  visit: (node: Node, ancestors: Node[]) => boolean | void,
-  ancestors: Node[] = [],
-) {
-  if (visit(node, ancestors) === false) return;
-  ancestors.push(node);
-  for (const key of scope.visitorKeys[node.type] ?? []) {
-    const value: unknown = Reflect.get(node, key);
-    for (const child of Array.isArray(value) ? value : [value])
-      if (isNode(child)) walk(scope, child, visit, ancestors);
-  }
-  ancestors.pop();
 }

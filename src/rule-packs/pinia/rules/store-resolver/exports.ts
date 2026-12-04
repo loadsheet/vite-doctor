@@ -1,12 +1,12 @@
 import type { Program, VariableDeclaration } from "oxc-parser";
 import { parseScriptResult } from "../../../../core/internal/script.js";
-import { patternNames, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 import {
   moduleExportName,
-  readStoreId,
-  type LocatedStore,
-  type StoreDefinition,
-} from "../shared.js";
+  patternNames,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../core/ast.js";
+import { readStoreId, type LocatedStore, type StoreDefinition } from "../shared.js";
 import { moduleFile } from "./files.js";
 import type { ResolverState } from "./state.js";
 

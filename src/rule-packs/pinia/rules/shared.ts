@@ -2,19 +2,18 @@ import { relative, resolve } from "pathe";
 import type { NuxtProjectInfo, RuleContext } from "../../../core/index.js";
 import type { ArrowFunctionExpression, Function, Node, Program } from "oxc-parser";
 import { parseScriptResult } from "../../../core/internal/script.js";
-import {
-  parseScriptScope,
-  type ScopeReference,
-  type ScopeVariable,
-  type ScriptScope,
-} from "../../../core/internal/script-scope.js";
+import { parseScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { parseSfcFile, parseVueScriptsResult } from "../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rules that call it declare cacheScope "none".
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
+import { matchesPattern } from "../../../core/internal/auto-import-edges.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import {
   isNode,
+  moduleExportName,
+  scopeNode,
   memberName,
+  walk,
   type NodeOf,
   propertyKey,
   propertyName,
@@ -171,7 +170,7 @@ function analyzeStoreScript(
   if (!program) return { definitions: [], references: new Map() };
   const references = scopeReferences(program, source);
   const definitions: StoreDefinition[] = [];
-  walk(program, [], (node, ancestors) => {
+  walkWithAncestors(program, [], (node, ancestors) => {
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (
@@ -217,7 +216,7 @@ function scopeReferences(program: Program, source: string): Map<number, ScopeRef
 
 function containsJsx(root: Node): boolean {
   let found = false;
-  walk(root, [], (node) => {
+  walk(root, (node) => {
     if (node.type === "JSXElement" || node.type === "JSXFragment") found = true;
     return !found;
   });
@@ -263,7 +262,7 @@ export function resolvedCalleeImport(
     definition.parent.importKind === "type"
   )
     return undefined;
-  const binding = definition.node;
+  const binding = scopeNode(definition.node);
   const name =
     member && binding.type === "ImportNamespaceSpecifier"
       ? memberName(callee, TYPE_AND_PARENS)
@@ -359,16 +358,17 @@ function storeUseTarget(
   if (!variable) return { kind: "auto-import", name };
   if (variable.defs.length !== 1) return undefined;
   const definition = variable.defs[0];
+  const specifier = definition.type === "ImportBinding" ? scopeNode(definition.node) : undefined;
   if (
     definition.type === "ImportBinding" &&
     definition.parent.type === "ImportDeclaration" &&
     definition.parent.importKind !== "type" &&
-    definition.node.type === "ImportSpecifier" &&
-    definition.node.importKind !== "type"
+    specifier?.type === "ImportSpecifier" &&
+    specifier.importKind !== "type"
   )
     return {
       kind: "import",
-      name: moduleExportName(definition.node.imported),
+      name: moduleExportName(specifier.imported),
       source: String(definition.parent.source.value),
     };
   if (definition.type === "Variable" && localStores.has(definition.name.range[0]))
@@ -480,19 +480,6 @@ function readSetup(call: NodeOf<"CallExpression">): FunctionNode | undefined {
   return isFunctionExpression(setup) ? setup : undefined;
 }
 
-/** The variables a declarator, function or import declares. */
-export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable[] {
-  // Boundary: scope-manager types its input as TS-ESTree; it analyzed these oxc nodes.
-  return scope.scopeManager.getDeclaredVariables(node as never);
-}
-
-/** The name an import or export specifier spells: `a` in `{ a }` and in `{ "a" as b }`. */
-export function moduleExportName(
-  node: { type: "Identifier"; name: string } | { type: "Literal"; value: string },
-): string {
-  return node.type === "Literal" ? node.value : node.name;
-}
-
 function readBinding(
   call: NodeOf<"CallExpression">,
   ancestors: readonly Node[],
@@ -514,7 +501,7 @@ function walkSynchronous(
   visit: (node: Node, ancestors: Node[]) => void,
 ) {
   if (!body) return;
-  walk(body, [], (node, ancestors) => {
+  walkWithAncestors(body, [], (node, ancestors) => {
     visit(node, ancestors);
     return (
       !DEFERRED_SCOPES.has(node.type) ||
@@ -602,9 +589,8 @@ function conditionRuntimes(node: Node, truthy: boolean): number {
   return 0;
 }
 
-// Not core/ast.ts `walk`: this one passes the whole ancestor stack and visits children in
-// visitor-key order rather than source order.
-function walk(
+/** Visits `node` and its descendants with the stack of ancestors above each; false skips the children. */
+export function walkWithAncestors(
   node: Node,
   ancestors: Node[],
   visit: (node: Node, ancestors: Node[]) => boolean | void,
@@ -614,8 +600,8 @@ function walk(
   for (const key of getNodeVisitorKeys(node)) {
     const value: unknown = Reflect.get(node, key);
     if (Array.isArray(value)) {
-      for (const child of value) if (isNode(child)) walk(child, ancestors, visit);
-    } else if (isNode(value)) walk(value, ancestors, visit);
+      for (const child of value) if (isNode(child)) walkWithAncestors(child, ancestors, visit);
+    } else if (isNode(value)) walkWithAncestors(value, ancestors, visit);
   }
   ancestors.pop();
 }
@@ -631,14 +617,6 @@ export function isTransformedAppFile(
   if (!transform) return true;
   if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
   return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
-}
-
-function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {
-  try {
-    return new RegExp(pattern.source, pattern.flags).test(file);
-  } catch {
-    return false;
-  }
 }
 
 export function nuxtForFile(ctx: RuleContext, file: string) {
