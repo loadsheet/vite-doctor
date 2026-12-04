@@ -224,7 +224,7 @@ function callVariable(
   return unknown(`the result of \`${variable.name}()\``);
 }
 
-export function callFunction(
+function callFunction(
   state: TracerState,
   fn: FunctionNode,
   args: Argument[],
@@ -261,7 +261,7 @@ export function callFunction(
   }
 }
 
-export function callImport(
+function callImport(
   state: TracerState,
   source: string,
   imported: string,
