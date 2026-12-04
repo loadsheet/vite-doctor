@@ -5,11 +5,11 @@ import {
   isNullish,
   memberName,
   propertyName,
-  type IsGlobal,
   type FunctionNode,
   type Node,
 } from "../../../../../core/ast.js";
 import { bindsName, namedLike } from "./modules.js";
+import { unscoped } from "../shared.js";
 
 export const CALLER_READER = /session|cookie|token|bearer|authoriz|auth|currentUser/i;
 
@@ -87,9 +87,6 @@ export function isMissingSessionUser(node: Node, identity: SessionIdentity): boo
     (isNullish(node.left, unscoped) && isSessionUser(node.right, identity))
   );
 }
-
-// The rule resolves no scopes, so every `undefined` identifier is the global.
-const unscoped: IsGlobal = () => true;
 
 function disjuncts(node: Node): Node[] {
   return node.type === "LogicalExpression" && node.operator === "||"

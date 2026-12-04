@@ -3,7 +3,6 @@ import {
   type Node,
   isFunctionNode,
   isUndefined,
-  type IsGlobal,
   propertyName,
   staticString,
   TYPE_PARENS_CHAIN_AWAIT,
@@ -12,6 +11,7 @@ import {
 import { FETCH_KEY_OPTIONS, type Factory, type ObjectNode, type OptionVerdict } from "./model.js";
 import { completions, guardOf, walkServer } from "./server-walk.js";
 import { property } from "./source.js";
+import { unscoped } from "../shared.js";
 
 interface OptionValue {
   node: Node;
@@ -80,9 +80,6 @@ function readOptions(text: string, node: Node | null | undefined): Map<string, O
   }
   return result;
 }
-
-// The rule resolves no scopes, so every `undefined` identifier is the global.
-const unscoped: IsGlobal = () => true;
 
 function classifyOptions(
   options: Map<string, OptionValue>,
