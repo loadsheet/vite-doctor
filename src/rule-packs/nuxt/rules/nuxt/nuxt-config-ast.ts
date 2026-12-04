@@ -8,6 +8,7 @@ import {
   propertyName,
   TYPE_AND_PARENS,
   unwrapExpression,
+  walk,
   type FunctionNode,
   type Node,
   type NodeOf,
@@ -99,22 +100,12 @@ export function objectExpression(
 
 // Visits what runs while nuxt.config loads: nested functions are visited but not entered, because
 // their bodies run only when something calls them later.
-export function walkWhileLoading(root: unknown, visit: (node: Node) => void) {
-  const step = (node: unknown, nested: boolean) => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const child of node) step(child, true);
-      return;
-    }
-    if (isNode(node)) {
-      visit(node);
-      if (nested && isFunctionNode(node)) return;
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key !== "__doctorParent") step(value, true);
-    }
-  };
-  step(root, false);
+export function walkWhileLoading(root: Node | null | undefined, visit: (node: Node) => void) {
+  if (!root) return;
+  walk(root, (node) => {
+    visit(node);
+    return node === root || !isFunctionNode(node);
+  });
 }
 
 /** Names a function's parameters and body declare; `fn` is a node whose type is in FUNCTION_TYPES. */
