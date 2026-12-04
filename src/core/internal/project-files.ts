@@ -38,7 +38,7 @@ export class ProjectFileWalk {
       while (index >= this.#entries.length) {
         if (!this.#readNext()) return;
       }
-      yield this.#entries[index]!;
+      yield this.#entries[index];
     }
   }
 
@@ -132,7 +132,7 @@ export async function selectProjectFiles(
     : [];
   if (walked.length) {
     const key = memo && walkSelectionKey(walk.root, entries, walked, exclude);
-    const remembered = key ? memo!.selected(key) : undefined;
+    const remembered = key ? memo.selected(key) : undefined;
     if (remembered) for (const file of remembered) files.add(file);
     else {
       const matchers = walked.map((pattern) => createGlobMatcher(pattern));
@@ -143,7 +143,7 @@ export async function selectProjectFiles(
         if (isExcluded(entry.path)) continue;
         files.add(resolve(walk.root, entry.path));
       }
-      if (key) memo!.rememberSelected(key, [...files]);
+      if (key) memo.rememberSelected(key, [...files]);
     }
   }
   for (const pattern of include) {
@@ -268,7 +268,7 @@ function expandBraces(pattern: string): string[] | undefined {
   const bounds = [open, ...commas, close];
   const expansions: string[] = [];
   for (let index = 0; index < bounds.length - 1; index++) {
-    const part = pattern.slice(bounds[index]! + 1, bounds[index + 1]);
+    const part = pattern.slice(bounds[index] + 1, bounds[index + 1]);
     const expanded = expandBraces(head + part + tail);
     if (!expanded) return undefined;
     expansions.push(...expanded);

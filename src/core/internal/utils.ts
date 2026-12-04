@@ -1,8 +1,19 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
 
 export const VERSION = "0.0.0";
 export const DEFAULT_WEIGHTS = { blocker: 15, error: 8, warn: 3, info: 1 };
+
+/** A JSON file's content, or `null` when it is missing or invalid. */
+export function readJson<T>(file: string): T | null {
+  try {
+    // JSON.parse returns any; the caller names the shape it expects the file to have.
+    return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
 
 export function sha256(input: string): string {
   return createHash("sha256").update(input).digest("hex");

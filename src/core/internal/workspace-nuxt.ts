@@ -30,7 +30,7 @@ export function workspaceProjectView(project: ProjectInfo, packageRoot: string):
   const view = new Proxy(project, {
     get(target, key, receiver) {
       return Object.hasOwn(overrides, key)
-        ? overrides[key as keyof ProjectInfo]
+        ? Reflect.get(overrides, key)
         : Reflect.get(target, key, receiver);
     },
     has(target, key) {
@@ -45,7 +45,7 @@ export function workspaceProjectView(project: ProjectInfo, packageRoot: string):
         configurable: true,
         enumerable: true,
         writable: false,
-        value: overrides[key as keyof ProjectInfo],
+        value: Reflect.get(overrides, key),
       };
     },
   });

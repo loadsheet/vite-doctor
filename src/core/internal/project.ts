@@ -7,7 +7,7 @@ import type {
   NuxtDoctorManifest,
   NuxtProjectInfo,
   ProjectInfo,
-  ProjectLanguage,
+  RuntimeTarget,
   WorkspaceNuxtInventory,
   WorkspacePackage,
 } from "../primitives.js";
@@ -22,25 +22,28 @@ import {
 } from "./workspace-packages.js";
 import { createNuxtProjectInventory, normalizeNuxtModuleSources } from "./nuxt-inventory.js";
 import { detectNuxtModuleDefinitions } from "./nuxt-module-inventory.js";
-import type { RuntimeTarget } from "../primitives.js";
-import { ProjectFileWalk, rememberProjectFileWalk, type ProjectEntry } from "./project-files.js";
+import { ProjectFileWalk, rememberProjectFileWalk } from "./project-files.js";
 import { loadTypeScript } from "./lazy-parsers.js";
 import { pascalCase } from "./component-facts.js";
+import { isRecord, readJson } from "./utils.js";
 import {
   applyRuntimeTarget,
-  autoRegisteredNuxtLayers,
   isNuxtManifestCurrent,
+  resolveNuxtCompatibility,
+  resolveRuntimeGraph,
+} from "./runtime-graph.js";
+import {
+  autoRegisteredNuxtLayers,
+  type NuxtConfigCache,
   nuxtConfigMayRegisterAutoImport,
   readNuxtConfigBuiltinImports,
   readNuxtConfigExperimentalBoolean,
   readNuxtConfigGranularCachedData,
-  readNuxtConfigImportResolver,
   readNuxtConfigHydrationSsr,
+  readNuxtConfigImportResolver,
   readNuxtConfigSsr,
-  resolveNuxtCompatibility,
-  resolveRuntimeGraph,
-  type NuxtConfigCache,
-} from "./runtime-graph.js";
+} from "./nuxt-config.js";
+import { detectProjectSource } from "./project-source.js";
 
 export async function detectProject(
   root: string,
@@ -56,7 +59,7 @@ export async function detectProject(
     peerDependencies?: Record<string, string>;
     exports?: unknown;
   }>(join(root, "package.json"));
-  const deps = {
+  const deps: Partial<Record<string, string>> = {
     ...packageJson?.dependencies,
     ...packageJson?.optionalDependencies,
     ...packageJson?.devDependencies,
@@ -125,7 +128,7 @@ export async function detectProject(
             ),
         )
       : [];
-  if (requested !== "auto") workspacePackages[0]!.framework = requested;
+  if (requested !== "auto") workspacePackages[0].framework = requested;
   const nuxtRenders = new Map(
     [...(owner ? [owner] : []), ...workspaceNuxt].map((item) => [item.root, item.nuxt.ssr]),
   );
@@ -143,7 +146,7 @@ export async function detectProject(
     root: resolve(root),
     framework,
     ...(requested !== "auto" ? { requestedFramework: requested } : {}),
-    ssr: ssr && owner?.nuxt?.ssr !== false,
+    ssr: ssr && owner?.nuxt.ssr !== false,
     vueVersion: runtime.graph.packages.vue?.version ?? cleanVersion(vueVersion),
     nuxtVersion: owner?.nuxtVersion,
     isMonorepo,
@@ -219,175 +222,6 @@ async function detectNuxtInventory(
   };
 }
 
-const LANGUAGE_SOURCE = /\.(?:vue|ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-
-// Matches `fs.glob("**/*.{vue,ts,...}")` with node_modules, dist, coverage, generated, and dot
-// directories excluded, which is exactly what the shared walk skips.
-async function detectProjectSource(
-  walk: ProjectFileWalk,
-  hasTsconfig: boolean,
-): Promise<ProjectLanguage[]> {
-  let hasTypeScript = hasTsconfig;
-  let hasJavaScript = false;
-  for (const entry of walk.entries()) {
-    for (const path of languageSources(walk, entry)) {
-      if (/\.(?:ts|tsx|mts|cts)$/.test(path)) hasTypeScript = true;
-      if (/\.(?:js|jsx|mjs|cjs)$/.test(path)) hasJavaScript = true;
-      if (path.endsWith(".vue")) {
-        const languages = await detectVueScriptLanguages(walk.root, path);
-        hasTypeScript ||= languages.includes("typescript");
-        hasJavaScript ||= languages.includes("javascript");
-      }
-    }
-    if (hasTypeScript && hasJavaScript) break;
-  }
-  return [
-    ...(hasTypeScript ? (["typescript"] as const) : []),
-    ...(hasJavaScript ? (["javascript"] as const) : []),
-  ];
-}
-
-// `fs.glob` steps one level into a symlinked directory whose name matches the last segment.
-function languageSources(walk: ProjectFileWalk, entry: ProjectEntry): string[] {
-  if (!LANGUAGE_SOURCE.test(entry.name)) return [];
-  if (entry.kind !== "symlinked-directory") return [entry.path];
-  return [
-    entry.path,
-    ...walk
-      .children(entry.path)
-      .filter((name) => LANGUAGE_SOURCE.test(name))
-      .map((name) => `${entry.path}/${name}`),
-  ];
-}
-
-async function detectVueScriptLanguages(root: string, file: string): Promise<ProjectLanguage[]> {
-  try {
-    let hasTypeScript = false;
-    let hasJavaScript = false;
-    const source = readFileSync(join(root, file), "utf8");
-    const { parse } = await import("@vue/compiler-sfc");
-    const { descriptor, errors } = parse(source, { filename: file, sourceMap: false });
-    for (const block of [descriptor.script, descriptor.scriptSetup]) {
-      if (!block) continue;
-      const lang = (block.lang ?? "js").toLowerCase();
-      if (lang === "ts" || lang === "tsx") hasTypeScript = true;
-      if (lang === "js" || lang === "jsx") hasJavaScript = true;
-    }
-    if (errors.length && !hasTypeScript && !hasJavaScript) {
-      for (const lang of recoverVueScriptLanguages(source)) {
-        if (lang === "typescript") hasTypeScript = true;
-        if (lang === "javascript") hasJavaScript = true;
-      }
-    }
-    return [
-      ...(hasTypeScript ? (["typescript"] as const) : []),
-      ...(hasJavaScript ? (["javascript"] as const) : []),
-    ];
-  } catch {
-    return [];
-  }
-}
-
-function recoverVueScriptLanguages(source: string): ProjectLanguage[] {
-  const languages = new Set<ProjectLanguage>();
-  let quote = "";
-  for (let index = 0; index < source.length; index++) {
-    if (source.startsWith("<!--", index)) {
-      const end = source.indexOf("-->", index + 4);
-      index = end === -1 ? source.length : end + 2;
-      continue;
-    }
-    if (source[index] === "<" && /^<script(?:\s|>)/i.test(source.slice(index))) {
-      let cursor = index + 1;
-      let attributeQuote = "";
-      for (; cursor < source.length; cursor++) {
-        const character = source[cursor];
-        if (attributeQuote) {
-          if (character === attributeQuote) attributeQuote = "";
-        } else if (character === '"' || character === "'") {
-          attributeQuote = character;
-        } else if (character === ">") {
-          break;
-        }
-      }
-      const attributes = source.slice(index + 7, cursor);
-      const langMatch = attributes.match(/\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))/i);
-      const lang = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3] ?? "js").toLowerCase();
-      if (lang === "ts" || lang === "tsx") languages.add("typescript");
-      if (lang === "js" || lang === "jsx") languages.add("javascript");
-      const close = source.indexOf("</script", cursor + 1);
-      index = close === -1 ? cursor : close + 8;
-      quote = "";
-      continue;
-    }
-    if (source[index] === "<" && /^<template(?:\s|>)/i.test(source.slice(index))) {
-      index = skipVueTemplate(source, index) - 1;
-      continue;
-    }
-    if (quote) {
-      if (source[index] === quote) quote = "";
-      continue;
-    }
-    if (source[index] === '"' || source[index] === "'") {
-      quote = source[index];
-      continue;
-    }
-    const customBlock = source.slice(index).match(/^<([A-Za-z][\w-]*)(?:\s[^>]*)?>/);
-    if (
-      customBlock &&
-      !/^(?:template|script|div|p|span|section|main|header|footer|component)$/i.test(customBlock[1])
-    ) {
-      const contentStart = index + customBlock[0].length;
-      const close = new RegExp(`</${customBlock[1]}\\s*>`, "i").exec(source.slice(contentStart));
-      index = close ? contentStart + close.index + close[0].length - 1 : source.length;
-      continue;
-    }
-  }
-  return [...languages];
-}
-
-function skipVueTemplate(source: string, start: number): number {
-  let depth = 0;
-  for (let index = start; index < source.length; index++) {
-    if (source.startsWith("<!--", index)) {
-      const end = source.indexOf("-->", index + 4);
-      if (end === -1) return source.length;
-      index = end + 2;
-      continue;
-    }
-    if (source[index] !== "<") continue;
-    const tag = source.slice(index).match(/^<(\/?)([A-Za-z][\w-]*)(?=[\s/>])/);
-    if (!tag) continue;
-    let cursor = index + tag[0].length;
-    let quote = "";
-    for (; cursor < source.length; cursor++) {
-      const character = source[cursor];
-      if (quote) {
-        if (character === quote) quote = "";
-      } else if (character === '"' || character === "'") {
-        quote = character;
-      } else if (character === ">") {
-        break;
-      }
-    }
-    if (cursor === source.length) return source.length;
-    const name = tag[2].toLowerCase();
-    const closing = tag[1] === "/";
-    const selfClosing = source[cursor - 1] === "/";
-    if (name === "template") {
-      if (closing) depth--;
-      else if (!selfClosing) depth++;
-      if (depth === 0) return cursor + 1;
-    } else if (!closing && !selfClosing && (name === "script" || name === "style")) {
-      const close = new RegExp(`</${name}\\s*>`, "i").exec(source.slice(cursor + 1));
-      if (!close) return source.length;
-      cursor += close.index + close[0].length;
-    }
-    index = cursor;
-  }
-  return source.length;
-}
-
 interface NuxtRunFacts {
   manifest: NuxtDoctorManifest | null;
   manifestPath?: string;
@@ -420,6 +254,7 @@ async function detectNuxt(
   const configSsr =
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
   const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
+  // The Nuxt module writes AutoImportEntry rows; the manifest type leaves them unknown.
   const autoImportEntries = (manifest?.autoImports ??
     coreAutoImports(builtinImports?.includeWrappers ?? false)) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
@@ -454,12 +289,14 @@ async function detectNuxt(
     autoImportsAuthoritative: manifest?.autoImportEnabled !== undefined && manifestCurrent,
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
+    // Written by the Nuxt module as AutoImportEntry rows, like autoImports.
     runtimeAutoImportEntries: manifest?.runtimeAutoImports as AutoImportEntry[] | undefined,
     runtimeAutoImportHasResolver: manifestCurrent ? manifest?.autoImportHasResolver : undefined,
     nitroAutoImports: manifest
       ? {
           enabled: manifest.nitroAutoImportEnabled !== false,
           authoritative: manifestCurrent && manifest.nitroAutoImports !== undefined,
+          // Written by the Nuxt module as AutoImportEntry rows, like autoImports.
           entries: manifest.nitroAutoImports as AutoImportEntry[] | undefined,
           scanDirs: manifest.nitroScanDirs?.map((dir) => resolve(root, dir)),
           plugins: manifest.nitroPlugins?.map((file) => resolve(root, file)),
@@ -541,8 +378,8 @@ function nuxtComponents(
   const registry: NuxtProjectInfo["components"] = new Map();
   const ambiguous = new Set<string>();
   for (const component of components ?? []) {
-    if (typeof component !== "object" || !component) continue;
-    const { name, file, mode, global } = component as Record<string, unknown>;
+    if (!isRecord(component)) continue;
+    const { name, file, mode, global } = component;
     if (typeof name !== "string" || typeof file !== "string") continue;
     const key = pascalCase(name);
     const entry = registry.get(key);
@@ -711,8 +548,7 @@ function registersDoctorModuleInConfig(config: string | null): boolean {
       return value.elements.some((element) =>
         ts.isSpreadElement(element)
           ? hasDoctorModule(element.expression, scope)
-          : element.kind !== ts.SyntaxKind.OmittedExpression &&
-            hasDoctorModule(element as Expr, scope),
+          : element.kind !== ts.SyntaxKind.OmittedExpression && hasDoctorModule(element, scope),
       );
     }
     return false;
@@ -778,14 +614,6 @@ function registersDoctorModuleInConfig(config: string | null): boolean {
   return false;
 }
 
-function readJson<T>(file: string): T | null {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return null;
-  }
-}
-
 function readNuxtConfigText(root: string): { primary: string | null; anyFormat: string | null } {
   const primary =
     readFileSyncIfExists(join(root, "nuxt.config.ts")) ??
@@ -810,7 +638,7 @@ function readNuxtImportsDirs(config: string | null): string[] {
   const importsBlock = config?.match(/\bimports\s*:\s*\{[\s\S]*?\n\s*\}/)?.[0];
   const dirsBlock = importsBlock?.match(/\bdirs\s*:\s*\[([\s\S]*?)\]/)?.[1];
   if (!dirsBlock) return [];
-  return [...dirsBlock.matchAll(/["'`]([^"'`]+)["'`]/g)].map((match) => match[1]!).filter(Boolean);
+  return [...dirsBlock.matchAll(/["'`]([^"'`]+)["'`]/g)].map((match) => match[1]).filter(Boolean);
 }
 
 const SERVER_DIRECTORIES = ["api", "routes", "middleware", "plugins"] as const;

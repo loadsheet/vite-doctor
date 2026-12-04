@@ -1,6 +1,6 @@
 import { isAbsolute, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { autoRegisteredNuxtLayers } from "../../../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../../../core/internal/nuxt-config.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
 import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { NUXT_CONFIG_FILES, inferNuxtAppSourceDirectory } from "./app-source-directory.js";

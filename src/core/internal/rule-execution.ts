@@ -31,12 +31,12 @@ import { nuxtInventoryOwner, owningWorkspacePackage } from "./workspace-packages
 import { collectAutoImportEdges } from "./auto-import-edges.js";
 import {
   buildWorkspaceGraph,
-  createGraphIndex,
   importGraphInventory,
   runDuplicationRules,
   runHealthRules,
   runStructuralGraphRules,
 } from "./workspace-graph.js";
+import { createGraphIndex } from "./workspace-graph-index.js";
 import { createDiagnosticFingerprint, normalizeDiagnostic, sourceTextFor } from "./diagnostics.js";
 import {
   analyzesTestFiles,

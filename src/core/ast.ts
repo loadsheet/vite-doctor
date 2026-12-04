@@ -282,3 +282,10 @@ export function acquireScope(scope: ScriptScope, node: Node, inner = false) {
   // Boundary: scope-manager types its input as TS-ESTree; it analyzed these same oxc nodes.
   return scope.scopeManager.acquire(node as never, inner);
 }
+
+/** The value of a literal: `"a"`, `1`, `true` or `null`. Any other node gives `undefined`. */
+export function literalValueOf(
+  node: Node | null | undefined,
+): NodeOf<"Literal">["value"] | undefined {
+  return node?.type === "Literal" ? node.value : undefined;
+}

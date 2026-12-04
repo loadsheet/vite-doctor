@@ -1,6 +1,7 @@
 import { join, relative } from "pathe";
+import { literalValueOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import { readExportedNuxtOption } from "../../../../core/internal/nuxt-config.js";
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 
 const defaultTemplatePath = /^components\/(?:OgImage|OgImageTemplate|OgImageCommunity|og-image)\//;
@@ -70,12 +71,13 @@ function readDefaultRegistration(ctx: RuleContext, root: string): DefaultRegistr
           (entry.value === "nuxt-og-image" || entry.value === "@nuxtjs/seo"),
       ) &&
       (ogImage === undefined || ogImage?.type === "ObjectExpression") &&
-      (enabled === undefined || enabled?.value === true) &&
+      (enabled === undefined || literalValueOf(enabled) === true) &&
       read("ogImage", "componentDirs") === undefined &&
-      (ssr === undefined || ssr?.value === true);
+      (ssr === undefined || literalValueOf(ssr) === true);
     if (!active) return false;
-    if (islands?.value === false) return "renderer-only";
-    return islands === undefined || islands?.value === true || islands?.value === "auto"
+    const islandsValue = literalValueOf(islands);
+    if (islandsValue === false) return "renderer-only";
+    return islands === undefined || islandsValue === true || islandsValue === "auto"
       ? "all"
       : false;
   }

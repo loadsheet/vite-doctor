@@ -86,6 +86,40 @@ test("an h3-only package activates the h3 Rule Pack and its v2 Rules", async () 
   );
 });
 
+test("an explicitly absent runtime from a Project Inventory contributor is not reported", async () => {
+  await withFixture(
+    {
+      "package.json": JSON.stringify({ dependencies: { vue: "3.5.35" } }),
+      "node_modules/vue/package.json": manifest("vue", "3.5.35"),
+      "src/App.vue": "<template><div /></template>",
+    },
+    async (root) => {
+      const result = await runDoctor({
+        root,
+        cache: false,
+        extensions: [
+          defineDoctorExtension({
+            name: "clear-vue-runtime",
+            setup(api) {
+              api.registerProjectInventoryContributor({
+                name: "clear-vue-runtime",
+                contribute(project) {
+                  expect(project.runtimeGraph?.packages.vue?.state).toBe("resolved");
+                  if (project.runtimeGraph) project.runtimeGraph.packages.vue = undefined;
+                  return {};
+                },
+              });
+            },
+          }),
+        ],
+      });
+
+      expect(result.workspacePackages).toHaveLength(1);
+      expect(result.workspacePackages?.[0]?.runtimes?.vue).toBeUndefined();
+    },
+  );
+});
+
 test("only the workspace package that declares h3 activates the h3 Rule Pack", async () => {
   await withFixture(
     {

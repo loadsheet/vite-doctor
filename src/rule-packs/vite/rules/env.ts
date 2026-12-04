@@ -1,7 +1,7 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
-import { autoRegisteredNuxtLayers } from "../../../core/internal/runtime-graph.js";
+import { autoRegisteredNuxtLayers } from "../../../core/internal/nuxt-config.js";
 import {
   analyzeScript,
   fileScriptScope,
