@@ -2,9 +2,12 @@ import { fileScriptScope, type ScopeReference } from "../../../../core/internal/
 import {
   hasNode,
   isFunctionNode,
+  isUndefined,
+  memberName,
   scopeNode,
+  TYPE_PARENS_CHAIN,
+  type IsGlobal,
   type Node,
-  type NodeOf,
 } from "../../../../core/ast.js";
 import { getStaticString, propertyKeyName, unwrapExpression } from "./async-data.js";
 import { createRule, isNewDate, report } from "./shared.js";
@@ -55,16 +58,12 @@ export const requireStableAsyncDataKey = createRule({
       }
       return value;
     };
-    const isUndefined = (value: Node | null) =>
-      (value?.type === "UnaryExpression" && value.operator === "void") ||
-      (value?.type === "Identifier" &&
-        value.name === "undefined" &&
-        references?.get(value.start)?.resolved === null);
+    const isGlobal: IsGlobal = (identifier) => references?.get(identifier.start)?.resolved === null;
 
     const isFallback = (value: Node | null) =>
       (value?.type === "Literal" && !("regex" in value) && !value.value) ||
       (value?.type === "TemplateLiteral" && getStaticString(value) === "") ||
-      isUndefined(value);
+      isUndefined(value, isGlobal);
 
     return {
       CallExpression(node) {
@@ -78,7 +77,8 @@ export const requireStableAsyncDataKey = createRule({
         let generated = false;
         if (fetch) {
           const options = resolve(second, true);
-          const option = !second || isUndefined(options) ? undefined : fetchKeyOption(options);
+          const option =
+            !second || isUndefined(options, isGlobal) ? undefined : fetchKeyOption(options);
           key = returnedValue(resolve(option));
           if (option === undefined || isFallback(resolve(key))) {
             const request = returnedValue(firstValue);
@@ -88,7 +88,7 @@ export const requireStableAsyncDataKey = createRule({
         } else if (isFunctionNode(firstValue)) {
           const handler = resolve(second);
           if (isFunctionNode(handler)) key = returnedValue(firstValue);
-          else if (!second || isUndefined(handler) || isNonFunction(handler)) {
+          else if (!second || isUndefined(handler, isGlobal) || isNonFunction(handler)) {
             key = null;
             generated = true;
           } else return;
@@ -180,7 +180,7 @@ function isUnstableValue(node: Node): boolean {
     const callee = unwrapExpression(node.callee);
     if (callee?.type === "Identifier" && callee.name === "randomUUID") return true;
     if (callee?.type === "MemberExpression") {
-      const member = memberName(callee);
+      const member = memberName(callee, TYPE_PARENS_CHAIN);
       const object = builtinReceiverName(callee.object);
       if (
         (object === "Math" && member === "random") ||
@@ -193,16 +193,12 @@ function isUnstableValue(node: Node): boolean {
   return false;
 }
 
-function memberName(node: NodeOf<"MemberExpression">): string | null {
-  return node.computed ? getStaticString(node.property) : node.property.name;
-}
-
 function builtinReceiverName(node: Node): string | null {
   const receiver = unwrapExpression(node);
   if (receiver?.type === "Identifier") return receiver.name;
   if (receiver?.type !== "MemberExpression") return null;
   const object = unwrapExpression(receiver.object);
   return object?.type === "Identifier" && object.name === "globalThis"
-    ? memberName(receiver)
+    ? (memberName(receiver, TYPE_PARENS_CHAIN) ?? null)
     : null;
 }

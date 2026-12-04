@@ -1,8 +1,14 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
-import { isNodeOf, type Node, type NodeOf, parentOf } from "../../../../core/ast.js";
-import { memberKeyValue, propertyKeyValue } from "./execution-evidence/bindings.js";
+import {
+  isNodeOf,
+  memberName,
+  parentOf,
+  propertyName,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 const CALLBACKS = new Map([
   ["useRafFn", 0],
@@ -116,7 +122,7 @@ function autoImport(state: CallbackScan, name: string) {
   if (entry && !entry.type && vueUseSource(entry.from)) return entry.name;
 }
 
-function calleeName(state: CallbackScan, callee: Node) {
+function vueUseName(state: CallbackScan, callee: Node) {
   const { ctx, local } = state;
   if (callee.type !== "Identifier") return;
   const binding = local.binding(callee);
@@ -152,7 +158,7 @@ function timerStaysClient(
   const use = parentOf(call);
   if (use?.type === "ExpressionStatement") return true;
   if (use?.type === "MemberExpression" && use.object === call) {
-    return isSafe(propertyKey(use)) || (propertyKey(use) === start && guardedCall(state, use));
+    return isSafe(memberName(use)) || (memberName(use) === start && guardedCall(state, use));
   }
   if (use?.type !== "VariableDeclarator" || use.init !== call) return false;
   const declaration = parentOf(use);
@@ -168,8 +174,7 @@ function timerStaysClient(
       return (
         member?.type === "MemberExpression" &&
         member.object === ref &&
-        (isSafe(propertyKey(member)) ||
-          (propertyKey(member) === start && guardedCall(state, member)))
+        (isSafe(memberName(member)) || (memberName(member) === start && guardedCall(state, member)))
       );
     });
   }
@@ -177,7 +182,7 @@ function timerStaysClient(
     use.id.type === "ObjectPattern" &&
     use.id.properties.every((property) => {
       if (property.type !== "Property" || property.value.type !== "Identifier") return false;
-      const key = propertyKey(property);
+      const key = propertyName(property);
       return (
         isSafe(key) ||
         (key === start && references(state, property.value, (ref) => guardedCall(state, ref)))
@@ -190,7 +195,7 @@ function clientCallbackIndex(state: CallbackScan, call: NodeOf<"CallExpression">
   const { callCache } = state;
   const cached = callCache.get(call);
   if (cached !== undefined) return cached;
-  const name = calleeName(state, call.callee);
+  const name = vueUseName(state, call.callee);
   let index = name === undefined ? -1 : (CALLBACKS.get(name) ?? -1);
   if (name === "useTimeoutFn" && !timerStaysClient(state, call, "start", TIMEOUT_SAFE_CONTROLS))
     index = -1;
@@ -205,7 +210,7 @@ function clientCallbackIndex(state: CallbackScan, call: NodeOf<"CallExpression">
           (property) =>
             property.type !== "Property" ||
             (property.computed && property.key.type !== "Literal") ||
-            propertyKey(property) === "window",
+            propertyName(property) === "window",
         ))
     )
       index = -1;
@@ -277,9 +282,4 @@ function vueUseSource(source: string): boolean {
   return /^(?:@vueuse\/(?:core|shared)(?:\/|$))|(?:^|\/)node_modules\/@vueuse\/(?:core|shared)\//.test(
     source.replace(/\\/g, "/"),
   );
-}
-
-function propertyKey(node: NodeOf<"MemberExpression" | "Property">): string | undefined {
-  const key = node.type === "MemberExpression" ? memberKeyValue(node) : propertyKeyValue(node);
-  return typeof key === "string" ? key : undefined;
 }

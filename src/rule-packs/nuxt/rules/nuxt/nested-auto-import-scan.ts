@@ -3,7 +3,13 @@ import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import picomatch from "picomatch";
 import { normalizeScanDirs } from "unimport";
 import type { RuleContext } from "../../../../core/index.js";
-import { defaultExportOf, isNodeOf, propertyName, type Node } from "../../../../core/ast.js";
+import {
+  defaultExportOf,
+  isNodeOf,
+  propertyName,
+  staticString,
+  type Node,
+} from "../../../../core/ast.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import type { NuxtAppSource } from "./file-classification.js";
 
@@ -162,7 +168,7 @@ function commentMarkers(node: Node | undefined): string[] | undefined {
   const markers = property(node, "commentsDisable");
   if (markers?.type !== "ArrayExpression") return undefined;
   return markers.elements.flatMap((entry) => {
-    const value = stringValue(entry);
+    const value = staticString(entry);
     return value === undefined ? [] : [value];
   });
 }
@@ -173,7 +179,7 @@ function nitroPatterns(root: string, node: Node | undefined) {
   return entries.flatMap((entry): Array<RegexPattern | { glob: string }> => {
     const regex = regexPattern(entry);
     if (regex.length) return regex;
-    const glob = stringValue(entry);
+    const glob = staticString(entry);
     if (glob === undefined) return [];
     return [{ glob: isAbsolute(glob) || glob.startsWith("**") ? glob : join(root, glob) }];
   });
@@ -243,14 +249,10 @@ function literal(setting: Setting) {
   return setting?.type === "Literal" ? setting.value : undefined;
 }
 
-function stringValue(node: Node | null): string | undefined {
-  return node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
-}
-
 function strings(node: Node | undefined): string[] {
   if (node?.type !== "ArrayExpression") return [];
   return node.elements.flatMap((entry) => {
-    const value = stringValue(entry);
+    const value = staticString(entry);
     return value ? [value] : [];
   });
 }

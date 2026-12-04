@@ -1,7 +1,13 @@
 import type { FunctionBody, ObjectProperty } from "oxc-parser";
 import { createRule, report } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
-import { unwrapExpression, type Node, type NodeOf, type WrapperSet } from "../../../../core/ast.js";
+import {
+  propertyKeyOrIndex,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+  type WrapperSet,
+} from "../../../../core/ast.js";
 
 /** Type syntax and parentheses, without `<T>x` assertions. */
 const PAYLOAD_WRAPPERS: WrapperSet = new Set([
@@ -46,12 +52,8 @@ export const noNonSerializableUseState = createRule({
   },
 });
 
-function unwrap<T extends Node | null | undefined>(node: T) {
-  return unwrapExpression(node, PAYLOAD_WRAPPERS);
-}
-
 function hasNonSerializableUseStateValue(value: Node): boolean {
-  const node = unwrap(value);
+  const node = unwrapExpression(value, PAYLOAD_WRAPPERS);
   if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
     return node.body?.type === "BlockStatement"
       ? returnedValue(node.body).unsupported
@@ -126,7 +128,7 @@ function mayThrowBeforeTermination(node: Node | null | undefined): boolean {
 }
 
 function mayThrowExpression(value: Node | null | undefined, invokeGetters = false): boolean {
-  const node = unwrap(value);
+  const node = unwrapExpression(value, PAYLOAD_WRAPPERS);
   if (!node) return false;
   if (
     ["Literal", "Identifier", "ArrowFunctionExpression", "FunctionExpression"].includes(node.type)
@@ -148,7 +150,7 @@ function mayThrowExpression(value: Node | null | undefined, invokeGetters = fals
 }
 
 function hasUnsupportedPayloadValue(value: Node | null | undefined): boolean {
-  const node = unwrap(value);
+  const node = unwrapExpression(value, PAYLOAD_WRAPPERS);
   if (!node) return false;
   if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") return true;
   if (node.type === "ConditionalExpression") {
@@ -178,13 +180,13 @@ function payloadProperties(node: NodeOf<"ObjectExpression">): Map<unknown, Paylo
   const properties = new Map<unknown, PayloadProperty>();
   for (const property of node.properties) {
     if (property.type === "SpreadElement") {
-      const spread = unwrap(property.argument);
+      const spread = unwrapExpression(property.argument, PAYLOAD_WRAPPERS);
       if (spread.type === "ObjectExpression")
         for (const [key, value] of payloadProperties(spread))
           properties.set(key, { ...value, kind: "init" });
       continue;
     }
-    const key = propertyKey(property);
+    const key = propertyKeyOrIndex(property.key, property.computed) ?? property;
     if (property.kind === "set" && properties.get(key)?.kind === "get") continue;
     properties.set(key, {
       kind: property.kind,
@@ -199,25 +201,19 @@ function payloadProperties(node: NodeOf<"ObjectExpression">): Map<unknown, Paylo
   return properties;
 }
 
-function propertyKey(property: ObjectProperty): unknown {
-  if (!property.computed && property.key.type === "Identifier") return property.key.name;
-  if (property.key.type === "Literal") return String(property.key.value);
-  return property;
-}
-
 /** The body of a getter, whose value is always a function expression. */
 function getterBody(property: ObjectProperty): FunctionBody | null | undefined {
   return property.value.type === "FunctionExpression" ? property.value.body : undefined;
 }
 
 function hasUnsupportedMapValue(value: Node | null | undefined): boolean {
-  const node = unwrap(value);
+  const node = unwrapExpression(value, PAYLOAD_WRAPPERS);
   if (node?.type !== "ArrayExpression") return false;
   const entries = new Map<unknown, boolean>();
   for (const element of node.elements) {
-    const entry = unwrap(element);
+    const entry = unwrapExpression(element, PAYLOAD_WRAPPERS);
     if (entry?.type !== "ArrayExpression") continue;
-    const key = unwrap(entry.elements.at(0));
+    const key = unwrapExpression(entry.elements.at(0), PAYLOAD_WRAPPERS);
     entries.set(
       key?.type === "Literal" ? key.value : entry,
       hasUnsupportedPayloadValue(key) || hasUnsupportedPayloadValue(entry.elements.at(1)),

@@ -18,7 +18,7 @@ import { diagnostics } from "../../diagnostics.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
-import { isFunctionNode, parentOf, type Node } from "../../../../core/ast.js";
+import { isFunctionNode, parentOf, staticString, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/state/no-diverging-usestate-init";
 const NUXT_SOURCE_RE = /^(?:#app|nuxt\/app|nuxt)$/;
@@ -140,7 +140,7 @@ async function collectStateInits(ctx: RuleContext): Promise<StateInit[]> {
         )
           continue;
         const init = call.arguments.at(1);
-        const key = literalKey(call.arguments.at(0));
+        const key = staticString(call.arguments.at(0));
         if (key === undefined || !init || init.type === "SpreadElement") continue;
         if (init.type === "Identifier" && init.name === "undefined") continue;
         inits.push({
@@ -271,12 +271,6 @@ export function nuxtStateInitializer(ctx: RuleContext, node: Node) {
           !ctx.helpers.hasLocalBinding(callee) &&
           isNuxtAutoImport(callee.name, nuxt);
   if (isNuxtState) return initializer;
-}
-
-function literalKey(node: Node | undefined): string | undefined {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis.at(0)?.value.cooked ?? undefined;
 }
 
 function initializerShape(node: Node): string {
