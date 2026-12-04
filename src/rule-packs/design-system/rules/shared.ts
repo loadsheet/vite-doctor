@@ -55,7 +55,7 @@ interface FileRun {
   templates: Record<string, string>;
   bomOffset: number;
   nuxtUi: ReturnType<typeof nuxtUiColors>;
-  classEvidence: ReadonlySet<string> | undefined;
+  classEvidence: ReadonlySet<string> | null | undefined;
   /** A mask's colors set its luminance, which is never painted. */
   masks: SourceSpan[];
   layers: PackageLayers | undefined;
@@ -98,6 +98,13 @@ export function createDesignSystemRule(options: DesignSystemRuleOptions): Doctor
       const linted = await lintShadcnRule(ctx, ruleName(options.id));
       if (!linted.length && !styleColors.length) return;
       const run = await fileRun(ctx, options, nuxtUi, linted.length > 0);
+      if (run.classEvidence === null) {
+        addEvidenceGap(
+          ctx,
+          "Doctor could not confirm the Slidev deck entrypoints from package scripts, so it did not check for unknown classes.",
+        );
+        return;
+      }
       const read =
         options.rule === "no-arbitrary-values"
           ? linted.map((message) => rescaled(ctx, run.version, message, run.templates))

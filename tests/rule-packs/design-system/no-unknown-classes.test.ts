@@ -353,6 +353,10 @@ test.each([
   "pnpm exec slidev -o false talks/keynote.md --port=3031",
   "slidev build 'talks/keynote.md' --out dist",
   "slidev build talks/keynote.md -o dist",
+  "slidev build talks/keynote.md --download",
+  "slidev build -d talks/keynote.md --range 1,4-5,6",
+  "slidev --remote=secret talks/keynote.md",
+  "slidev export --theme seriph talks/keynote.md",
   'slidev build --out="dist folder" talks/keynote.md talks/workshop/intro.md',
   "slidev export talks/keynote.md talks/workshop/intro.md",
   "slidev export --range 1,4-5,6 talks/keynote.md talks/workshop/intro.md",
@@ -407,8 +411,9 @@ test.each([
   "slidev --open $DECK",
   "slidev talks/keynote.md && echo done",
   "slidev\necho talks/keynote.md",
-])("does not infer Slidev stylesheet evidence for %s", async (script) => {
-  const { diagnostics } = await diagnose(
+  "slidev talks/missing.md",
+])("reports an evidence gap instead of unknown classes for %s", async (script) => {
+  const { diagnostics, project } = await diagnose(
     {
       "package.json": JSON.stringify({
         dependencies: { "@slidev/cli": "^53.0.0", tailwindcss: "^4.0.0", vite: "^8.0.0" },
@@ -422,10 +427,13 @@ test.each([
     },
     "vite",
   );
-  expect(diagnostics.map(({ why }) => why)).toEqual([
-    expect.stringContaining('"default-title"'),
-    expect.stringContaining('"keynote-title"'),
-  ]);
+  expect(diagnostics).toEqual([]);
+  expect(project.evidenceGaps).toContainEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("could not confirm the Slidev deck entrypoints"),
+      files: ["components/Title.vue"],
+    }),
+  );
 });
 
 test("prefers a root-relative CSS import to a filesystem path, with an absolute fallback", async () => {
