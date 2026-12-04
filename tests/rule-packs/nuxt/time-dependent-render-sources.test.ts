@@ -11,6 +11,72 @@ async function reportedLines(source: string) {
 }
 
 test.each([
+  ["true", "value.stable", []],
+  ["null", "value.stable", []],
+  ["true", "value[true]", [2]],
+])("projects a time-dependent [%s] property into %s", async (key, expression, lines) => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+function clock() { return Date.now() }
+const value = { stable: 'ready', [${key}]: clock() }
+</script><template>{{ ${expression} }}</template>`),
+  ).toEqual(lines);
+});
+
+test("follows a rendered call to a static boolean method", async () => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+class Clock { static [true]() { return Date.now() } }
+const time = Clock[true]()
+</script><template>{{ time }}</template>`),
+  ).toEqual([2]);
+});
+
+test.each([
+  ["field", "static #time: number", "Clock.#time = Date.now(); return Clock.#time"],
+  ["method", "static #read() { return Date.now() }", "return Clock.#read()"],
+])("follows a private static %s into rendered output", async (_kind, member, body) => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+class Clock { ${member}; static render() { ${body} } }
+const time = Clock.render()
+</script><template>{{ time }}</template>`),
+  ).toEqual([2]);
+});
+
+test.each([
+  ["time", "Clock.time"],
+  ["['#time']", "Clock['#time']"],
+])("does not project a private static field write onto %s", async (key, read) => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+class Clock {
+  static #time: number
+  static ${key} = 0
+  static render() { Clock.#time = Date.now(); return ${read} }
+}
+const time = Clock.render()
+</script><template>{{ time }}</template>`),
+  ).toEqual([]);
+});
+
+test.each(["read", "#read"])(
+  "does not resolve a public %s call to a private method",
+  async (key) => {
+    expect(
+      await reportedLines(`<script setup lang="ts">
+class Clock {
+  static #read() { return Date.now() }
+  static ['${key}']() { return 0 }
+  static render() { return Clock['${key}']() }
+}
+const time = Clock.render()
+</script><template>{{ time }}</template>`),
+    ).toEqual([]);
+  },
+);
+
+test.each([
   ["new Date(value.year, value.month - 1, 1)"],
   ["new Date(value)"],
   ["new Date(now.value - 844 * 1_000)"],

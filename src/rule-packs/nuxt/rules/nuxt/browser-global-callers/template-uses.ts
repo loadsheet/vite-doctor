@@ -1,3 +1,4 @@
+import { calleeName, propertyName, memberName, walk } from "../../../../../core/ast.js";
 import type { Node, NodeOf } from "../../../../../core/ast.js";
 import type {
   TemplateAstNode,
@@ -21,14 +22,7 @@ import {
   resolveComponent,
 } from "./components.js";
 import { type Root, type Source, type TemplateSpan, type Trace, type Use } from "./sources.js";
-import {
-  calleeName,
-  destructured,
-  propertyName,
-  staticMemberName,
-  walk,
-  walkWithParent,
-} from "./syntax.js";
+import { destructured } from "./syntax.js";
 import { bindingUses, consumerHop } from "./uses.js";
 
 const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
@@ -108,7 +102,9 @@ function expressionUses(
   const parsed = parseTemplateExpression(expression);
   if (!parsed) return;
   const parents = new Map<Node, Node>();
-  walkWithParent(parsed, null, (node, parent) => parent && parents.set(node, parent));
+  walk(parsed, (node, parent) => {
+    if (parent) parents.set(node, parent);
+  });
   for (const { id } of templateExpressionReferences(parsed)) {
     const root = roots.find((item) => item.name === id.name);
     if (!root) continue;
@@ -121,7 +117,7 @@ function expressionUses(
         continue;
       }
       if (parent?.type !== "MemberExpression" || parent.object !== value) break;
-      if (!path.length || staticMemberName(parent) !== path[0]) {
+      if (!path.length || memberName(parent) !== path[0]) {
         value = null;
         break;
       }
@@ -267,7 +263,7 @@ function slotRoots(pattern: Node | null, path: string[]): Root[] | null {
   const roots: Root[] = [];
   for (const property of pattern.properties) {
     if (property.type !== "Property" || property.computed) return null;
-    if (propertyName(property.key) !== path[0]) continue;
+    if (propertyName(property) !== path[0]) continue;
     const value =
       property.value.type === "AssignmentPattern" ? property.value.left : property.value;
     if (value.type !== "Identifier") return null;

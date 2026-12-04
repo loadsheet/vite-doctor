@@ -5,7 +5,7 @@ import { nuxtAliasBase } from "../app-source-directory.js";
 import { isExplicitPlugin, isNuxtStoryPath } from "../file-classification.js";
 import { escapeRegExp } from "../../../../../core/internal/utils.js";
 import type { Program } from "oxc-parser";
-import { parentOf } from "../../../../../core/ast.js";
+import { parentOf, moduleExportName, memberName } from "../../../../../core/ast.js";
 import {
   AUTO_IMPORTED_PATH,
   callerNuxt,
@@ -17,7 +17,7 @@ import {
   sourceRoot,
   withoutExtension,
 } from "./sources.js";
-import { localEvidence, moduleExportName, staticMemberName } from "./syntax.js";
+import { localEvidence } from "./syntax.js";
 import { camelize, walkTemplate } from "./template-uses.js";
 
 export function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
@@ -115,8 +115,8 @@ export function hasNamespaceReference(
             .some((node) => {
               const parent = parentOf(node);
               if (parent?.type !== "MemberExpression" || parent.object !== node) return true;
-              const member = staticMemberName(parent);
-              return member === null || member === name;
+              const member = memberName(parent);
+              return member === undefined || member === name;
             });
         }))
     );

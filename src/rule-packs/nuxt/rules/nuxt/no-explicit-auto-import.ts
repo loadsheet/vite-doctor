@@ -10,10 +10,10 @@ import {
   propertyIdentifier,
   type Node,
   type NodeOf,
+  moduleExportName,
 } from "../../../../core/ast.js";
 import { isServerRuntimeFile, isServerRuntimePath } from "./file-classification.js";
 import { createRule, includeTrailingNewline, isNuxtRuntimeFile, toPosixPath } from "./shared.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const noExplicitAutoImport = createRule({

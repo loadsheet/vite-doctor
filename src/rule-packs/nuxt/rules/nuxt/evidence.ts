@@ -31,8 +31,7 @@ import {
   type SsrCaller,
 } from "./browser-global-callers.js";
 import { isNuxtStoryPath } from "./file-classification.js";
-import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
-import { propertyName } from "./browser-global-callers/syntax.js";
+import { parentOf, type Node, type NodeOf, propertyName } from "../../../../core/ast.js";
 
 interface BrowserGlobalEvidence {
   caller?: SsrCaller;
@@ -163,7 +162,7 @@ export function isNuxtUiShortcutCallback(ctx: RuleContext, node: Node): boolean 
     const entry = parentOf(object);
     if (
       !property.computed &&
-      propertyName(property.key) === "handler" &&
+      propertyName(property) === "handler" &&
       isObjectValue(entry, object) &&
       isNuxtUiShortcutMap(ctx, parentOf(entry))
     )

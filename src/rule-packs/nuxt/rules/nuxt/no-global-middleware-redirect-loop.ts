@@ -1,10 +1,8 @@
 import { resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { propertyName, unwrap } from "./nuxt-config-ast.js";
 import type { CallExpression, ExportDefaultDeclarationKind, Program } from "oxc-parser";
 import { createRule, resolveSameFile, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { moduleExportName } from "./composable-analysis/syntax.js";
 import {
   isFunctionNode,
   isNodeOf,
@@ -13,6 +11,10 @@ import {
   staticString,
   type FunctionNode,
   type Node,
+  moduleExportName,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
 } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/no-global-middleware-redirect-loop";
@@ -139,11 +141,11 @@ function readsRoute(body: Node, to: string | undefined): boolean {
 }
 
 function middlewareFunction(declaration: Node, bindings: Bindings): FunctionNode | null {
-  let node = unwrap(declaration);
-  if (node?.type === "CallExpression") {
+  let node: Node | undefined = unwrapExpression(declaration, TYPE_AND_PARENS);
+  if (node.type === "CallExpression") {
     if (!isNuxtCall(node, "defineNuxtRouteMiddleware", bindings) || node.arguments.length !== 1)
       return null;
-    node = unwrap(node.arguments.at(0));
+    node = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
   }
   return isFunctionNode(node) && !node.generator ? node : null;
 }
@@ -186,14 +188,14 @@ function scanStatement(statement: Node, bindings: Bindings, client: boolean): Sc
 }
 
 function branchCondition(node: Node, client: boolean): boolean | undefined {
-  const test = unwrap(node);
-  if (test?.type === "Literal") return Boolean(test.value);
-  if (test?.type === "UnaryExpression" && test.operator === "!") {
+  const test = unwrapExpression(node, TYPE_AND_PARENS);
+  if (test.type === "Literal") return Boolean(test.value);
+  if (test.type === "UnaryExpression" && test.operator === "!") {
     const operand = branchCondition(test.argument, client);
     return operand === undefined ? undefined : !operand;
   }
   if (
-    test?.type === "MemberExpression" &&
+    test.type === "MemberExpression" &&
     !test.computed &&
     test.object.type === "MetaProperty" &&
     test.object.meta.name === "import" &&
@@ -205,30 +207,30 @@ function branchCondition(node: Node, client: boolean): boolean | undefined {
 }
 
 function redirectCall(node: Node | null, bindings: Bindings): Redirect | null {
-  let call = unwrap(node);
-  if (call?.type === "AwaitExpression") call = unwrap(call.argument);
+  let call = unwrapExpression(node, TYPE_AND_PARENS);
+  if (call?.type === "AwaitExpression") call = unwrapExpression(call.argument, TYPE_AND_PARENS);
   if (call?.type !== "CallExpression" || !isNuxtCall(call, "navigateTo", bindings)) return null;
   if (call.arguments.length > 2) return null;
   if (!call.arguments.every(isStaticValue)) return null;
-  const target = staticTarget(unwrap(call.arguments.at(0)));
+  const target = staticTarget(unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS));
   if (!target) return null;
   const second = call.arguments.at(1);
-  const options = second && unwrap(second);
+  const options = second && unwrapExpression(second, TYPE_AND_PARENS);
   if (options && !isInternalRedirectOptions(options)) return null;
   return { call, target };
 }
 
-function staticPath(node: Node | null): string | null {
+function staticPath(node: Node | null | undefined): string | null {
   return internalPath(staticString(node));
 }
 
-function staticTarget(node: Node | null): string | null {
+function staticTarget(node: Node | null | undefined): string | null {
   if (node?.type !== "ObjectExpression") return staticPath(node);
   let path: string | null = null;
   for (const property of node.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init") return null;
     const key = propertyName(property);
-    if (key === "path") path = staticPath(unwrap(property.value));
+    if (key === "path") path = staticPath(unwrapExpression(property.value, TYPE_AND_PARENS));
     else if (key !== "query" && key !== "hash" && key !== "replace") return null;
   }
   return path;
@@ -255,7 +257,7 @@ function isInternalRedirectOptions(node: Node): boolean {
 }
 
 function isStaticValue(node: Node | null): boolean {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   switch (value?.type) {
     case "Literal":
       return value.value === null || ["string", "boolean", "number"].includes(typeof value.value);

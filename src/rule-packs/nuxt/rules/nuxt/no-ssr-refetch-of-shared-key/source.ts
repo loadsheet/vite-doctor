@@ -3,22 +3,32 @@ import { type TemplateChildNode, type TemplateRootNode } from "../../../../../co
 import {
   type FunctionNode,
   type Node,
-  type NodeOf,
+  calleeIdentifierName,
   isFunctionNode,
+  moduleExportName,
   patternNames,
+  propertyName,
   setParent,
+  TYPE_PARENS_CHAIN_AWAIT,
+  type WrapperSet,
+  unwrapExpression,
   walk,
 } from "../../../../../core/ast.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../../../core/internal/sfc.js";
-import { type CallNode, type Role, type SourceFile } from "./model.js";
+import { type Role, type SourceFile } from "./model.js";
+
+export const SHARED_KEY_WRAPPERS: WrapperSet = new Set([
+  ...TYPE_PARENS_CHAIN_AWAIT,
+  "TSInstantiationExpression",
+]);
 
 export function isConstant(
   node: Node | null | undefined,
   file: SourceFile,
   locals: Set<string>,
 ): boolean {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, SHARED_KEY_WRAPPERS);
   if (!value) return false;
   switch (value.type) {
     case "Literal":
@@ -37,7 +47,7 @@ export function isConstant(
       if (file.imports.has(value.name)) return true;
       const binding = file.moduleBindings.get(value.name);
       if (!binding) return !file.shadowed.has(value.name);
-      const init = unwrap(binding.init);
+      const init = unwrapExpression(binding.init, SHARED_KEY_WRAPPERS);
       return (
         binding.constant &&
         init !== null &&
@@ -65,63 +75,16 @@ export function functionLocals(fn: FunctionNode): Set<string> {
   return names;
 }
 
-/** The name a property key spells: `a`, `"a"` or a static computed string; null otherwise. */
-export function objectKeyName(item: NodeOf<"Property">): string | null {
-  if (item.computed) return staticString(item.key);
-  const { key } = item;
-  if (key.type === "Identifier") return key.name;
-  return key.type === "Literal" && typeof key.value === "string" ? key.value : null;
-}
-
 /** The value of the last `name` property in an object literal; a getter or setter gives itself. */
 export function property(object: Node | null | undefined, name: string): Node | null {
   if (object?.type !== "ObjectExpression") return null;
   let found: Node | null = null;
   for (const item of object.properties) {
     if (item.type !== "Property") continue;
-    if (objectKeyName(item) === name) found = item.kind === "init" ? item.value : item;
+    if (propertyName(item, SHARED_KEY_WRAPPERS) === name)
+      found = item.kind === "init" ? item.value : item;
   }
   return found;
-}
-
-export function staticString(node: Node | null | undefined): string | null {
-  const value = unwrap(node);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && value.expressions.length === 0)
-    return value.quasis.at(0)?.value.cooked ?? null;
-  return null;
-}
-
-/** The identifier a call names, through type syntax, parentheses and awaits; `a.b()` has none. */
-export function calleeName(call: CallNode): string | null {
-  const callee = unwrap(call.callee);
-  return callee.type === "Identifier" ? callee.name : null;
-}
-
-/** Strips type syntax, parentheses, optional chains and awaits. */
-export function unwrap(node: Node): Node;
-export function unwrap(node: Node | null | undefined): Node | null;
-export function unwrap(node: Node | null | undefined): Node | null {
-  let current = node;
-  while (current) {
-    switch (current.type) {
-      case "TSAsExpression":
-      case "TSSatisfiesExpression":
-      case "TSNonNullExpression":
-      case "TSTypeAssertion":
-      case "TSInstantiationExpression":
-      case "ParenthesizedExpression":
-      case "ChainExpression":
-        current = current.expression;
-        break;
-      case "AwaitExpression":
-        current = current.argument;
-        break;
-      default:
-        return current;
-    }
-  }
-  return null;
 }
 
 export function withoutExtension(path: string) {
@@ -146,13 +109,20 @@ export function defaultExportBody(file: SourceFile, role: Role): Node | null {
   if (role !== "middleware" && role !== "plugin") return null;
   for (const statement of file.program.body) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
-    let value: Node | null = unwrap(statement.declaration);
-    if (value.type === "Identifier") value = unwrap(file.moduleBindings.get(value.name)?.init);
+    let value: Node | null | undefined = unwrapExpression(
+      statement.declaration,
+      SHARED_KEY_WRAPPERS,
+    );
+    if (value.type === "Identifier")
+      value = unwrapExpression(file.moduleBindings.get(value.name)?.init, SHARED_KEY_WRAPPERS);
     const define = role === "middleware" ? "defineNuxtRouteMiddleware" : "defineNuxtPlugin";
-    if (value?.type === "CallExpression" && calleeName(value) === define)
-      value = unwrap(value.arguments.at(0));
+    if (
+      value?.type === "CallExpression" &&
+      calleeIdentifierName(value, SHARED_KEY_WRAPPERS) === define
+    )
+      value = unwrapExpression(value.arguments.at(0), SHARED_KEY_WRAPPERS);
     if (role === "plugin" && value?.type === "ObjectExpression")
-      value = unwrap(property(value, "setup"));
+      value = unwrapExpression(property(value, "setup"), SHARED_KEY_WRAPPERS);
     return isFunctionNode(value) ? value.body : null;
   }
   return null;
@@ -163,10 +133,16 @@ export function optionsSetup(file: SourceFile): Node | null {
   for (const statement of file.program.body) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     if (file.setup && statement.start >= file.setup.start) continue;
-    let value: Node | null = unwrap(statement.declaration);
-    if (value.type === "CallExpression" && calleeName(value) === "defineComponent")
-      value = unwrap(value.arguments.at(0));
-    const setup = unwrap(property(value, "setup"));
+    let value: Node | null | undefined = unwrapExpression(
+      statement.declaration,
+      SHARED_KEY_WRAPPERS,
+    );
+    if (
+      value.type === "CallExpression" &&
+      calleeIdentifierName(value, SHARED_KEY_WRAPPERS) === "defineComponent"
+    )
+      value = unwrapExpression(value.arguments.at(0), SHARED_KEY_WRAPPERS);
+    const setup = unwrapExpression(property(value, "setup"), SHARED_KEY_WRAPPERS);
     return isFunctionNode(setup) ? setup.body : null;
   }
   return null;
@@ -219,9 +195,7 @@ function describe(path: string, text: string, program: Program, vue: boolean): S
         if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
         const imported =
           specifier.type === "ImportSpecifier"
-            ? specifier.imported.type === "Identifier"
-              ? specifier.imported.name
-              : specifier.imported.value
+            ? moduleExportName(specifier.imported)
             : specifier.type === "ImportDefaultSpecifier"
               ? "default"
               : "*";

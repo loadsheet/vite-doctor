@@ -7,11 +7,9 @@ import {
 } from "../../../nitro/rules/nitro-static-config.js";
 import { inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import type { Expression } from "oxc-parser";
-import { isNode, type Node, type NodeOf } from "../../../../core/ast.js";
-import { isInside } from "./file-classification.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
+import { isInside } from "../../../../core/project-paths.js";
 import { NUXT_APP_DIRS, toPosixPath } from "./shared.js";
-
-export { isInside };
 
 const ROOT_RELATIVE_ALIASES = new Set(["~~", "@@"]);
 const SRC_RELATIVE_ALIASES = new Set(["~", "@"]);
@@ -62,14 +60,6 @@ export function importVisitor(visit: (node: ImportNode) => void) {
 
 export function importSource(node: ImportNode): Expression | undefined {
   return node.source ?? undefined;
-}
-
-export function staticString(node: unknown): string | undefined {
-  if (!isNode(node)) return undefined;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis.at(0)?.value.cooked ?? undefined;
-  return undefined;
 }
 
 export function isTypeOnly(node: ImportNode): boolean {

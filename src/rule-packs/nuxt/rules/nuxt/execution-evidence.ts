@@ -1,7 +1,7 @@
 import { isClientOnlyPath } from "./client-only-files.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
-import { type Node, parentOf } from "../../../../core/ast.js";
-import { unwrapExpression } from "./execution-evidence/values.js";
+import { type Node, parentOf, unwrapExpression } from "../../../../core/ast.js";
+import { VALUE_WRAPPERS } from "./execution-evidence/values.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
 import { getTemplateSource } from "./execution-evidence/template.js";
@@ -57,13 +57,13 @@ export function isSkippedBySsrFlag(operation: Node): boolean {
 }
 
 function ssrFlagValue(expression: Node): boolean | undefined {
-  const node = unwrapExpression(expression);
+  const node = unwrapExpression(expression, VALUE_WRAPPERS);
   if (node.type === "UnaryExpression" && node.operator === "!") {
     const value = ssrFlagValue(node.argument);
     return value === undefined ? undefined : !value;
   }
   if (node.type !== "MemberExpression" || node.computed) return;
-  const object = unwrapExpression(node.object);
+  const object = unwrapExpression(node.object, VALUE_WRAPPERS);
   if (
     object.type !== "MetaProperty" ||
     object.meta.name !== "import" ||

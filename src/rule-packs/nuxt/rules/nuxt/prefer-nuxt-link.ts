@@ -1,4 +1,10 @@
 import mime from "mime";
+import {
+  literalValueOf,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../core/ast.js";
 import { join, resolve } from "pathe";
 import { createRouter } from "radix3";
 import type {
@@ -11,13 +17,7 @@ import { resolvedRouteRulesForPath } from "../../../../core/internal/route-rules
 import { parseScript } from "../../../../core/internal/script.js";
 import { createRule, isNuxtRoutedAppFile } from "./shared.js";
 import { nuxtAppSources, nuxtInventoryRoot } from "./file-classification.js";
-import {
-  exportedConfigObject,
-  objectExpression,
-  propertyName,
-  topLevelBindings,
-  unwrap,
-} from "./nuxt-config-ast.js";
+import { exportedConfigObject, objectExpression, topLevelBindings } from "./nuxt-config-ast.js";
 import { isScannedNuxtFile } from "./page-structure.js";
 import { diagnostics } from "../../diagnostics.js";
 
@@ -254,12 +254,12 @@ function readLinkConfig(ctx: RuleContext, root: string) {
   const program = configFile && text ? parseScript(configFile, text) : undefined;
   const bindings = program ? topLevelBindings(program) : new Map();
   const options = program ? exportedConfigObject(program, bindings) : undefined;
-  const value = (object: typeof options, key: string) =>
-    unwrap(
-      object?.properties?.findLast(
-        (property: Parameters<typeof propertyName>[0]) => propertyName(property) === key,
-      )?.value,
-    );
+  const value = (object: typeof options, key: string) => {
+    const property = object?.properties.findLast((property) => propertyName(property) === key);
+    return property?.type === "Property"
+      ? unwrapExpression(property.value, TYPE_AND_PARENS)
+      : undefined;
+  };
   const stringValue = (object: typeof options, key: string): string | undefined => {
     const node = value(object, key);
     return node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
@@ -269,7 +269,7 @@ function readLinkConfig(ctx: RuleContext, root: string) {
     serverDir: stringValue(options, "serverDir"),
     publicDir: stringValue(dirs, "public"),
     pagesDir: stringValue(dirs, "pages"),
-    pagesDisabled: value(options, "pages")?.value === false,
+    pagesDisabled: literalValueOf(value(options, "pages")) === false,
   };
 }
 

@@ -6,7 +6,14 @@ import { staticRequestString } from "../../../../../core/internal/request-values
 import { isClientPluginRegistration } from "../client-only-files.js";
 import { nuxtSourcePath } from "../file-classification.js";
 import { escapeRegExp } from "../../../../../core/internal/utils.js";
-import { hasNode, isNodeOf, parentOf, type Node } from "../../../../../core/ast.js";
+import {
+  hasNode,
+  isNodeOf,
+  parentOf,
+  type Node,
+  moduleExportName,
+  walk,
+} from "../../../../../core/ast.js";
 import { autoImportNames, importedNames, importMatcher, resolvesTo } from "./module-links.js";
 import {
   AUTO_IMPORTED_PATH,
@@ -18,15 +25,7 @@ import {
   sourceRoot,
   type Trace,
 } from "./sources.js";
-import {
-  declares,
-  functionOwner,
-  moduleExportName,
-  outermostFunction,
-  topLevelBinding,
-  walk,
-  walkWithParent,
-} from "./syntax.js";
+import { declares, functionOwner, outermostFunction, topLevelBinding } from "./syntax.js";
 import { usesOf } from "./uses.js";
 
 /**
@@ -92,14 +91,14 @@ export function topLevelFunctionHasCaller(ctx: RuleContext, node: Node): boolean
 
 function namedOutsideDeclaration(program: Program, name: string): boolean {
   let found = false;
-  walkWithParent(program, null, (node, parent) => {
+  walk(program, (node, parent) => {
     if (!found && node.type === "Identifier" && node.name === name && !isBindingName(node, parent))
       found = true;
   });
   return found;
 }
 
-function isBindingName(node: Node, parent: Node | null): boolean {
+function isBindingName(node: Node, parent: Node | undefined): boolean {
   switch (parent?.type) {
     case "FunctionDeclaration":
     case "VariableDeclarator":

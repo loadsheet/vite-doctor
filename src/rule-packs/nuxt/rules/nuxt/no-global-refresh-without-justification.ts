@@ -10,13 +10,16 @@ import {
   report,
   resolveSameFile,
 } from "./shared.js";
+import { hasGlobalRefreshIntentionalMarker, isInsideRouteHook } from "./async-data.js";
 import {
-  hasGlobalRefreshIntentionalMarker,
-  isInsideRouteHook,
-  propertyKeyName,
+  isFunctionNode,
+  parentOf,
+  coercedPropertyKey,
+  TYPE_PARENS_CHAIN,
   unwrapExpression,
-} from "./async-data.js";
-import { isFunctionNode, parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 export const noGlobalRefreshWithoutJustification = createRule({
   meta: {
@@ -145,21 +148,21 @@ function collectEntrypoints(
 function effectiveSetup(plugin: NodeOf<"ObjectExpression">): Node | null | undefined {
   for (const property of plugin.properties.toReversed()) {
     if (property.type === "SpreadElement") {
-      const source = unwrapExpression(property.argument);
-      if (source?.type !== "ObjectExpression") return null;
+      const source = unwrapExpression(property.argument, TYPE_PARENS_CHAIN);
+      if (source.type !== "ObjectExpression") return null;
       const setup = effectiveSetup(source);
       if (setup !== undefined) return setup;
       continue;
     }
-    const name = propertyKeyName(property);
-    if (name === null) return null;
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
+    if (name === undefined) return null;
     if (name === "setup") return property.kind === "init" ? property.value : null;
   }
   return undefined;
 }
 
 function resolveLocalValue(input: Node | null | undefined): Node | null {
-  let value = unwrapExpression(input);
+  let value = unwrapExpression(input, TYPE_PARENS_CHAIN);
   const seen = new Set<Node>();
   while (value?.type === "Identifier") {
     const binding = resolveLexicalBinding(value);
@@ -177,9 +180,9 @@ function resolveLocalValue(input: Node | null | undefined): Node | null {
       return null;
     }
     seen.add(binding);
-    value = unwrapExpression(binding.init);
+    value = unwrapExpression(binding.init, TYPE_PARENS_CHAIN);
   }
-  return value;
+  return value ?? null;
 }
 
 const REGISTRATION_NAMES = new Set([
@@ -196,8 +199,8 @@ const NUXT_SOURCES = new Set([
 ]);
 
 function registrationName(input: Node): string | undefined {
-  const callee = unwrapExpression(input);
-  if (callee?.type !== "Identifier") return;
+  const callee = unwrapExpression(input, TYPE_PARENS_CHAIN);
+  if (callee.type !== "Identifier") return;
   const binding = resolveLexicalBinding(callee);
   if (!binding) return REGISTRATION_NAMES.has(callee.name) ? callee.name : undefined;
   const declaration = parentOf(binding);

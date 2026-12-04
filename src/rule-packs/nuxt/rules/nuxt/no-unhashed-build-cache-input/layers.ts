@@ -8,10 +8,9 @@ import {
   objectExpression,
   propertyValue,
   topLevelBindings,
-  unwrap,
 } from "../nuxt-config-ast.js";
 import { toPosixPath } from "../shared.js";
-import { isNodeOf } from "../../../../../core/ast.js";
+import { isNodeOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../../core/ast.js";
 
 const CONFIG_FILES = ["ts", "mts", "js", "mjs", "cts", "cjs"].map((ext) => `nuxt.config.${ext}`);
 
@@ -118,9 +117,12 @@ function literalOption(
 ): string | null | undefined {
   const value = propertyValue(object, name);
   if (!value) return undefined;
-  const literal = unwrap(value);
-  if (literal?.type === "Literal" && typeof literal.value === "string") return literal.value;
-  const bound = literal?.type === "Identifier" ? unwrap(bindings.get(literal.name)) : null;
+  const literal = unwrapExpression(value, TYPE_AND_PARENS);
+  if (literal.type === "Literal" && typeof literal.value === "string") return literal.value;
+  const bound =
+    literal.type === "Identifier"
+      ? unwrapExpression(bindings.get(literal.name), TYPE_AND_PARENS)
+      : null;
   return bound?.type === "Literal" && typeof bound.value === "string" ? bound.value : null;
 }
 
@@ -129,13 +131,16 @@ function extendedLayerRoots(
   bindings: Bindings,
   appRoot: string,
 ): string[] | null {
-  const value = unwrap(propertyValue(options, "extends"));
+  const value = unwrapExpression(propertyValue(options, "extends"), TYPE_AND_PARENS);
   if (!value) return [];
   const entries = value.type === "ArrayExpression" ? value.elements : [value];
   const roots: string[] = [];
   for (const entry of entries) {
-    const item = unwrap(entry);
-    const source = item?.type === "ArrayExpression" ? unwrap(item.elements.at(0)) : item;
+    const item = unwrapExpression(entry, TYPE_AND_PARENS);
+    const source =
+      item?.type === "ArrayExpression"
+        ? unwrapExpression(item.elements.at(0), TYPE_AND_PARENS)
+        : item;
     if (source?.type !== "Literal" || typeof source.value !== "string") return null;
     if (source.value.startsWith(".")) roots.push(absolute(appRoot, source.value));
     else if (!/^[\w@]/.test(source.value)) return null;

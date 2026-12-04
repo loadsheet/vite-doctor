@@ -27,6 +27,22 @@ test("accepts an async-data entry marked read-only inline", async () => {
   ).toEqual([]);
 });
 
+test("recognizes wrapped immediate options on manual POST requests", async () => {
+  expect(
+    await diagnose(
+      `const { execute } = useFetch('/api/items', { ['immediate' as const]: false, method: 'POST' })`,
+    ),
+  ).toEqual(["read"]);
+});
+
+test("keeps a GET proven read-only after an unrelated numeric option", async () => {
+  expect(
+    await diagnose(
+      `const { refresh } = useAsyncData('items', () => $fetch('/api/items', { method: 'GET', 0: true }), { immediate: false })`,
+    ),
+  ).toEqual([]);
+});
+
 test("accepts an async-data entry whose request matches readonlyPaths", async () => {
   expect(
     await diagnose(
@@ -94,6 +110,23 @@ test.each([
   ],
 ])("still reports %s", async (_, script, severities) => {
   expect(await diagnose(script, ["/api/kpis"])).toEqual(severities);
+});
+
+test("does not infer an HTTP verb from a private field name", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [postFetchRequiresReadonlyMarker],
+    files: {
+      "app/pages/jobs.vue": `<script setup lang="ts">
+class Requests {
+  static #POST = 'GET' as const
+  static trigger() { return useFetch('/api/jobs/trigger', { method: Requests.#POST }) }
+}
+Requests.trigger()
+</script>`,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
 });
 
 test("write-like POST guidance names the rule option that holds readonlyPaths", async () => {

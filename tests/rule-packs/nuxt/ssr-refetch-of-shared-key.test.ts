@@ -57,6 +57,20 @@ async function run(files: Record<string, string>) {
 }
 
 describe("nuxt/fetch/no-ssr-refetch-of-shared-key", () => {
+  test.each([
+    ["cache.useFetch", 0],
+    ["(useFetch!)", 1],
+  ])("matches lexical fetch callees: %s", async (callee, count) => {
+    const diagnostics = await run({
+      "app/middleware/auth.global.ts": `const cache = { useFetch: (...args: unknown[]) => args }
+export default defineNuxtRouteMiddleware(() => ${callee}('/api/me', { key: 'me' }))`,
+      "app/layouts/default.vue": `<script setup lang="ts">
+await useFetch('/api/me', { key: 'me' })
+</script><template><slot /></template>`,
+    });
+    expect(diagnostics.map(({ code }) => code)).toEqual(Array(count).fill("NUXT0095"));
+  });
+
   test("reports a keyed composable called from middleware, a layout, and a component", async () => {
     const diagnostics = await run({
       "app/composables/useMe.ts": useMe,

@@ -212,8 +212,7 @@ export async function storeKeysReachRender(
             ? definition.node.imported.name
             : definition.node.imported.value) === exported;
       const name = node.id.name;
-      // A number key reaches the template's `===` member check as a number, as `store[1]` does.
-      return matches && keys.some((key) => isRenderedTemplateName(consumer, name, key as string));
+      return matches && keys.some((key) => isRenderedTemplateName(consumer, name, String(key)));
     });
     if (rendered) return true;
   }

@@ -11,6 +11,13 @@ async function run(source: string) {
   return result.diagnostics;
 }
 
+test.each(["['key' as const]", "key"])("finds an unstable %s before a numeric key", async (key) => {
+  const diagnostics = await run(
+    `export const useData = () => useFetch('/api/items', { ${key}: Date.now().toString(), 0: true })`,
+  );
+  expect(diagnostics.map(({ code }) => code)).toEqual(["NUXT0028"]);
+});
+
 // wolfstar-project/wolfstar.rocks app/composables/useCommandPermissions.ts:26
 test("accepts a useFetch URL getter with an explicit key option", async () => {
   expect(

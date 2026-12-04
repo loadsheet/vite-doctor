@@ -1,7 +1,17 @@
 import type { ObjectExpression, TemplateLiteral } from "oxc-parser";
 import type { RuleContext } from "../../../../../core/index.js";
 import { fileScriptScope, perFile } from "../../../../../core/internal/script-scope.js";
-import type { FunctionNode, Node } from "../../../../../core/ast.js";
+import {
+  coercedPropertyKey,
+  memberName,
+  propertyName,
+  scopeNode,
+  staticString,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type FunctionNode,
+  type Node,
+} from "../../../../../core/ast.js";
 import { walkScriptLocal } from "../shared.js";
 import { importReferences, isNuxtRequestBinding } from "./imports.js";
 import {
@@ -15,14 +25,9 @@ import {
   type AsyncDataRuleOptions,
 } from "./options.js";
 import {
-  getStaticString,
-  getStaticStringValue,
   isMemberExpression,
   objectExpression,
-  propertyKeyName,
   resolveRequestPath,
-  staticMemberPropertyName,
-  unwrapExpression,
   type CallNode,
 } from "./syntax.js";
 
@@ -86,10 +91,14 @@ function readonlyRequest(call: CallNode): FetchRequest {
   if (!options) return { path, method: null };
   let method: string | null = "GET";
   for (const property of options.properties) {
-    const name = propertyKeyName(property);
-    if (!name) method = null;
-    else if (name === "method" && property.type === "Property")
-      method = getStaticStringValue(property.value)?.toUpperCase() || null;
+    if (property.type !== "Property") {
+      method = null;
+      continue;
+    }
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
+    if (name === undefined) method = null;
+    else if (name === "method")
+      method = staticString(property.value, TYPE_PARENS_CHAIN)?.toUpperCase() || null;
   }
   return { path, method };
 }
@@ -101,7 +110,7 @@ function readonlyRequest(call: CallNode): FetchRequest {
 export function getSameOriginRequestPathname(ctx: RuleContext, call: Node): string | null {
   if (call.type !== "CallExpression" || !isNuxtRequestBinding(ctx, call.callee, "$fetch"))
     return null;
-  const options = unwrapExpression(call.arguments.at(1));
+  const options = unwrapExpression(call.arguments.at(1), TYPE_PARENS_CHAIN);
   if (
     options &&
     (options.type !== "ObjectExpression" ||
@@ -110,14 +119,12 @@ export function getSameOriginRequestPathname(ctx: RuleContext, call: Node): stri
           property.type !== "Property" ||
           property.kind !== "init" ||
           property.computed ||
-          ["baseURL", "baseUrl", "onRequest", "__proto__"].includes(
-            propertyKeyName(property) ?? "",
-          ),
+          ["baseURL", "baseUrl", "onRequest", "__proto__"].includes(propertyName(property) ?? ""),
       ))
   )
     return null;
-  const request = unwrapExpression(call.arguments.at(0));
-  let path: string | null = null;
+  const request = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN);
+  let path: string | undefined;
   if (request?.type === "TemplateLiteral" && request.expressions.length) {
     const [head, tail] = request.quasis.map((quasi) => quasi.value.cooked ?? "");
     if (
@@ -127,7 +134,7 @@ export function getSameOriginRequestPathname(ctx: RuleContext, call: Node): stri
     )
       path = tail;
   } else if (request && !isMemberExpression(request)) {
-    path = getStaticStringValue(request);
+    path = staticString(request);
   }
   if (!path?.startsWith("/") || path.startsWith("//") || path.includes("\\")) return null;
   const url = URL.parse(path, REQUEST_URL_BASE);
@@ -135,11 +142,10 @@ export function getSameOriginRequestPathname(ctx: RuleContext, call: Node): stri
 }
 
 function isRequestOrigin(ctx: RuleContext, node: Node | undefined): boolean {
-  const member = unwrapExpression(node);
-  if (!member || !isMemberExpression(member) || staticMemberPropertyName(member) !== "origin")
-    return false;
-  let value = unwrapExpression(member.object);
-  if (value?.type === "Identifier") {
+  const member = unwrapExpression(node, TYPE_PARENS_CHAIN);
+  if (!member || !isMemberExpression(member) || memberName(member) !== "origin") return false;
+  let value: Node | undefined = unwrapExpression(member.object, TYPE_PARENS_CHAIN);
+  if (value.type === "Identifier") {
     const variable = importReferences(ctx).get(value.start)?.resolved;
     const definition = variable?.defs.length === 1 ? variable.defs.at(0) : undefined;
     if (
@@ -148,7 +154,7 @@ function isRequestOrigin(ctx: RuleContext, node: Node | undefined): boolean {
       definition.node.id !== definition.name
     )
       return false;
-    value = unwrapExpression(definition.node.init);
+    value = unwrapExpression(scopeNode(definition.node.init), TYPE_PARENS_CHAIN);
   }
   return (
     value?.type === "CallExpression" &&
@@ -162,12 +168,12 @@ export function getStaticRequestPathname(
   node: Node | undefined,
   options: AsyncDataRuleOptions,
 ): string | null {
-  const request = unwrapExpression(node);
+  const request = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (!request || isMemberExpression(request)) return null;
   const prefix =
     request.type === "TemplateLiteral" && request.expressions.length
       ? getKnownTemplatePrefix(ctx, request, options)
-      : getStaticString(request);
+      : staticString(request);
   return prefix ? (URL.parse(prefix, REQUEST_URL_BASE)?.pathname ?? null) : null;
 }
 
@@ -189,13 +195,13 @@ function getKnownTemplatePrefix(
     }
     const call = encodeURIComponentCall(ctx, expression);
     if (!call) return undefined;
-    const argument = unwrapExpression(call.arguments.at(0));
+    const argument = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN);
     const value = !argument
       ? "undefined"
       : isMemberExpression(argument)
-        ? null
-        : getStaticString(argument);
-    if (value !== null && value.isWellFormed()) {
+        ? undefined
+        : staticString(argument);
+    if (value !== undefined && value.isWellFormed()) {
       prefix += encodeURIComponent(value) + quasis[index + 1];
       continue;
     }
@@ -232,10 +238,10 @@ function getKnownTemplatePrefix(
 
 /** The call when `expression` calls the global `encodeURIComponent`. */
 function encodeURIComponentCall(ctx: RuleContext, expression: Node): CallNode | undefined {
-  const call = unwrapExpression(expression);
-  if (call?.type !== "CallExpression" || call.optional) return undefined;
-  const callee = unwrapExpression(call.callee);
-  if (callee?.type !== "Identifier" || callee.name !== "encodeURIComponent") return undefined;
+  const call = unwrapExpression(expression, TYPE_PARENS_CHAIN);
+  if (call.type !== "CallExpression" || call.optional) return undefined;
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
+  if (callee.type !== "Identifier" || callee.name !== "encodeURIComponent") return undefined;
   const globalReferences = perFile(ctx, "nuxt:global-encode-uri-component", () => {
     const offsets = new Set<number>();
     for (const reference of fileScriptScope(ctx)?.references.values() ?? []) {

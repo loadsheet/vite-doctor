@@ -75,27 +75,6 @@ export function functionBinding(fn: FunctionNode, parents: Parents): Node {
   return parent?.type === "VariableDeclarator" ? parent : fn;
 }
 
-/** The value of a literal key: `a["b"]` and `a[1]` give `b` and `1`, `a.b` gives `b`. */
-export function memberKeyValue(
-  member: NodeOf<"MemberExpression">,
-): NodeOf<"Literal">["value"] | undefined {
-  const { property } = member;
-  if (member.computed) return property.type === "Literal" ? property.value : undefined;
-  return property.type === "Identifier" || property.type === "PrivateIdentifier"
-    ? property.name
-    : undefined;
-}
-
-/** The value of a literal property key: `{ b: 1 }`, `{ "b": 1 }` and `{ [1]: 1 }` give `b`, `b` and `1`. */
-export function propertyKeyValue(
-  property: NodeOf<"Property">,
-): NodeOf<"Literal">["value"] | undefined {
-  const { key } = property;
-  if (property.computed) return key.type === "Literal" ? key.value : undefined;
-  if (key.type === "Identifier") return key.name;
-  return key.type === "Literal" ? key.value : undefined;
-}
-
 export function patternBinds(node: Node | null | undefined, name: string): boolean {
   if (!node) return false;
   if (node.type === "Identifier") return node.name === name;

@@ -205,6 +205,11 @@ export default defineNuxtPlugin(() => addRouteMiddleware('refresh', handler))`,
 })`,
   ],
   [
+    "an object plugin's setup followed by an unrelated numeric key",
+    "app/plugins/refresh.ts",
+    `export default defineNuxtPlugin({ setup() { refreshNuxtData() }, 0: true })`,
+  ],
+  [
     "a route middleware body",
     "app/middleware/refresh.global.ts",
     `export default defineNuxtRouteMiddleware(async () => {

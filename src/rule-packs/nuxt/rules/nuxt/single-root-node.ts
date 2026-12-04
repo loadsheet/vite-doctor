@@ -2,9 +2,8 @@ import type { ComponentUsageFact, RuleContext } from "../../../../core/index.js"
 import { routeChain } from "../../../../core/internal/route-chain.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrap } from "./nuxt-config-ast.js";
 import { createRule } from "./shared.js";
-import { isNodeOf, type Node } from "../../../../core/ast.js";
+import { isNodeOf, type Node, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 import {
   displayPath,
   LAYOUT_OUTLETS,
@@ -232,7 +231,7 @@ function parseExpression(text: string): Node | null | undefined {
   if (!isNodeOf(program, "Program")) return undefined;
   const statement = program.body.at(0);
   return program.body.length === 1 && statement?.type === "ExpressionStatement"
-    ? unwrap(statement.expression)
+    ? unwrapExpression(statement.expression, TYPE_AND_PARENS)
     : undefined;
 }
 

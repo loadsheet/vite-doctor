@@ -13,6 +13,7 @@ import {
   moduleExportName,
   type FunctionNode,
   type Node,
+  propertyName,
 } from "../../../../../core/ast.js";
 import { parseScriptSync } from "../../../../../core/internal/script.js";
 import { guardFunctionVerdict, guardStatement, guardVerdict, isGuardedFunction } from "./guards.js";
@@ -26,7 +27,6 @@ import {
   scriptReferences,
   serverImportName,
   serverUtilExports,
-  staticPropertyName,
   type GuardResolver,
   type ParsedModule,
 } from "./modules.js";
@@ -173,14 +173,14 @@ function objectProperty(object: ObjectExpression, name: string): Expression | un
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
     if (unknownProperty(property)) return undefined;
-    if (property.type === "Property" && staticPropertyName(property) === name)
+    if (property.type === "Property" && propertyName(property) === name)
       return property.kind === "init" ? property.value : undefined;
   }
   return undefined;
 }
 
 function unknownProperty(property: ObjectPropertyKind): boolean {
-  return property.type === "SpreadElement" || (property.computed && !staticPropertyName(property));
+  return property.type === "SpreadElement" || (property.computed && !propertyName(property));
 }
 
 // Route middleware runs before the handler, and before H3 or h3-route-tools validate the request.

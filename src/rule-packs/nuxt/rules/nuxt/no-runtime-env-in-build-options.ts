@@ -8,14 +8,19 @@ import {
   isCallee,
   isNonReference,
   objectExpression,
-  propertyName,
   topLevelBindings,
-  unwrap,
   walkWhileLoading,
 } from "./nuxt-config-ast.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { isFunctionNode, parentOf, type Node } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  parentOf,
+  type Node,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-runtime-env-in-build-options";
 const RUNTIME_ENV_PREFIXES = ["NUXT_", "NITRO_"];
@@ -229,11 +234,11 @@ function* buildOptionValue(
   bindings: Bindings,
   path: string[],
 ): Generator<{ path: string[]; value: Node }> {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (!node || !value || FUNCTION_TYPES.has(value.type)) return;
   if (value.type === "ConditionalExpression") {
-    const condition = unwrap(value.test);
-    if (condition?.type === "Literal" && typeof condition.value === "boolean") {
+    const condition = unwrapExpression(value.test, TYPE_AND_PARENS);
+    if (condition.type === "Literal" && typeof condition.value === "boolean") {
       yield* buildOptionValue(condition.value ? value.consequent : value.alternate, bindings, path);
       return;
     }
@@ -244,9 +249,11 @@ function* buildOptionValue(
     for (const element of value.elements) {
       if (element?.type !== "SpreadElement") yield* buildOptionValue(element, bindings, path);
       else {
-        const argument = unwrap(element.argument);
+        const argument = unwrapExpression(element.argument, TYPE_AND_PARENS);
         const spread =
-          argument?.type === "Identifier" ? unwrap(bindings.get(argument.name)) : argument;
+          argument.type === "Identifier"
+            ? unwrapExpression(bindings.get(argument.name), TYPE_AND_PARENS)
+            : argument;
         if (spread?.type === "ArrayExpression" || spread?.type === "ConditionalExpression")
           yield* buildOptionValue(spread, bindings, path);
       }
@@ -273,7 +280,11 @@ function envReadsResolver(bindings: Bindings) {
       if (node.type !== "Identifier" || !bindings.has(node.name) || isNonReference(node)) return;
       if (shadowed.has(node.name)) return;
       // A function passed as a value reads the environment when it runs, not when config loads.
-      if (isFunctionNode(unwrap(bindings.get(node.name))) && !isCallee(node)) return;
+      if (
+        isFunctionNode(unwrapExpression(bindings.get(node.name), TYPE_AND_PARENS)) &&
+        !isCallee(node)
+      )
+        return;
       const bound = bindingReads(node.name);
       for (const name of bound.names) reads.names.add(name);
       reads.opaque ||= bound.opaque;

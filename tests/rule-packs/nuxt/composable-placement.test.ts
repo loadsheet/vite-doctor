@@ -53,6 +53,18 @@ const webviewImport = {
   from: "@tauri-apps/api/webviewWindow",
 };
 
+test("NUXT0077 resolves wrapped hook bindings but not unrelated member names", async () => {
+  const result = await runNuxt(noComposableInUtils, {
+    "app/utils/hooks.ts": `import { onMounted } from 'vue'
+const events = { onMounted: (callback: () => void) => callback() }
+export const runEvent = () => events.onMounted(() => {})
+export const mount = () => (onMounted!)(() => {})`,
+  });
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("mount() calls onMounted()"),
+  ]);
+});
+
 test.each([
   ["useLazyAsyncData", "'featured', fetchFeatured"],
   ["useLazyFetch", "'/api/featured'"],

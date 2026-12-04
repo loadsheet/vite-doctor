@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { parseScript } from "../../../core/internal/script.js";
-import { isNodeOf, type Node } from "../../../core/ast.js";
+import { isNodeOf, type Node, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 import {
   classifyNuxtFile,
   isExplicitPlugin,
@@ -13,7 +13,6 @@ import {
   objectExpression,
   propertyValue,
   topLevelBindings,
-  unwrap,
   type TopLevelBinding,
 } from "./nuxt/nuxt-config-ast.js";
 
@@ -112,7 +111,7 @@ function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
 
     const app = objectExpression(propertyValue(options, "app"), bindings);
     const head = objectExpression(propertyValue(app, "head"), bindings);
-    const script = unwrap(propertyValue(head, "script"));
+    const script = unwrapExpression(propertyValue(head, "script"), TYPE_AND_PARENS);
     if (script?.type === "ArrayExpression") {
       for (const element of script.elements) {
         const value = boundValue(
@@ -131,9 +130,11 @@ function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
 function boundValue(
   node: Node | null | undefined,
   bindings: ReadonlyMap<string, TopLevelBinding>,
-): Node | null {
-  const value = unwrap(node);
-  return value?.type === "Identifier" ? unwrap(bindings.get(value.name)) : value;
+): Node | null | undefined {
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
+  return value?.type === "Identifier"
+    ? unwrapExpression(bindings.get(value.name), TYPE_AND_PARENS)
+    : value;
 }
 
 function localPluginPath(path: string, root: string, srcDir: string): string | undefined {
@@ -143,15 +144,18 @@ function localPluginPath(path: string, root: string, srcDir: string): string | u
   if (/^\.{1,2}\//.test(path)) return resolve(root, path);
 }
 
-function inlinedFilePath(node: Node | null, readers: ReadonlySet<string>): string | undefined {
-  let value = unwrap(node);
+function inlinedFilePath(
+  node: Node | null | undefined,
+  readers: ReadonlySet<string>,
+): string | undefined {
+  let value = unwrapExpression(node, TYPE_AND_PARENS);
   while (
     value?.type === "CallExpression" &&
     value.callee.type === "MemberExpression" &&
     !value.callee.computed &&
     ["replace", "replaceAll"].includes(value.callee.property.name)
   ) {
-    value = unwrap(value.callee.object);
+    value = unwrapExpression(value.callee.object, TYPE_AND_PARENS);
   }
   if (
     value?.type !== "CallExpression" ||

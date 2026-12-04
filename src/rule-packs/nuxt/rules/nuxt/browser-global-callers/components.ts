@@ -13,7 +13,16 @@ import { tagCandidates } from "../../../../../core/internal/component-facts.js";
 import { TemplateNodeType } from "../../../../../core/rule-authoring.js";
 import { pageNeverRendersOnServer } from "../../../../../core/internal/route-rules.js";
 import { isClientOnlyPath } from "../client-only-files.js";
-import { defaultExportOf, parentOf, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  defaultExportOf,
+  moduleExportName,
+  parentOf,
+  type Node,
+  type NodeOf,
+  propertyName,
+  unwrapExpression,
+  TYPE_WRAPPERS,
+} from "../../../../../core/ast.js";
 import { resolveSourceImport, resolvesTo } from "./module-links.js";
 import {
   callerNuxt,
@@ -27,14 +36,7 @@ import {
   sourceRoot,
   vueFiles,
 } from "./sources.js";
-import {
-  isReference,
-  localEvidence,
-  pluginProperty,
-  pluginPropertyName,
-  propertyName,
-  topLevelDeclarations,
-} from "./syntax.js";
+import { isReference, localEvidence, pluginProperty, topLevelDeclarations } from "./syntax.js";
 import { COMPONENT, walkTemplate } from "./template-uses.js";
 
 export function componentOnlyRendersOnClient(
@@ -185,17 +187,17 @@ function optionsComponentRegistrations(
   if (options?.type !== "ObjectExpression") return registrations;
   if (
     options.properties.some((property) => {
-      const name = pluginPropertyName(property);
-      return name === null || name === "render";
+      const name = propertyName(property);
+      return name === undefined || name === "render";
     })
   )
     return registrations;
   const components = pluginProperty(options, "components");
   if (components?.type !== "ObjectExpression") return registrations;
   for (const property of components.properties) {
-    const name = pluginPropertyName(property);
+    const name = propertyName(property);
     // A named property is a `Property`; the type check only narrows it.
-    if (name === null || property.type !== "Property") return new Map();
+    if (name === undefined || property.type !== "Property") return new Map();
     const tag = normalizeTag(name);
     if (registrations.has(tag) || property.kind !== "init" || property.value.type !== "Identifier")
       return new Map();
@@ -251,7 +253,12 @@ export function resolveComponent(
     const child = resolveSourceImport(ctx, source, path);
     return child?.file.endsWith(".vue") ? child : null;
   }
-  const name = path === "#components" ? importedName(specifier) : tag;
+  const name =
+    path !== "#components"
+      ? tag
+      : specifier?.type === "ImportSpecifier"
+        ? moduleExportName(specifier.imported)
+        : null;
   if (!name || isTypeSpecifier(specifier)) return null;
   const matches = registeredComponentFiles(ctx, name);
   return matches.length === 1 ? readSource(ctx, matches[0]) : null;
@@ -324,7 +331,8 @@ function bindingKind(
   const statement = parentOf(parent);
   if (statement?.type === "ImportDeclaration") {
     const source = statement.source.value;
-    const imported = parent?.type === "ImportSpecifier" ? propertyName(parent.imported) : "default";
+    const imported =
+      parent?.type === "ImportSpecifier" ? moduleExportName(parent.imported) : "default";
     return parent?.type === "ImportNamespaceSpecifier" ||
       source === "vue" ||
       (imported === "default" && source.endsWith(".vue"))
@@ -335,13 +343,7 @@ function bindingKind(
     return "constant";
   if (parent?.type !== "VariableDeclarator" || parent.id !== local) return "unknown";
   if (statement?.type !== "VariableDeclaration" || statement.kind !== "const") return "variable";
-  let init = parent.init;
-  while (
-    init?.type === "TSAsExpression" ||
-    init?.type === "TSSatisfiesExpression" ||
-    init?.type === "TSNonNullExpression"
-  )
-    init = init.expression;
+  const init = unwrapExpression(parent.init, TYPE_WRAPPERS);
   if (init && NEVER_REF.has(init.type)) return "constant";
   if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") return "unknown";
   // Vue recognizes `reactive` and `ref` only through their import from `vue`.
@@ -356,7 +358,11 @@ function bindingKind(
     );
   });
   if (!fromVue) return "unknown";
-  return importedName(parentOf(fromVue)) === "reactive" ? "constant" : "variable";
+  const specifier = parentOf(fromVue);
+  return specifier?.type === "ImportSpecifier" &&
+    moduleExportName(specifier.imported) === "reactive"
+    ? "constant"
+    : "variable";
 }
 
 function isTypeImport(local: NodeOf<"Identifier">) {
@@ -371,11 +377,6 @@ function isTypeImport(local: NodeOf<"Identifier">) {
 
 function isTypeSpecifier(specifier: Node | undefined): boolean {
   return specifier?.type === "ImportSpecifier" && specifier.importKind === "type";
-}
-
-/** `x` for `import { x as y }`; `null` for any other node. */
-function importedName(specifier: Node | undefined): string | null {
-  return specifier?.type === "ImportSpecifier" ? propertyName(specifier.imported) : null;
 }
 
 /** The parts of a template element that pick the component it renders. */
@@ -424,7 +425,11 @@ function rendersDeclaration(
     (declaration?.type !== "ImportDeclaration" || declaration.source.value !== "#components")
   )
     return false;
-  const name = local ? importedName(specifier) : tag;
+  const name = !local
+    ? tag
+    : specifier?.type === "ImportSpecifier"
+      ? moduleExportName(specifier.imported)
+      : null;
   if (!name) return false;
   const registered = registeredComponentFiles(ctx, name);
   if (ctx.project.nuxt?.manifest?.resolvedComponents)

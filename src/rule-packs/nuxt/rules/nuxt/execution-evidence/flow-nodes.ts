@@ -1,7 +1,12 @@
-import { isFunctionNode, type Node } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  type Node,
+  memberName,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
+import { VALUE_WRAPPERS } from "./values.js";
 import { walkScriptLocal } from "../../../../../core/rule-authoring.js";
-import { memberKeyValue, type Parents } from "./bindings.js";
-import { unwrapExpression } from "./values.js";
+import { type Parents } from "./bindings.js";
 
 /** What a template expression sits in: the parent `templateParent` gives its root expression. */
 export type TemplateSlot =
@@ -69,7 +74,8 @@ export function outermostSameExpression(node: Node, parents: Parents): Node {
   let expression = node;
   for (
     let parent = parents.get(expression);
-    parent && unwrapExpression(parent) === unwrapExpression(expression);
+    parent &&
+    unwrapExpression(parent, VALUE_WRAPPERS) === unwrapExpression(expression, VALUE_WRAPPERS);
     parent = parents.get(expression)
   )
     expression = parent;
@@ -84,6 +90,6 @@ export function globalMethodName(callee: Node, objectName: string): string | und
     callee.object.name !== objectName
   )
     return undefined;
-  const key = memberKeyValue(callee);
+  const key = memberName(callee);
   return typeof key === "string" ? key : undefined;
 }

@@ -1,6 +1,12 @@
-import { isFunctionNode, propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  isFunctionNode,
+  propertyName,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { createRule, report } from "./shared.js";
-import { unwrapExpression } from "./async-data.js";
 
 const SEO_META_NAMES = /^(?:description$|og:|twitter:)/i;
 
@@ -74,7 +80,7 @@ function valueKinds(input: Node): number {
 }
 
 function* possibleValues(input: Node | null | undefined): Generator<{ node: Node; kinds: number }> {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   if (!node) return;
   if (node.type === "ConditionalExpression") {
     const kinds = valueKinds(node.test);

@@ -1,7 +1,16 @@
-import { type FunctionNode, type Node, isFunctionNode } from "../../../../../core/ast.js";
+import {
+  type FunctionNode,
+  type Node,
+  isFunctionNode,
+  isUndefined,
+  propertyName,
+  staticString,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
 import { FETCH_KEY_OPTIONS, type Factory, type ObjectNode, type OptionVerdict } from "./model.js";
 import { completions, guardOf, walkServer } from "./server-walk.js";
-import { objectKeyName, property, staticString, unwrap } from "./source.js";
+import { property, SHARED_KEY_WRAPPERS } from "./source.js";
+import { unscoped } from "../shared.js";
 
 interface OptionValue {
   node: Node;
@@ -12,12 +21,12 @@ const TRACKED_OPTIONS = new Set(["server", "immediate", "enabled", "getCachedDat
 
 export function optionVerdict(
   text: string,
-  options: Node | null,
+  options: Node | null | undefined,
   factory: Factory | undefined,
 ): OptionVerdict | "unknown" {
   const own = readOptions(text, options);
   if (!own) return "unknown";
-  const factoryOptions = unwrap(factory?.options);
+  const factoryOptions = unwrapExpression(factory?.options, SHARED_KEY_WRAPPERS);
   if (!factory || !factoryOptions) return classifyOptions(own);
   const overrides = isFunctionNode(factoryOptions);
   const objects: Array<Node | null> | null = overrides
@@ -32,7 +41,7 @@ export function optionVerdict(
     const effective = new Map<string, OptionValue>();
     for (const layer of layers) {
       for (const [key, option] of layer) {
-        if (factory.kind === "asyncData" && isUndefined(option.node)) continue;
+        if (factory.kind === "asyncData" && isUndefined(option.node, unscoped)) continue;
         effective.set(key, option);
       }
     }
@@ -45,37 +54,30 @@ export function optionVerdict(
   return verdict ?? "unknown";
 }
 
-function readOptions(text: string, node: Node | null): Map<string, OptionValue> | null {
+function readOptions(text: string, node: Node | null | undefined): Map<string, OptionValue> | null {
   const result = new Map<string, OptionValue>();
-  if (!node || isUndefined(node)) return result;
+  if (!node || isUndefined(node, unscoped)) return result;
   if (node.type !== "ObjectExpression") return null;
   for (const item of node.properties) {
     if (item.type === "SpreadElement") {
-      const spread = unwrap(item.argument);
+      const spread = unwrapExpression(item.argument, SHARED_KEY_WRAPPERS);
       if (spread.type !== "LogicalExpression" || spread.operator !== "&&") return null;
       const guard = guardOf(spread.left);
       if (guard === "client") continue;
       if (guard !== "server") return null;
-      const nested = readOptions(text, unwrap(spread.right));
+      const nested = readOptions(text, unwrapExpression(spread.right, SHARED_KEY_WRAPPERS));
       if (!nested) return null;
       for (const [key, value] of nested) result.set(key, value);
     } else {
-      const key = objectKeyName(item);
-      if (key === null) return null;
+      const key = propertyName(item, SHARED_KEY_WRAPPERS);
+      if (key === undefined) return null;
       if (TRACKED_OPTIONS.has(key)) {
         if (item.kind !== "init") return null;
-        result.set(key, { text, node: unwrap(item.value) });
+        result.set(key, { text, node: unwrapExpression(item.value, SHARED_KEY_WRAPPERS) });
       }
     }
   }
   return result;
-}
-
-function isUndefined(node: Node | null | undefined): boolean {
-  return (
-    (node?.type === "Identifier" && node.name === "undefined") ||
-    (node?.type === "UnaryExpression" && node.operator === "void")
-  );
 }
 
 function classifyOptions(
@@ -87,7 +89,7 @@ function classifyOptions(
   const immediate = flagValue(
     options.get("immediate"),
     "immediate",
-    !immediateOverride || isUndefined(immediateOverride.node),
+    !immediateOverride || isUndefined(immediateOverride.node, unscoped),
   );
   if (typeof server === "string") conditions.push(server);
   if (typeof immediate === "string") conditions.push(immediate);
@@ -95,8 +97,12 @@ function classifyOptions(
   return {
     fetches: server !== false && immediate !== false,
     defer: isDeferDedupe(options.get("dedupe")?.node),
-    cached: !!cache && !isUndefined(cache) && !(cache.type === "Literal" && cache.value === null),
-    cacheReference: cache?.type === "Identifier" && !isUndefined(cache) ? cache.name : undefined,
+    cached:
+      !!cache &&
+      !isUndefined(cache, unscoped) &&
+      !(cache.type === "Literal" && cache.value === null),
+    cacheReference:
+      cache?.type === "Identifier" && !isUndefined(cache, unscoped) ? cache.name : undefined,
     conditions,
     enabled: flagValue(options.get("enabled"), "enabled"),
   };
@@ -107,7 +113,7 @@ function flagValue(
   flag: "server" | "immediate" | "enabled",
   defaults = true,
 ) {
-  if (!option || isUndefined(option.node)) return true;
+  if (!option || isUndefined(option.node, unscoped)) return true;
   const { node, text } = option;
   if (node.type === "Literal") {
     if (node.value === null && defaults) return true;
@@ -125,26 +131,26 @@ function flagValue(
 }
 
 function isDeferDedupe(node: Node | null | undefined): boolean {
-  const value = unwrap(node);
-  if (staticString(value) === "defer") return true;
+  const value = unwrapExpression(node, SHARED_KEY_WRAPPERS);
+  if (staticString(value, SHARED_KEY_WRAPPERS) === "defer") return true;
   return (
     value?.type === "LogicalExpression" &&
     (value.operator === "??" || value.operator === "||") &&
-    staticString(value.right) === "defer"
+    staticString(value.right, SHARED_KEY_WRAPPERS) === "defer"
   );
 }
 
 /** Object literals a factory function returns on the server; null when one is not a literal. */
 function serverReturns(fn: FunctionNode): Array<ObjectNode | null> | null {
-  const body = unwrap(fn.body);
+  const body = unwrapExpression(fn.body, SHARED_KEY_WRAPPERS);
   if (body?.type !== "BlockStatement") return body?.type === "ObjectExpression" ? [body] : null;
   const objects: Array<ObjectNode | null> = [];
   const unresolved: Node[] = [];
   walkServer(guardOf, body.body, (node) => {
     if (node.type === "IfStatement" && guardOf(node.test) === "mixed") unresolved.push(node);
     if (node.type !== "ReturnStatement") return;
-    const value = unwrap(node.argument);
-    if (!value || isUndefined(value)) objects.push(null);
+    const value = unwrapExpression(node.argument, SHARED_KEY_WRAPPERS);
+    if (!value || isUndefined(value, unscoped)) objects.push(null);
     else if (value.type === "ObjectExpression") objects.push(value);
     else unresolved.push(value);
   });
@@ -154,7 +160,7 @@ function serverReturns(fn: FunctionNode): Array<ObjectNode | null> | null {
 
 /** A factory whose server options never add a key or key-shaping option of their own. */
 export function factoryKeepsKey(factory: Factory): boolean {
-  const options = unwrap(factory.options);
+  const options = unwrapExpression(factory.options, SHARED_KEY_WRAPPERS);
   if (!options) return true;
   const objects =
     options.type === "ObjectExpression"

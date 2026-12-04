@@ -1,3 +1,4 @@
+import { staticString } from "../../../../core/ast.js";
 import type { Expression } from "oxc-parser";
 import { relative } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
@@ -11,7 +12,6 @@ import {
   layerFor,
   resolveSpecifier,
   sideOf,
-  staticString,
   type BoundaryFile,
 } from "./import-boundaries.js";
 import { diagnostics } from "../../diagnostics.js";

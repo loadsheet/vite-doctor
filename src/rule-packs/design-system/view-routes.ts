@@ -1,9 +1,9 @@
+import { unwrapExpression, TYPE_AND_PARENS } from "../../core/ast.js";
 import { join, relative } from "pathe";
 import type { RuleContext } from "../../core/index.js";
 import type { Node } from "../../core/ast.js";
 import { routeChain } from "../../core/internal/route-chain.js";
 import type { NuxtAppSource } from "../nuxt/rules/nuxt/file-classification.js";
-import { unwrap } from "../nuxt/rules/nuxt/nuxt-config-ast.js";
 import {
   displayPath,
   mainApp,
@@ -323,15 +323,15 @@ interface LayoutChoice {
   name: string | false;
 }
 
-function staticLayout(value: unknown): LayoutChoice | "unknown" | undefined {
-  const node: Node | null | undefined = unwrap(value);
+function staticLayout(value: Node | null | undefined): LayoutChoice | "unknown" | undefined {
+  const node: Node | null | undefined = unwrapExpression(value, TYPE_AND_PARENS);
   if (node?.type !== "Literal") return "unknown";
   if (node.value === null) return undefined;
   return typeof node.value === "string" || node.value === false ? { name: node.value } : "unknown";
 }
 
-function staticPath(value: unknown): { path: string } | "unknown" {
-  const node: Node | null | undefined = unwrap(value);
+function staticPath(value: Node | null | undefined): { path: string } | "unknown" {
+  const node: Node | null | undefined = unwrapExpression(value, TYPE_AND_PARENS);
   return node?.type === "Literal" && typeof node.value === "string"
     ? { path: node.value }
     : "unknown";

@@ -1,10 +1,11 @@
-import type { ModuleExportName, Program } from "oxc-parser";
+import type { Program } from "oxc-parser";
 import { createLocalEvidence } from "../../../../typescript/rules/local-evidence.js";
-import { getNodeVisitorKeys } from "../../../../../core/internal/visitor-keys.js";
 import { nearestFunctionOrProgram } from "../../../../../core/rule-authoring.js";
 import {
-  isNode,
+  moduleExportName,
   parentOf,
+  propertyName,
+  walk,
   type FunctionNode,
   type Node,
   type NodeOf,
@@ -23,16 +24,10 @@ export function outermostFunction(node: Node): FunctionNode | null {
   return fn;
 }
 
-export function pluginPropertyName(property: Node): string | null {
-  return property.type === "Property" && (!property.computed || property.key.type === "Literal")
-    ? propertyName(property.key)
-    : null;
-}
-
 export function pluginProperty(object: NodeOf<"ObjectExpression">, name: string): Node | null {
   for (const property of [...object.properties].reverse()) {
-    const key = pluginPropertyName(property);
-    if (key === null) return null;
+    const key = propertyName(property);
+    if (key === undefined) return null;
     // A named property is a `Property`; the check only narrows the type.
     if (key === name)
       return property.type === "Property" && property.kind === "init" ? property.value : null;
@@ -90,11 +85,6 @@ function exportNames(program: Program, name: string): string[] {
       names.push("default");
   }
   return names;
-}
-
-/** `a` for `export { x as a }` and for `export { x as "a" }`. */
-export function moduleExportName(name: ModuleExportName): string {
-  return name.type === "Literal" ? name.value : name.name;
 }
 
 export function isComposableName(name: string) {
@@ -159,18 +149,6 @@ export function isReference(node: Node): boolean {
   }
 }
 
-export function propertyName(node: Node | null | undefined): string | null {
-  if (node?.type === "Identifier") return node.name;
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  return null;
-}
-
-/** `b` for `a.b` and `a["b"]`; `null` for a computed key or a node that is not a member. */
-export function staticMemberName(node: Node | null | undefined): string | null {
-  if (node?.type !== "MemberExpression") return null;
-  return !node.computed || node.property.type === "Literal" ? propertyName(node.property) : null;
-}
-
 /** The local a `{ key }` or `{ key: local }` pattern binds, or `null`. */
 export function destructured(
   pattern: Node | null | undefined,
@@ -178,20 +156,12 @@ export function destructured(
 ): NodeOf<"Identifier"> | null {
   if (pattern?.type !== "ObjectPattern" || !key) return null;
   for (const property of pattern.properties) {
-    if (property.type !== "Property" || property.computed || propertyName(property.key) !== key)
+    if (property.type !== "Property" || property.computed || propertyName(property) !== key)
       continue;
     const value =
       property.value.type === "AssignmentPattern" ? property.value.left : property.value;
     return value.type === "Identifier" ? value : null;
   }
-  return null;
-}
-
-export function calleeName(call: Node): string | null {
-  const callee =
-    call.type === "CallExpression" || call.type === "NewExpression" ? call.callee : undefined;
-  if (callee?.type === "Identifier") return callee.name;
-  if (callee?.type === "MemberExpression" && !callee.computed) return callee.property.name;
   return null;
 }
 
@@ -216,34 +186,6 @@ function declaredName(node: Node): string | undefined {
     default:
       return undefined;
   }
-}
-
-/**
- * Visits `node` and every node below it, children in visitor-key order. Kept apart from core's
- * `walk`, which sorts children by source position.
- */
-export function walk(node: Node | null | undefined, visit: (node: Node) => void) {
-  walkWithParent(node, null, visit);
-}
-
-export function walkWithParent(
-  node: Node | null | undefined,
-  parent: Node | null,
-  visit: (node: Node, parent: Node | null) => void,
-) {
-  if (!node) return;
-  visit(node, parent);
-  for (const child of childNodes(node)) walkWithParent(child, node, visit);
-}
-
-function childNodes(node: Node): Node[] {
-  const children: Node[] = [];
-  for (const key of getNodeVisitorKeys(node)) {
-    const value: unknown = Reflect.get(node, key);
-    for (const child of Array.isArray(value) ? value : [value])
-      if (isNode(child)) children.push(child);
-  }
-  return children;
 }
 
 export function declaredAtTopLevel(target: Node): boolean {

@@ -51,7 +51,7 @@ export type Target = { nuxt: string } | { file: string; name: string } | { auto:
 export interface Factory {
   kind: "fetch" | "asyncData";
   text: string;
-  options: Node | null;
+  options: Node | null | undefined;
   param?: string;
 }
 

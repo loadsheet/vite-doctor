@@ -7,6 +7,7 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  memberName,
 } from "../../../../../core/ast.js";
 import { isGuardLayer } from "./routes.js";
 import {
@@ -31,7 +32,6 @@ import {
   scriptReferences,
   serverImportName,
   serverUtilExports,
-  staticPropertyName,
   type GuardFunction,
   type GuardResolver,
   type GuardVerdict,
@@ -282,7 +282,8 @@ function rejectsWrongRuntimeCredential(
     isCurrentRequest(node, event.name) &&
     serverImportName(references, node.callee, ["#imports", "#app", "nuxt/app"]) ===
       "useRuntimeConfig";
-  const isPrivateKey = (key: string) => key !== "" && key !== "app" && key !== "public";
+  const isPrivateKey = (key: string | undefined) =>
+    key !== undefined && key !== "" && key !== "app" && key !== "public";
   const isPrivateConfig = (references: ScriptReferences, node: NodeOf<"Identifier">): boolean => {
     const declaration = localConst(references, node);
     if (!declaration || !declarations.has(declaration)) return false;
@@ -295,11 +296,11 @@ function rejectsWrongRuntimeCredential(
             entry.type === "Property" &&
             entry.value.type === "Identifier" &&
             entry.value.name === node.name &&
-            isPrivateKey(staticPropertyName(entry)),
+            isPrivateKey(propertyName(entry)),
         )
       );
     }
-    if (init?.type !== "MemberExpression" || !isPrivateKey(staticPropertyName(init))) return false;
+    if (init?.type !== "MemberExpression" || !isPrivateKey(memberName(init))) return false;
     if (isRuntimeConfig(references, init.object)) return true;
     const config = localConst(references, init.object);
     return (
