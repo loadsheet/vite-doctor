@@ -6,20 +6,22 @@ import {
   rendersOnServer,
   replacementForBrowserGlobal,
   report,
-  type AnyNode,
 } from "./shared.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import { hasClientPluginRegistrations } from "./client-only-files.js";
 import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node } from "../../../../core/ast.js";
 
-function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
+function isModuleScopeRead(ctx: RuleContext, node: Node) {
   if (nearestFunctionOrProgram(node)?.type !== "Program" || !inRange(node, moduleScriptRange(ctx)))
     return false;
-  for (let child = node; parentOf(child); child = parentOf(child)) {
-    const parent = parentOf(child);
+  for (
+    let child = node, parent = parentOf(node);
+    parent;
+    child = parent, parent = parentOf(parent)
+  ) {
     if (
       (parent.type === "PropertyDefinition" || parent.type === "AccessorProperty") &&
       !parent.static &&
@@ -52,7 +54,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
     const graph = needsGraph ? await ctx.inventory.importGraph() : undefined;
     const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
-      Identifier(node: AnyNode) {
+      Identifier(node) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
         if (inRange(node, clientOnlySetup)) return;
         const proof = evidence.universalBrowserGlobalEvidence(node);

@@ -1,7 +1,7 @@
 import type { SFCBlock, SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptScope, type ScriptScope } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const noLegacyProcessClientServer = createRule({
@@ -19,13 +19,13 @@ export const noLegacyProcessClientServer = createRule({
   create(ctx) {
     let globalProcessReferences: Set<number> | undefined;
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         if (
           node.computed ||
           node.optional ||
-          node.object?.type !== "Identifier" ||
+          node.object.type !== "Identifier" ||
           node.object.name !== "process" ||
-          node.property?.type !== "Identifier" ||
+          node.property.type !== "Identifier" ||
           !["client", "server"].includes(node.property.name)
         )
           return;
@@ -57,6 +57,7 @@ export const noLegacyProcessClientServer = createRule({
 
 function findGlobalProcessReferences(ctx: RuleContext): Set<number> {
   try {
+    // The Rule API leaves the descriptor `unknown`; for a Vue SFC it is the parsed SFCDescriptor.
     const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
     if (!descriptor) {
       return new Set(
@@ -96,12 +97,9 @@ function collectGlobalProcessReferences(parsed: ScriptScope | undefined, block?:
   if (!parsed) return [];
   const offset = block?.loc.start.offset ?? 0;
   const references =
-    parsed.scopeManager?.globalScope?.through
+    parsed.scopeManager.globalScope?.through
       .filter((reference) => reference.identifier.name === "process")
-      .flatMap((reference) => {
-        const range = reference.identifier.range;
-        return range ? [range[0] + offset] : [];
-      }) ?? [];
+      .map((reference) => reference.identifier.range[0] + offset) ?? [];
   if (
     references.length ||
     parsed.scopeManager.scopes.some((scope) =>
@@ -111,6 +109,6 @@ function collectGlobalProcessReferences(parsed: ScriptScope | undefined, block?:
     return references;
   const source = block?.content ?? "";
   return [...source.matchAll(/\bprocess\.(?:client|server)\b/g)].map(
-    (match) => match.index! + offset,
+    (match) => match.index + offset,
   );
 }
