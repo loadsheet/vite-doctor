@@ -1,6 +1,6 @@
-import { type AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export const noIgnoredCompatibilityConfig = createRule({
   meta: {
@@ -21,7 +21,7 @@ export const noIgnoredCompatibilityConfig = createRule({
   create(ctx) {
     if (!/(^|\/)nuxt\.config\.[cm]?[jt]s$/.test(ctx.file.relativePath)) return;
     return {
-      Property(node: AnyNode) {
+      Property(node) {
         const key = propertyName(node);
         const parent = containingObjectProperty(node);
         if (!parent || !isExportedNuxtConfigObject(parentOf(parent))) return;
@@ -49,35 +49,43 @@ export const noIgnoredCompatibilityConfig = createRule({
   },
 });
 
-function containingObjectProperty(node: AnyNode): AnyNode {
+function containingObjectProperty(node: Node): NodeOf<"Property"> | null {
   const object = parentOf(node);
   if (object?.type !== "ObjectExpression") return null;
   const property = parentOf(object);
   return property?.type === "Property" ? property : null;
 }
 
-function isExportedNuxtConfigObject(node: AnyNode): boolean {
+function isExportedNuxtConfigObject(node: Node | undefined): boolean {
   if (node?.type !== "ObjectExpression") return false;
   let parent = unwrapParent(parentOf(node));
-  if (parent?.type === "CallExpression" && parent.callee?.name === "defineNuxtConfig") {
+  if (
+    parent?.type === "CallExpression" &&
+    parent.callee.type === "Identifier" &&
+    parent.callee.name === "defineNuxtConfig"
+  ) {
     parent = unwrapParent(parentOf(parent));
   }
   return parent?.type === "ExportDefaultDeclaration";
 }
 
-function unwrapParent(node: AnyNode): AnyNode {
+const PARENT_WRAPPERS = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "ParenthesizedExpression",
+]);
+
+function unwrapParent(node: Node | undefined): Node | undefined {
   let current = node;
-  while (
-    current &&
-    ["TSAsExpression", "TSSatisfiesExpression", "ParenthesizedExpression"].includes(current.type)
-  ) {
+  while (current && PARENT_WRAPPERS.has(current.type)) {
     current = parentOf(current);
   }
   return current;
 }
 
-function propertyName(node: AnyNode): string | null {
-  if (node.key?.type === "Identifier") return node.key.name;
-  if (typeof node.key?.value === "string") return node.key.value;
+// Unlike core propertyName, a computed `[name]` key still reads as `name`.
+function propertyName(node: NodeOf<"Property">): string | null {
+  if (node.key.type === "Identifier") return node.key.name;
+  if (node.key.type === "Literal" && typeof node.key.value === "string") return node.key.value;
   return null;
 }

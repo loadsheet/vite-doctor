@@ -9,8 +9,9 @@ import {
 } from "../../../../core/internal/template.js";
 import { diagnostics } from "../../diagnostics.js";
 import { unwrap } from "./nuxt-config-ast.js";
-import { AnyNode, createRule, isRuntimeAppFile } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { createRule, isRuntimeAppFile } from "./shared.js";
+import type { Argument, CallExpression, Program } from "oxc-parser";
+import { defaultExportOf, parentOf, propertyName, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/navigate-to-external";
 // ufo's hasProtocol(toPath, { acceptRelative: true }), which navigateTo uses to spot external URLs.
@@ -37,7 +38,7 @@ export const navigateToExternal = createRule({
     if (!isRuntimeAppFile(ctx)) return;
     const scope = fileScriptScope(ctx);
     if (!scope) return;
-    const check = (call: AnyNode) => {
+    const check = (call: CallExpression) => {
       const url = externalUrl(call);
       if (url) {
         const [start, end] = call.range ?? [call.start, call.end];
@@ -47,12 +48,13 @@ export const navigateToExternal = createRule({
     return {
       Program() {
         for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
-          if (call.callee?.type !== "Identifier") continue;
+          if (call.callee.type !== "Identifier") continue;
           const reference = scope.references.get(call.callee);
           if (reference && isNuxtBinding(ctx, call.callee.name, reference.resolved)) check(call);
         }
       },
       SFC(sfc) {
+        // `sfc.descriptor` is typed `unknown` in core; it is the compiler-sfc descriptor.
         const { script, scriptSetup, template } = sfc.descriptor as SFCDescriptor;
         if (script?.src || !template || template.src || (template.lang && template.lang !== "html"))
           return;
@@ -75,7 +77,7 @@ export const navigateToExternal = createRule({
           ctx.file.templateAst,
           (ast, locals) => {
             for (const { id } of templateExpressionReferences(ast)) {
-              const call = parentOf(id as AnyNode);
+              const call = parentOf(id);
               if (
                 !locals.has(id.name) &&
                 call?.type === "CallExpression" &&
@@ -102,9 +104,8 @@ const STATIC_OPTIONS = new Set([
 ]);
 const BINDING_OPTIONS = new Set(["props", "methods", "computed", "inject"]);
 
-function classicInstanceBindings(ast: AnyNode): Set<string> | undefined {
-  const declaration = ast.body.find((node: AnyNode) => node.type === "ExportDefaultDeclaration");
-  const options = objectEntries(unwrap(declaration?.declaration));
+function classicInstanceBindings(ast: Program): Set<string> | undefined {
+  const options = objectEntries(unwrap(defaultExportOf(ast)));
   if (!options) return undefined;
   const names = new Set<string>();
   for (const [key, value] of options) {
@@ -124,14 +125,14 @@ function classicInstanceBindings(ast: AnyNode): Set<string> | undefined {
   return names;
 }
 
-function objectEntries(node: AnyNode): Array<[string, AnyNode]> | undefined {
+function objectEntries(node: Node | null): Array<[string, Node | null]> | undefined {
   if (node?.type !== "ObjectExpression") return undefined;
-  const entries: Array<[string, AnyNode]> = [];
+  const entries: Array<[string, Node | null]> = [];
   for (const property of node.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init")
       return undefined;
-    const name = property.key.name ?? property.key.value;
-    if (typeof name !== "string" || name === "__proto__") return undefined;
+    const name = propertyName(property);
+    if (name === undefined || name === "__proto__") return undefined;
     entries.push([name, unwrap(property.value)]);
   }
   return entries;
@@ -171,8 +172,9 @@ function isNuxtAutoImport(ctx: RuleContext, name: string, explicit: boolean): bo
 }
 
 /** The URL prefix the call navigates to when it is an external URL without `external: true`. */
-function externalUrl(call: AnyNode): { prefix: string; complete: boolean } | undefined {
-  const [target, options] = call.arguments ?? [];
+function externalUrl(call: CallExpression): { prefix: string; complete: boolean } | undefined {
+  const target = call.arguments.at(0);
+  const options = call.arguments.at(1);
   if (!target || target.type === "SpreadElement") return undefined;
   const url = literalPrefix(target);
   if (!url || SCRIPT_PROTOCOL.test(url.prefix)) return undefined;
@@ -185,28 +187,28 @@ function externalUrl(call: AnyNode): { prefix: string; complete: boolean } | und
  * Whether the options object provably leaves `external` unset or false. `open` takes another
  * path on the client, and spreads or computed values may set `external`.
  */
-function lacksExternal(options: AnyNode): boolean {
+function lacksExternal(options: Argument): boolean {
   if (options.type !== "ObjectExpression") return false;
-  for (const property of options.properties ?? []) {
+  for (const property of options.properties) {
     if (property.type !== "Property" || property.computed) return false;
-    const key = property.key?.name ?? property.key?.value;
+    const key = propertyName(property);
     if (key === "open") return false;
     if (key !== "external") continue;
-    if (property.value?.type !== "Literal" || property.value.value !== false) return false;
+    if (property.value.type !== "Literal" || property.value.value !== false) return false;
   }
   return true;
 }
 
 /** The leading literal text of a string expression, and whether it is the whole string. */
-function literalPrefix(node: AnyNode): { prefix: string; complete: boolean } | undefined {
-  if (node?.type === "Literal" && typeof node.value === "string")
+function literalPrefix(node: Node): { prefix: string; complete: boolean } | undefined {
+  if (node.type === "Literal" && typeof node.value === "string")
     return { prefix: node.value, complete: true };
-  if (node?.type === "TemplateLiteral") {
-    const head = node.quasis?.[0]?.value?.cooked;
+  if (node.type === "TemplateLiteral") {
+    const head = node.quasis.at(0)?.value.cooked;
     if (typeof head !== "string") return undefined;
     return { prefix: head, complete: node.expressions.length === 0 };
   }
-  if (node?.type === "BinaryExpression" && node.operator === "+") {
+  if (node.type === "BinaryExpression" && node.operator === "+") {
     const left = literalPrefix(node.left);
     if (!left) return undefined;
     if (!left.complete) return left;
@@ -218,7 +220,11 @@ function literalPrefix(node: AnyNode): { prefix: string; complete: boolean } | u
   return undefined;
 }
 
-function report(ctx: RuleContext, call: AnyNode, url: { prefix: string; complete: boolean }) {
+function report(
+  ctx: RuleContext,
+  call: { start: number; end: number },
+  url: { prefix: string; complete: boolean },
+) {
   const shown = url.complete ? url.prefix : `${url.prefix}…`;
   ctx.report(
     diagnostics.NUXT0101({

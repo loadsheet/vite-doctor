@@ -9,8 +9,15 @@ import {
 } from "../../../../core/internal/workspace-packages.js";
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 import { diagnostics } from "../../diagnostics.js";
-import type { AnyNode } from "./shared.js";
-import { literalValueOf, unwrapExpression, type WrapperSet } from "../../../../core/ast.js";
+import {
+  defaultExportOf,
+  isNodeOf,
+  literalValueOf,
+  propertyName,
+  unwrapExpression,
+  type Node,
+  type WrapperSet,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/plugins/no-island-disabled-dependency";
 const WRAPPERS: WrapperSet = new Set([
@@ -24,8 +31,8 @@ interface PluginMeta {
   text: string;
   name?: string;
   /** Unset when the plugin object is not literal enough to read its metadata. */
-  dependsOn?: Array<{ name: string; node: AnyNode }>;
-  islandsDisabled?: { node: AnyNode };
+  dependsOn?: Array<{ name: string; node: Node }>;
+  islandsDisabled?: { node: Node };
   readable: boolean;
 }
 
@@ -86,8 +93,8 @@ export const noIslandDisabledPluginDependency = createRule({
           recordRegistrationGap(ctx, root, "island");
           return;
         }
-        for (const { plugin, dependency, target } of dependencies) {
-          report(ctx, root, plugin, dependency, target);
+        for (const { plugin, dependency, target, islands } of dependencies) {
+          report(ctx, root, plugin, dependency, target, islands);
         }
       },
     };
@@ -109,7 +116,9 @@ function findDependencies(plugins: PluginMeta[], requireUnique = true) {
       const targets = names.get(dependency.name) ?? [];
       if (requireUnique && targets.length !== 1) return [];
       const target = targets.find((candidate) => candidate.islandsDisabled);
-      return target ? [{ plugin, dependency, target }] : [];
+      return target?.islandsDisabled
+        ? [{ plugin, dependency, target, islands: target.islandsDisabled.node }]
+        : [];
     }),
   );
 }
@@ -118,15 +127,16 @@ function report(
   ctx: RuleContext,
   root: string,
   plugin: PluginMeta,
-  dependency: { name: string; node: AnyNode },
+  dependency: { name: string; node: Node },
   target: PluginMeta,
+  islands: Node,
 ) {
   const targetPath = relative(root, target.file);
   ctx.report(
     diagnostics.NUXT0104({
       why: `This plugin depends on '${dependency.name}' (${targetPath}), which sets env: { islands: false }. When Nuxt renders a server component island it skips '${dependency.name}', so it never resolves, and this plugin waits for it and silently never runs in that render.`,
       fix: `Remove '${dependency.name}' from dependsOn if this plugin can run without it, or set env: { islands: false } on this plugin too so neither runs in islands.`,
-      sources: [`${targetPath}:${rangeOf(ctx, target, target.islandsDisabled!.node).line}`],
+      sources: [`${targetPath}:${rangeOf(ctx, target, islands).line}`],
     }),
     {
       ruleId: RULE_ID,
@@ -138,7 +148,7 @@ function report(
       related: [
         {
           file: target.file,
-          range: rangeOf(ctx, target, target.islandsDisabled!.node),
+          range: rangeOf(ctx, target, islands),
           message: `'${dependency.name}' opts out of island renders here`,
         },
       ],
@@ -146,7 +156,7 @@ function report(
   );
 }
 
-function rangeOf(ctx: RuleContext, plugin: PluginMeta, node: AnyNode): SourceRange {
+function rangeOf(ctx: RuleContext, plugin: PluginMeta, node: Node): SourceRange {
   return ctx.helpers.rangeFromOffsets(plugin.file, plugin.text, node.start, node.end);
 }
 
@@ -172,15 +182,15 @@ function explicitPluginCandidates(ctx: RuleContext, root: string, sources: Set<s
       unresolved = plugins !== undefined;
       break;
     }
-    for (const element of plugins.elements ?? []) {
+    for (const element of plugins.elements) {
       const entry = unwrapExpression(element, WRAPPERS);
       const srcProperty =
         entry?.type === "ObjectExpression"
           ? entry.properties.findLast(
-              (property: AnyNode) =>
+              (property) =>
                 property.type === "Property" &&
                 !property.computed &&
-                (property.key.name ?? property.key.value) === "src",
+                propertyName(property) === "src",
             )
           : undefined;
       const src =
@@ -208,46 +218,49 @@ function explicitPluginCandidates(ctx: RuleContext, root: string, sources: Set<s
 
 function readPlugin(file: string, text: string): PluginMeta | undefined {
   const unreadable = { file, text, readable: false };
-  const program = parseScript(file, text) as AnyNode;
-  if (!program) return unreadable;
-  const exported = program.body?.find(
-    (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
-  )?.declaration;
-  const call = unwrapExpression(exported, WRAPPERS);
-  if (call?.type !== "CallExpression" || call.callee?.name !== "defineNuxtPlugin") return undefined;
-  const object = unwrapExpression(call.arguments?.[0], WRAPPERS);
+  const program = parseScript(file, text);
+  if (!isNodeOf(program, "Program")) return unreadable;
+  const call = unwrapExpression(defaultExportOf(program), WRAPPERS);
+  if (
+    call?.type !== "CallExpression" ||
+    call.callee.type !== "Identifier" ||
+    call.callee.name !== "defineNuxtPlugin"
+  )
+    return undefined;
+  const object = unwrapExpression(call.arguments.at(0), WRAPPERS);
   // A function plugin has no name, dependsOn or env.
-  if (FUNCTION_TYPES.has(object?.type)) return undefined;
+  if (object?.type === "FunctionExpression" || object?.type === "ArrowFunctionExpression")
+    return undefined;
   if (object?.type !== "ObjectExpression") return unreadable;
   const plugin: PluginMeta = { file, text, readable: true };
   for (const property of object.properties) {
     if (property.type !== "Property" || property.computed) return unreadable;
-    const key = property.key.name ?? property.key.value;
+    const key = propertyName(property);
     const value = unwrapExpression(property.value, WRAPPERS);
     if (key === "name") {
-      if (typeof value?.value !== "string") return unreadable;
-      plugin.name = value.value;
+      const name = literalValueOf(value);
+      if (typeof name !== "string") return unreadable;
+      plugin.name = name;
     } else if (key === "dependsOn") {
-      if (value?.type !== "ArrayExpression") continue;
-      const names = value.elements.map((element: AnyNode) =>
-        typeof element?.value === "string" ? { name: element.value, node: element } : undefined,
-      );
-      if (names.every(Boolean)) plugin.dependsOn = names;
+      if (value.type !== "ArrayExpression") continue;
+      const names = value.elements.map((element) => {
+        const name = literalValueOf(element);
+        return element && typeof name === "string" ? { name, node: element } : undefined;
+      });
+      if (names.every((name) => name !== undefined)) plugin.dependsOn = names;
     } else if (key === "env") {
-      if (value?.type !== "ObjectExpression") return unreadable;
+      if (value.type !== "ObjectExpression") return unreadable;
       for (const option of value.properties) {
         if (option.type !== "Property" || option.computed) return unreadable;
-        if ((option.key.name ?? option.key.value) !== "islands") continue;
-        const islands = unwrapExpression(option.value, WRAPPERS);
-        if (typeof islands?.value !== "boolean") return unreadable;
-        if (islands.value === false) plugin.islandsDisabled = { node: option };
+        if (propertyName(option) !== "islands") continue;
+        const islands = literalValueOf(unwrapExpression(option.value, WRAPPERS));
+        if (typeof islands !== "boolean") return unreadable;
+        if (!islands) plugin.islandsDisabled = { node: option };
       }
     }
   }
   return plugin;
 }
-
-const FUNCTION_TYPES = new Set(["FunctionExpression", "ArrowFunctionExpression"]);
 
 /**
  * Whether island renders can happen: experimental.componentIslands is not turned off and the app
@@ -257,15 +270,15 @@ function islandsRender(ctx: RuleContext): boolean | undefined {
   const inventory = ctx.project.nuxt?.manifest;
   if (inventory?.componentIslands === false) return false;
   if (inventory?.componentIslands === undefined) return undefined;
-  if (inventory?.hasServerPageIslands) return true;
-  const components = inventory?.resolvedComponents;
+  if (inventory.hasServerPageIslands) return true;
+  const components = inventory.resolvedComponents;
   if (components) {
     const clients = new Set(
       components.filter(({ mode }) => mode === "client").map(({ name }) => name),
     );
     if (components.some(({ name, mode }) => mode === "server" && !clients.has(name))) return true;
   }
-  return components && inventory?.hasServerPageIslands === false ? false : undefined;
+  return components && inventory.hasServerPageIslands === false ? false : undefined;
 }
 
 function recordRegistrationGap(ctx: RuleContext, root: string, kind: "island" | "plugin") {

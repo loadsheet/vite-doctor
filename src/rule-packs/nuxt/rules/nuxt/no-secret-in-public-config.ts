@@ -1,6 +1,6 @@
 import { diagnostics } from "../../diagnostics.js";
-import { AnyNode, createRule, report } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { createRule, report } from "./shared.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const SECRET_NAME = /(?:secret|password|passwd|private)$/i;
 const SECRET_KEY_NAME =
@@ -28,7 +28,7 @@ export const noSecretInPublicConfig = createRule({
   create(ctx) {
     if (!/nuxt\.config\.[cm]?[jt]s$/.test(ctx.file.relativePath)) return;
     return {
-      Property(node: AnyNode) {
+      Property(node) {
         const key = staticKey(node);
         if (typeof key !== "string") return;
         const kind = secretKind(key, node);
@@ -68,9 +68,9 @@ export const noSecretInPublicConfig = createRule({
 });
 
 /** The path below runtimeConfig.public, or undefined outside it. */
-function publicConfigPath(node: AnyNode): string | undefined {
+function publicConfigPath(node: Node): string | undefined {
   const path: string[] = [];
-  let current = node;
+  let current: Node | undefined = node;
   while (current) {
     if (current.type === "Property") {
       const key = staticKey(current);
@@ -82,7 +82,7 @@ function publicConfigPath(node: AnyNode): string | undefined {
       }
       path.unshift(formatPathSegment(current, key));
     }
-    const parent = parentOf(current);
+    const parent: Node | undefined = parentOf(current);
     if (
       parent &&
       !["Property", "ObjectExpression", "ArrayExpression", "SpreadElement"].includes(parent.type) &&
@@ -94,33 +94,37 @@ function publicConfigPath(node: AnyNode): string | undefined {
   return undefined;
 }
 
-function formatPathSegment(property: AnyNode, key: string | undefined): string {
+function formatPathSegment(property: NodeOf<"Property">, key: string | undefined): string {
   if (key !== undefined)
     return /^[a-z_$][\w$]*$/i.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
   const literal = property.key;
-  return literal?.type === "Literal" && typeof literal.value === "number"
+  return literal.type === "Literal" && typeof literal.value === "number"
     ? `[${literal.value}]`
     : "[?]";
 }
 
-function staticKey(property: AnyNode): string | undefined {
+// Same shapes as core propertyKey(property.key, property.computed); V15a swaps it.
+function staticKey(property: Node): string | undefined {
+  if (property.type !== "Property") return undefined;
   const key = property.key;
-  if (!property.computed && key?.type === "Identifier") return key.name;
-  if (key?.type === "Literal" && typeof key.value === "string") return key.value;
-  if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
+  if (!property.computed && key.type === "Identifier") return key.name;
+  if (key.type === "Literal" && typeof key.value === "string") return key.value;
+  if (key.type === "TemplateLiteral" && key.expressions.length === 0)
     return key.quasis[0]?.value.cooked ?? undefined;
 }
 
-function isTypeWrapper(node: AnyNode): boolean {
-  return [
-    "TSAsExpression",
-    "TSSatisfiesExpression",
-    "TSNonNullExpression",
-    "ParenthesizedExpression",
-  ].includes(node?.type);
+const TYPE_WRAPPERS = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "ParenthesizedExpression",
+]);
+
+function isTypeWrapper(node: Node | undefined): boolean {
+  return node !== undefined && TYPE_WRAPPERS.has(node.type);
 }
 
-function secretKind(key: string, node: AnyNode): "secret" | "api-key" | undefined {
+function secretKind(key: string, node: Node): "secret" | "api-key" | undefined {
   if (SECRET_NAME.test(key) || SECRET_KEY_NAME.test(key)) return "secret";
   if (/token$/i.test(key)) return isPublicTokenName(key) ? undefined : "secret";
   if (!/api_?key$/i.test(key) || PUBLIC_KEY_QUALIFIER.test(key)) return;
@@ -141,9 +145,12 @@ function isPublicTokenName(key: string): boolean {
   );
 }
 
-function hasSiblingKeys(property: AnyNode, keys: string[]): boolean {
-  const siblings = new Set(
-    (parentOf(property)?.properties ?? []).map((item: AnyNode) => staticKey(item)),
-  );
+function hasSiblingKeys(property: Node, keys: string[]): boolean {
+  const parent = parentOf(property);
+  const properties =
+    parent?.type === "ObjectExpression" || parent?.type === "ObjectPattern"
+      ? parent.properties
+      : [];
+  const siblings = new Set(properties.map(staticKey));
   return keys.every((key) => siblings.has(key));
 }
