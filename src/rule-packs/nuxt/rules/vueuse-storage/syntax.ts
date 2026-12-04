@@ -1,8 +1,8 @@
 import type { Program } from "oxc-parser";
 import {
-  calleeName,
   isFunctionNode,
   parentOf,
+  propertyKey,
   type FunctionNode,
   type Node,
   type NodeOf,
@@ -18,6 +18,15 @@ export type Owner = FunctionNode | Program;
 
 /** A property key's value: a name, or a literal key's value such as `1` in `{ 1: x }`. */
 export type KeyValue = NodeOf<"Literal">["value"];
+
+export function directCalleeName(call: Call): string {
+  return call.callee.type === "Identifier" ? call.callee.name : "";
+}
+
+export function storageFieldKey(property: Node): KeyValue | undefined {
+  if (property.type !== "Property" || property.computed) return undefined;
+  return property.key.type === "Literal" ? property.key.value : propertyKey(property.key, false);
+}
 
 export type Shadow = { name: string; scope: Node | undefined };
 
@@ -89,7 +98,7 @@ export function isInsideDeferredFunction(
     );
     if (!uses.length) return false;
     return uses.every((call) => {
-      if (DEFERRED_CALLBACKS.has(calleeName(call) ?? "") && passes(call)) return true;
+      if (DEFERRED_CALLBACKS.has(directCalleeName(call)) && passes(call)) return true;
       if (isInsideCallback(call, DEFERRED_CALLBACKS)) return true;
       const caller = ownerFunction(call);
       if (!caller || caller.type === "Program") return false;
@@ -173,8 +182,9 @@ export function isInsideCallback(node: Node, names: Set<string>) {
       parent?.type === "CallExpression" &&
       parent.arguments.some((argument) => argument === current)
     ) {
-      if (names.has(calleeName(parent) ?? "")) return true;
-      if (calleeName(parent) === "watch" && parent.arguments[0] !== current) return true;
+      const name = directCalleeName(parent);
+      if (names.has(name)) return true;
+      if (name === "watch" && parent.arguments[0] !== current) return true;
     }
   }
   return false;

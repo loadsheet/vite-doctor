@@ -12,7 +12,6 @@ import { storageRendersOnServer } from "../nuxt/storage-render-context.js";
 import { isRenderedTemplateName } from "../nuxt/shared.js";
 import {
   parentOf,
-  propertyName,
   scopeNode,
   unwrapExpression,
   TYPE_AND_PARENS,
@@ -20,7 +19,13 @@ import {
   type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
-import { type Call, type Identifier, type KeyValue, ownerFunction } from "./syntax.js";
+import {
+  type Call,
+  type Identifier,
+  type KeyValue,
+  ownerFunction,
+  storageFieldKey,
+} from "./syntax.js";
 
 type ReferenceOf = (identifier: Identifier) => ScopeReference | undefined;
 
@@ -138,7 +143,7 @@ export function returnedStorage(
         origin === "marked" ||
         (origin === "ref" && markedAt !== undefined && markedAt < result.start);
       if (origin === "ref" && !marked) unprotected = true;
-      const key = propertyName(property);
+      const key = storageFieldKey(property);
       if (marked && key !== undefined) keys.add(key);
     }
   }

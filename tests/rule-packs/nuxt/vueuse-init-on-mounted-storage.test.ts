@@ -59,6 +59,49 @@ const label = computed(() => granularity.value === 'week' ? 'Week' : 'Month')`,
   expect(result.diagnostics[0]!.suggestion).toContain("useCookie()");
 });
 
+test("does not assume local member calls have Vue callback timing", async () => {
+  expect(
+    await lines({
+      "app/components/Eager.vue": component(
+        `const callbacks = { onMounted: (run: () => void) => run() }
+const theme = ref('light')
+callbacks.onMounted(() => { theme.value = useLocalStorage('theme', 'light').value })`,
+        "<p>{{ theme }}</p>",
+      ),
+    }),
+  ).toEqual(["Eager.vue:4"]);
+});
+
+test("does not treat a local computed method as render evidence", async () => {
+  expect(
+    await lines({
+      "app/components/Constant.vue": component(
+        `const helpers = { computed: (_read: () => string) => 'light' }
+const stored = useLocalStorage('theme', 'light')
+const theme = helpers.computed(() => stored.value)`,
+        "<p>{{ theme }}</p>",
+      ),
+    }),
+  ).toEqual([]);
+});
+
+test("traces numeric storage keys through composable return destructuring", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/composables/useTheme.ts": `export function useTheme() { return { 1: useLocalStorage('theme', 'light') } }`,
+      "app/components/Theme.vue": component(
+        `import { useTheme } from '../composables/useTheme'
+const { 1: theme } = useTheme()`,
+        "<p>{{ theme }}</p>",
+      ),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.why)).toEqual([
+    expect.stringContaining("The server uses the default value"),
+  ]);
+});
+
 test("reports composables that return or cache storage refs", async () => {
   expect(
     await lines({
@@ -788,17 +831,24 @@ export const useColor = defineStore('color', () => ({
   lastColor: skipHydrate(useLocalStorage('lastColor', 'red')),
   other: skipHydrate(useLocalStorage('other', 'green')),
   deferred: skipHydrate(useLocalStorage('deferred', 'blue', { initOnMounted: true })),
+  1: skipHydrate(useLocalStorage('numeric', 'yellow')),
 }))`,
       "app/components/Color.vue": component(
         `import { useColor } from '../stores/color'
 const store = useColor()`,
-        "<p>{{ store.lastColor }} {{ store.deferred }}</p>",
+        "<p>{{ store.lastColor }} {{ store.deferred }} {{ store[1] }}</p>",
       ),
     },
   });
-  expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
-  expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
-  expect(result.diagnostics[0]!.suggestion).toContain("initOnMounted: true");
+  expect(
+    result.diagnostics
+      .map((diagnostic) => diagnostic.range?.line ?? 0)
+      .toSorted((left, right) => left - right),
+  ).toEqual([3, 6]);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.why).toContain("the server rendered the default value");
+    expect(diagnostic.suggestion).toContain("initOnMounted: true");
+  }
 });
 
 test("skips a rendered store ref when its component only renders inside ClientOnly", async () => {

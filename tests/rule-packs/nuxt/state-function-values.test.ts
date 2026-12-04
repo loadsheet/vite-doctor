@@ -49,6 +49,8 @@ const safe = [
   "() => ({ ...new Map([['callback', () => 1]]) })",
   "() => ({ callback: () => 1, callback: 1 })",
   "() => ({ ['callback']: () => 1, callback: 1 })",
+  "() => ({ [true]: () => 1, 'true': 1 })",
+  "() => ({ [1n]: () => 1, '1': 1 })",
   "() => ({ callback: () => 1, ...{ callback: 1 } })",
   "() => ({ get callback() { return () => 1 }, callback: 1 })",
   "() => ({ ...{ get callback() { return () => 1 } }, set callback(value) {} })",

@@ -2,7 +2,7 @@ import type { FunctionBody, ObjectProperty } from "oxc-parser";
 import { createRule, report } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import {
-  propertyKeyOrIndex,
+  propertyKey,
   unwrapExpression,
   type Node,
   type NodeOf,
@@ -186,7 +186,10 @@ function payloadProperties(node: NodeOf<"ObjectExpression">): Map<unknown, Paylo
           properties.set(key, { ...value, kind: "init" });
       continue;
     }
-    const key = propertyKeyOrIndex(property.key, property.computed) ?? property;
+    const key =
+      property.key.type === "Literal"
+        ? String(property.key.value)
+        : (propertyKey(property.key, property.computed) ?? property);
     if (property.kind === "set" && properties.get(key)?.kind === "get") continue;
     properties.set(key, {
       kind: property.kind,
