@@ -10,7 +10,7 @@ import {
 } from "../../../../../core/ast.js";
 import { memberName, propertyName, vueApiCall } from "../vue-api.js";
 import { classifyCall } from "./calls.js";
-import { importedValue } from "./modules.js";
+import { importBindingValue } from "./modules.js";
 import {
   type HtmlSource,
   type Where,
@@ -232,7 +232,7 @@ export function classifyVariable(
     switch (definition?.type) {
       case "ImportBinding":
         // A variable resolves in a unit's scope, so `where` has that unit.
-        return importedValue(state, definition, path, where.unit!);
+        return importBindingValue(state, definition, path, where.unit!);
       case "Parameter": {
         const fn = scopeNode(definition.node);
         return isFunctionNode(fn)

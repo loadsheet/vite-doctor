@@ -23,7 +23,7 @@ import { importBinding, moduleVariable, isLocalSpecifier } from "./syntax.js";
 import { UNTRUSTED_CALLS, SCRIPT_EXTENSIONS, MAX_STEPS } from "./tables.js";
 import { classify, classifyVariable } from "./values.js";
 
-export function importedValue(
+export function importBindingValue(
   state: TracerState,
   definition: ImportBindingDefinition,
   path: string[],
@@ -59,7 +59,7 @@ function moduleValue(
       ? TRUSTED
       : unresolved;
   }
-  const file = resolveModule(state, from, source);
+  const file = resolveModuleFile(state, from, source);
   if (!file) return unresolved;
   const binding = `${file}:${imported}`;
   if (seen.has(binding)) return unresolved;
@@ -125,7 +125,7 @@ function scannedModules(state: TracerState, dir: string): string[] {
     if (entry.isFile() && SCRIPT_EXTENSIONS.some((extension) => entry.name.endsWith(extension)))
       files.push(path);
     else if (entry.isDirectory()) {
-      const index = resolveModule(state, join(path, "index.ts"), "./index");
+      const index = resolveModuleFile(state, join(path, "index.ts"), "./index");
       if (index) files.push(index);
     }
   }
@@ -153,7 +153,7 @@ export function viteAlias(state: TracerState, source: string): ReturnType<typeof
   return matchViteAlias(aliases, source);
 }
 
-export function resolveModule(state: TracerState, from: string, source: string): string | null {
+export function resolveModuleFile(state: TracerState, from: string, source: string): string | null {
   const base = moduleBase(state, from, source);
   if (!base || base.endsWith(".vue")) return null;
   const stem = base.replace(/\.[cm]?js$/, "");

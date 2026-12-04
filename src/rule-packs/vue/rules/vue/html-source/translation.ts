@@ -14,7 +14,7 @@ import {
   worst,
   type TracerState,
 } from "./state.js";
-import { resolveName } from "./calls.js";
+import { resolveTracedName } from "./calls.js";
 import { declaratorOf, importOfVariable, unwrapValue } from "./syntax.js";
 import { LOCALE_WRITES, MAX_STEPS } from "./tables.js";
 import { classify, sourceText } from "./values.js";
@@ -90,7 +90,7 @@ function translationParameter(state: TracerState, input: Node | null, where: Whe
   if (node.type === "CallExpression" && node.callee.type === "Identifier") {
     const callee = node.callee;
     const local = where.template?.has(callee.name) === true;
-    const variable = local ? undefined : resolveName(state, callee, where);
+    const variable = local ? undefined : resolveTracedName(state, callee, where);
     if (
       (callee.name === "$t" &&
         !variable &&
