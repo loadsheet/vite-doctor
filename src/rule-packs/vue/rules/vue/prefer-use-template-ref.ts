@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
 import { createRule, report } from "./shared.js";
 
@@ -24,9 +23,9 @@ export const preferUseTemplateRef = createRule({
         if (ref) refs.add(ref);
       });
     return {
-      VariableDeclarator(node: AnyNode) {
+      VariableDeclarator(node) {
         if (
-          node.id?.type === "Identifier" &&
+          node.id.type === "Identifier" &&
           refs.has(node.id.name) &&
           ctx.helpers.isCall(node.init, "ref")
         ) {

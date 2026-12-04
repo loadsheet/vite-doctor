@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "vite-plus/test";
 import { createProjectFixture } from "../../../src/core/testkit.ts";
-import { requireExplicitEmits } from "../../../src/rule-packs/vue/rules/vue/require-explicit-emits.ts";
+import { requireExplicitEmits } from "../../../src/rule-packs/vue/rules/vue/require-explicit-emits/index.ts";
 
 const RULE_ID = "vue/attrs/require-explicit-emits";
 

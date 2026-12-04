@@ -1,17 +1,20 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
+import { isRecord } from "../../../../core/internal/utils.js";
 import { literalStrings, localTypes, propertyKey, typeMembers } from "./macro-types.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { memberName } from "./vue-api.js";
 
-interface Options {
-  allowDefaultModelValue?: boolean;
-}
+type LocalTypes = NonNullable<ReturnType<typeof localTypes>>;
+type CallNode = NodeOf<"CallExpression">;
+type HasLocalBinding = (node: Node) => boolean;
+type NodeText = (node: Node) => string;
 
 interface ModelProp {
   name: string;
-  node: AnyNode;
+  node: Node;
   hasDefault: boolean;
   typeArgument?: string;
   options?: string;
@@ -42,29 +45,30 @@ export const preferDefineModel = createRule({
     frameworkVersions: { vue: ">=3.4" },
   },
   create(ctx) {
-    const options = (ctx.options ?? {}) as Options;
-    if (!(ctx.file.sfc?.descriptor as AnyNode)?.scriptSetup) return;
+    const { options } = ctx;
+    const allowDefaultModelValue = isRecord(options) && options.allowDefaultModelValue;
+    // Boundary: SfcHandle types the compiler-sfc descriptor as unknown.
+    if (!(ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup) return;
 
-    const text = (node: AnyNode) => ctx.file.text.slice(node.range[0], node.range[1]);
-    let types: Map<string, AnyNode[]> | undefined;
+    const text: NodeText = (node) => ctx.file.text.slice(node.start, node.end);
+    const isLocal: HasLocalBinding = (node) => ctx.helpers.hasLocalBinding(node);
+    let types: LocalTypes | undefined;
     const props: ModelProp[] = [];
     const emits = new Set<string>();
     const seeded = new Set<string | undefined>();
     let hasDefineModel = false;
 
     return {
-      Program(node: AnyNode) {
-        types = localTypes(node.body ?? []);
+      Program(node) {
+        types = localTypes(node.body);
       },
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (ctx.helpers.isCall(node, "defineModel")) hasDefineModel = true;
         if (ctx.helpers.isCall(node, "defineProps"))
-          props.push(
-            ...modelProps(node, types ?? new Map(), text, (id) => ctx.helpers.hasLocalBinding(id)),
-          );
+          props.push(...modelProps(node, types ?? new Map(), text, isLocal));
         if (ctx.helpers.isCall(node, "defineEmits"))
           for (const event of emitNames(node, types ?? new Map())) emits.add(event);
-        const seededProp = vModelDefaultValueProp(node, (id) => ctx.helpers.hasLocalBinding(id));
+        const seededProp = vModelDefaultValueProp(node, isLocal);
         if (seededProp !== null) seeded.add(seededProp);
       },
       "Program:exit"() {
@@ -73,8 +77,7 @@ export const preferDefineModel = createRule({
         for (const prop of props) {
           if (!emits.has(`update:${prop.name}`) || reported.has(prop.name)) continue;
           if (seeded.has(prop.name) || seeded.has(undefined)) continue;
-          if (!options.allowDefaultModelValue && prop.name === "modelValue" && prop.hasDefault)
-            continue;
+          if (!allowDefaultModelValue && prop.name === "modelValue" && prop.hasDefault) continue;
           reported.add(prop.name);
           ctx.report(
             diagnostics.VUE0014({
@@ -96,22 +99,22 @@ export const preferDefineModel = createRule({
 });
 
 function vModelDefaultValueProp(
-  node: AnyNode,
-  hasLocalBinding: (id: AnyNode) => boolean,
+  node: CallNode,
+  hasLocalBinding: HasLocalBinding,
 ): string | undefined | null {
   const many = isVueUseModelCallee(node.callee, "useVModels", hasLocalBinding);
   if (!many && !isVueUseModelCallee(node.callee, "useVModel", hasLocalBinding)) return null;
   const optionsIndex = many ? 2 : 3;
-  const args: AnyNode[] = node.arguments;
+  const args = node.arguments;
   const spreadIndex = args.findIndex((arg) => arg.type === "SpreadElement");
-  const options = args[optionsIndex];
-  const isUndefined = (arg: AnyNode) =>
-    arg?.type === "Identifier" && arg.name === "undefined" && !hasLocalBinding(arg);
+  const options = args.at(optionsIndex);
+  const isUndefined = (arg: Node) =>
+    arg.type === "Identifier" && arg.name === "undefined" && !hasLocalBinding(arg);
   if (spreadIndex < 0 || spreadIndex > optionsIndex) {
     if (!options || isUndefined(options)) return null;
     if (
       options.type === "ObjectExpression" &&
-      options.properties.every((option: AnyNode) => {
+      options.properties.every((option) => {
         const name = propertyKey(option);
         return name !== undefined && name !== "defaultValue" && name !== "__proto__";
       })
@@ -120,21 +123,20 @@ function vModelDefaultValueProp(
   }
   if (many) return undefined;
   if (spreadIndex >= 0 && spreadIndex <= 1) return undefined;
-  const key = args[1];
+  const key = args.at(1);
   if (!key || isUndefined(key)) return "modelValue";
-  return typeof key.value === "string" ? key.value : undefined;
+  return key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
 }
 
 function isVueUseModelCallee(
-  callee: AnyNode,
+  callee: Node,
   name: "useVModel" | "useVModels",
-  hasLocalBinding: (id: AnyNode) => boolean,
+  hasLocalBinding: HasLocalBinding,
 ): boolean {
-  const namespace = callee?.type === "MemberExpression";
-  if (namespace && (callee.computed ? callee.property.value : callee.property.name) !== name)
-    return false;
+  const namespace = callee.type === "MemberExpression";
+  if (namespace && memberName(callee) !== name) return false;
   const identifier = namespace ? callee.object : callee;
-  if (identifier?.type !== "Identifier") return false;
+  if (identifier.type !== "Identifier") return false;
   if (!hasLocalBinding(identifier)) return !namespace && identifier.name === name;
   const source = namedImportSource(identifier, name, namespace);
   return source === "@vueuse/core" || source === "#imports";
@@ -149,10 +151,10 @@ function defineModelCall(prop: ModelProp): string {
 }
 
 function modelProps(
-  call: AnyNode,
-  types: Map<string, AnyNode[]>,
-  text: (node: AnyNode) => string,
-  hasLocalBinding: (node: AnyNode) => boolean,
+  call: CallNode,
+  types: LocalTypes,
+  text: NodeText,
+  hasLocalBinding: HasLocalBinding,
 ): ModelProp[] {
   return declaredModelProps(call, types, text, hasLocalBinding).filter(
     (prop) => !hasDestructureDefault(call, prop.name),
@@ -160,29 +162,34 @@ function modelProps(
 }
 
 function declaredModelProps(
-  call: AnyNode,
-  types: Map<string, AnyNode[]>,
-  text: (node: AnyNode) => string,
-  hasLocalBinding: (node: AnyNode) => boolean,
+  call: CallNode,
+  types: LocalTypes,
+  text: NodeText,
+  hasLocalBinding: HasLocalBinding,
 ): ModelProp[] {
-  const typeArgument = (call.typeArguments ?? call.typeParameters)?.params?.[0];
+  const typeArgument = call.typeArguments?.params.at(0);
   if (typeArgument) return typeModelProps(call, typeArgument, types, text);
-  const arg = call.arguments?.[0];
+  const arg = call.arguments.at(0);
   if (arg?.type === "ArrayExpression")
-    return (arg.elements ?? [])
-      .filter((element: AnyNode) => typeof element?.value === "string")
-      .map((element: AnyNode) => ({ name: element.value, node: element, hasDefault: false }));
+    return stringElements(arg).map(({ name, node }) => ({ name, node, hasDefault: false }));
   const properties = staticProperties(arg);
   if (!properties) return [];
-  const isConstructor = (node: AnyNode) =>
+  const isConstructor = (node: Node | null) =>
     node?.type === "Identifier" && propConstructors.has(node.name) && !hasLocalBinding(node);
   return properties.flatMap((property): ModelProp[] => {
     const name = propertyKey(property);
-    if (!name || property.kind !== "init" || property.method) return [];
+    if (!name || property.type !== "Property" || property.kind !== "init" || property.method)
+      return [];
     const value = property.value;
     const options = staticProperties(value);
     if (options) {
-      if (options.some((option) => ["get", "set"].includes(propertyKey(option)!))) return [];
+      if (
+        options.some((option) => {
+          const key = propertyKey(option);
+          return key === "get" || key === "set";
+        })
+      )
+        return [];
       return [
         {
           name,
@@ -192,20 +199,28 @@ function declaredModelProps(
         },
       ];
     }
-    if (value?.type === "Literal" && value.value === null)
+    if (value.type === "Literal" && value.value === null)
       return [{ name, node: property, hasDefault: false }];
     if (
       !isConstructor(value) &&
-      !(value?.type === "ArrayExpression" && value.elements.every(isConstructor))
+      !(value.type === "ArrayExpression" && value.elements.every(isConstructor))
     )
       return [];
     return [{ name, node: property, hasDefault: false, options: `{ type: ${text(value)} }` }];
   });
 }
 
-function staticProperties(object: AnyNode): AnyNode[] | undefined {
+/** The string literals of an array, such as `defineProps(['a', 'b'])`. */
+function stringElements(array: NodeOf<"ArrayExpression">) {
+  return array.elements.flatMap((node) =>
+    node?.type === "Literal" && typeof node.value === "string" ? [{ name: node.value, node }] : [],
+  );
+}
+
+/** An object literal's properties, when every key is static and none repeats. */
+function staticProperties(object: Node | null | undefined) {
   if (object?.type !== "ObjectExpression") return undefined;
-  const properties: AnyNode[] = object.properties ?? [];
+  const properties = object.properties;
   const names = new Set<string>();
   for (const property of properties) {
     const name = propertyKey(property);
@@ -215,40 +230,48 @@ function staticProperties(object: AnyNode): AnyNode[] | undefined {
   return properties;
 }
 
-function hasDestructureDefault(call: AnyNode, name: string): boolean {
+function hasDestructureDefault(call: CallNode, name: string): boolean {
   const binding = parentOf(call);
   return (
     binding?.type === "VariableDeclarator" &&
-    binding.id?.type === "ObjectPattern" &&
+    binding.id.type === "ObjectPattern" &&
     binding.id.properties.some(
-      (property: AnyNode) =>
-        property.value?.type === "AssignmentPattern" &&
+      (property) =>
+        property.type === "Property" &&
+        property.value.type === "AssignmentPattern" &&
         (propertyKey(property) === name || property.computed),
     )
   );
 }
 
 function typeModelProps(
-  call: AnyNode,
-  type: AnyNode,
-  types: Map<string, AnyNode[]>,
-  text: (node: AnyNode) => string,
+  call: CallNode,
+  type: Node,
+  types: LocalTypes,
+  text: NodeText,
 ): ModelProp[] {
   const parent = parentOf(call);
   const hasDefaults =
     parent?.type === "CallExpression" &&
-    parent.callee?.name === "withDefaults" &&
-    parent.arguments?.[0] === call;
-  const defaults = hasDefaults ? staticProperties(parent.arguments?.[1]) : [];
+    parent.callee.type === "Identifier" &&
+    parent.callee.name === "withDefaults" &&
+    parent.arguments.at(0) === call;
+  const defaults = hasDefaults ? staticProperties(parent.arguments.at(1)) : [];
   if (!defaults) return [];
   const defaultProperties = new Map(defaults.map((property) => [propertyKey(property), property]));
-  return (typeMembers(type, types, new Set()) ?? []).flatMap((member: AnyNode): ModelProp[] => {
+  return (typeMembers(type, types, new Set()) ?? []).flatMap((member: Node): ModelProp[] => {
     if (member.type !== "TSPropertySignature") return [];
     const name = propertyKey(member);
     const valueType = member.typeAnnotation?.typeAnnotation;
     if (!name || !valueType) return [];
     const defaultProperty = defaultProperties.get(name);
-    if (defaultProperty && (defaultProperty.kind !== "init" || defaultProperty.method)) return [];
+    if (
+      defaultProperty &&
+      (defaultProperty.type !== "Property" ||
+        defaultProperty.kind !== "init" ||
+        defaultProperty.method)
+    )
+      return [];
     const options = member.optional ? [] : ["required: true"];
     if (defaultProperty) {
       const value = text(defaultProperty.value);
@@ -268,27 +291,33 @@ function typeModelProps(
   });
 }
 
-function emitNames(call: AnyNode, types: Map<string, AnyNode[]>): string[] {
-  const typeArgument = (call.typeArguments ?? call.typeParameters)?.params?.[0];
+function emitNames(call: CallNode, types: LocalTypes): string[] {
+  const typeArgument = call.typeArguments?.params.at(0);
   if (typeArgument) {
     if (typeArgument.type === "TSFunctionType")
-      return literalStrings(typeArgument.params?.[0]?.typeAnnotation?.typeAnnotation) ?? [];
-    return (typeMembers(typeArgument, types, new Set()) ?? []).flatMap((member: AnyNode) => {
+      return literalStrings(firstParameterType(typeArgument)) ?? [];
+    return (typeMembers(typeArgument, types, new Set()) ?? []).flatMap((member: Node) => {
       if (member.type === "TSCallSignatureDeclaration")
-        return literalStrings(member.params?.[0]?.typeAnnotation?.typeAnnotation) ?? [];
+        return literalStrings(firstParameterType(member)) ?? [];
       const key = propertyKey(member);
       return key ? [key] : [];
     });
   }
-  const arg = call.arguments?.[0];
-  if (arg?.type === "ArrayExpression")
-    return (arg.elements ?? [])
-      .map((element: AnyNode) => element?.value)
-      .filter((value: unknown): value is string => typeof value === "string");
+  const arg = call.arguments.at(0);
+  if (arg?.type === "ArrayExpression") return stringElements(arg).map(({ name }) => name);
   return (staticProperties(arg) ?? []).flatMap((property) => {
     const name = propertyKey(property);
-    return name && property.value?.type === "Literal" && property.value.value === null
+    return name &&
+      property.type === "Property" &&
+      property.value.type === "Literal" &&
+      property.value.value === null
       ? [name]
       : [];
   });
+}
+
+/** The type annotation of a signature's first parameter: `string` in `(e: string) => void`. */
+function firstParameterType(signature: NodeOf<"TSFunctionType" | "TSCallSignatureDeclaration">) {
+  const first = signature.params.at(0);
+  return first && "typeAnnotation" in first ? first.typeAnnotation?.typeAnnotation : undefined;
 }

@@ -43,7 +43,7 @@ export const noUselessTemplateAttributes = createRule({
         element(node) {
           if (node.tag !== "template" || node.tagType !== 3) return;
           const structural = node.props.filter(isStructuralDirective);
-          const first = structural[0];
+          const first = structural.at(0);
           if (!first) return;
           const directiveNames = new Set(structural.map((prop) => prop.name));
           const slot = structural.find((prop) => prop.name === "slot");
@@ -97,7 +97,7 @@ function isDropped(prop: Prop, structural: ReadonlySet<string>): boolean {
 
 function propName(prop: Prop): string {
   if (prop.type === TemplateNodeType.ATTRIBUTE) return prop.name;
-  return prop.rawName ?? prop.loc.source.split("=")[0]!.trim();
+  return prop.rawName ?? prop.loc.source.split("=")[0].trim();
 }
 
 function effectOf(prop: Prop, name: string): string {
