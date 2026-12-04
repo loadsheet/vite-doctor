@@ -1,5 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { runNuxtAppRuleFixture } from "../../rule-fixtures.ts";
+import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { noTimeDependentRenderWithoutNuxtTimeOrClientOnly } from "../../../src/rule-packs/nuxt/rules/nuxt/no-time-dependent-render-without-nuxt-time-or-client-only.ts";
 
 test.each([
@@ -439,6 +440,35 @@ test.each([
     noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
     `<script setup>${script}</script><template>{{ displayed }}</template>`,
   );
+  expect(result.diagnostics).toHaveLength(count);
+});
+
+test.each([
+  ["'stable'", "'still stable'", 0],
+  ["value", "value + 1", 1],
+])("tracks async template callback flow from %s to %s", async (initial, returned, count) => {
+  const result = await runRuleFixture({
+    rule: noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
+    framework: "nuxt",
+    files: {
+      "app/pages/index.vue": `<script setup>
+async function label() { return Date.now() }
+</script>
+<template>
+  <AsyncLabel :load="async () => {
+    let select = value => ${initial};
+    select = value => ${returned};
+    return await label().then(value => select(value));
+  }" />
+</template>`,
+      "app/components/AsyncLabel.vue": `<script setup lang="ts">
+const props = defineProps<{ load: () => Promise<string | number> }>()
+const label = await props.load()
+</script>
+<template>{{ label }}</template>`,
+    },
+  });
+
   expect(result.diagnostics).toHaveLength(count);
 });
 

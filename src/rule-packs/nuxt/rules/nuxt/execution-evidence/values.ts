@@ -303,7 +303,10 @@ function computeLocalValue(
     if (binding.type !== "VariableDeclarator") return binding;
     let scope: Node = binding;
     for (let parent = parents.get(scope); parent; parent = parents.get(scope)) scope = parent;
-    if (hasPriorAliasWrite(parents.has(node) ? node : UNBOUNDED_REFERENCE, binding, scope, parents))
+    if (
+      scope !== parents.templateExpressionRoot &&
+      hasPriorAliasWrite(parents.has(node) ? node : UNBOUNDED_REFERENCE, binding, scope, parents)
+    )
       return null;
     const bindingPath = patternPath(binding.id, node.name) ?? [];
     const projectedPath = [...bindingPath, ...path];

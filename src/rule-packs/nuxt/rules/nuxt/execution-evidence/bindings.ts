@@ -14,7 +14,7 @@ import {
 } from "../../../../../core/ast.js";
 
 /** Each script node's parent, as `getScriptParents` collects them. */
-export type Parents = WeakMap<Node, Node>;
+export type Parents = WeakMap<Node, Node> & { readonly templateExpressionRoot?: Node };
 
 // Shared so memoized alias checks can hit for "after every write" references.
 export const UNBOUNDED_REFERENCE: { readonly start: number } = Object.freeze({ start: Infinity });

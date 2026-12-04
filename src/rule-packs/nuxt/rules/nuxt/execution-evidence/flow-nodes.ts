@@ -47,7 +47,11 @@ export function scriptRootOf(node: Node, parentOf: ParentLookup): Node {
 
 /** The parents of every node under `root`, as `parentOf` sees them. */
 export function collectParents(root: Node, parentOf: ParentLookup): Parents {
-  const parents: Parents = new WeakMap();
+  const boundary = parentOf(root);
+  const parents: Parents =
+    boundary?.type === "VExpressionContainer" || boundary?.type === "VForExpression"
+      ? Object.assign(new WeakMap<Node, Node>(), { templateExpressionRoot: root })
+      : new WeakMap();
   walkScriptLocal(root, (child) => {
     const parent = scriptParent(parentOf, child);
     if (parent) parents.set(child, parent);
