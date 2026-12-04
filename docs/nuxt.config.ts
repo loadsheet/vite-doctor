@@ -124,6 +124,14 @@ export default defineNuxtConfig({
         { rel: "icon", type: "image/png", href: "/favicon.png" },
         { rel: "apple-touch-icon", href: "/doctor-icon.png" },
       ],
+      // ViteHub Console Hosted Comments for vite-doctor.onmax.me.
+      script: [
+        {
+          type: "module",
+          src: "https://console.vitehub.dev/hosted-comments.js",
+          "data-vitehub-comments": "668e9bee-7d35-43ba-b08d-a088cb1d91dc",
+        },
+      ],
     },
   },
 
