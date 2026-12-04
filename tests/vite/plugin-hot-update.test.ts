@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "pathe";
 import { createServer, type Logger, type ViteDevServer } from "vite";
-import { expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { DoctorRunOptions } from "../../src/core/index.ts";
 import type { DoctorExtension } from "../../src/extension.ts";
 import { doctor, type ViteDoctorSurfaceOptions } from "../../src/plugin.ts";
@@ -10,6 +10,8 @@ import { doctor, type ViteDoctorSurfaceOptions } from "../../src/plugin.ts";
 const doctorRuns = vi.hoisted(
   () => [] as Array<{ options: DoctorRunOptions; settled: Promise<unknown> }>,
 );
+/** Wakes `untilLength` callers when a Doctor Run starts or a run enters a gate. */
+const growth = vi.hoisted(() => new Set<() => void>());
 
 vi.mock("../../src/doctor.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../src/doctor.ts")>();
@@ -18,10 +20,16 @@ vi.mock("../../src/doctor.ts", async (importOriginal) => {
     runViteDoctor(options: DoctorRunOptions) {
       const run = original.runViteDoctor(options);
       doctorRuns.push({ options, settled: run.catch(() => undefined) });
+      for (const wake of growth) wake();
       return run;
     },
   };
 });
+
+// The plugin debounces saves with setTimeout. Faking it makes the debounce window last until a
+// test fires it, however slowly the machine writes files or runs Doctor.
+beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+afterEach(() => void vi.useRealTimers());
 
 const secretRule = "vite/env/no-client-secret-pattern";
 const clean = 'export const greeting = "hello";\n';
@@ -71,6 +79,7 @@ function gatedInventory() {
         async contribute() {
           const gate = Promise.withResolvers<void>();
           gates.push(gate);
+          for (const wake of growth) wake();
           await gate.promise;
           return {};
         },
@@ -80,6 +89,7 @@ function gatedInventory() {
   return {
     extension,
     entered: () => gates.length,
+    untilEntered: (count: number) => untilLength(gates, count),
     release: (index: number) => gates[index]!.resolve(),
   };
 }
@@ -102,10 +112,38 @@ async function save(server: ViteDevServer, file: string, text?: string) {
   server.watcher.emit("change", file);
 }
 
+const macrotask = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Fires a pending debounce and waits until `list` holds `count` entries. */
+async function untilLength(list: readonly unknown[], count: number) {
+  while (list.length < count) {
+    const grew = Promise.withResolvers<void>();
+    growth.add(grew.resolve);
+    await vi.runOnlyPendingTimersAsync();
+    await grew.promise;
+    growth.delete(grew.resolve);
+  }
+}
+
+/**
+ * Fires the pending debounce and waits until every Doctor Run it started has logged its result.
+ * Once plugin-run.js is loaded, a fired debounce starts its run, and a settled run logs, within
+ * microtasks, so one macrotask after each step is enough.
+ */
 async function settled() {
-  await Promise.all(doctorRuns.map((run) => run.settled));
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  await Promise.all(doctorRuns.map((run) => run.settled));
+  let started: number;
+  do {
+    started = doctorRuns.length;
+    await Promise.all(doctorRuns.map((run) => run.settled));
+    await vi.runOnlyPendingTimersAsync();
+    await macrotask();
+  } while (doctorRuns.length !== started);
+}
+
+/** Waits for the report of the Doctor Run that starts once the dev server listens. */
+async function initialReport() {
+  await untilLength(doctorRuns, 1);
+  await settled();
 }
 
 test("a save logs only the Diagnostics it introduced or resolved", async () => {
@@ -113,10 +151,12 @@ test("a save logs only the Diagnostics it introduced or resolved", async () => {
     const { logger, logs, reports, deltas } = captureLogger();
     const server = await startServer(root, logger);
     try {
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
 
       await save(server, join(root, "entry.ts"), secret);
-      await vi.waitFor(() => expect(deltas()).toHaveLength(1), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(1);
       expect(logs.error).toHaveLength(1);
       expect(logs.error[0]).toContain("1 new Diagnostic after changes to entry.ts");
       expect(logs.error[0]).toContain(secretRule);
@@ -124,7 +164,8 @@ test("a save logs only the Diagnostics it introduced or resolved", async () => {
       expect(doctorRuns[1]!.options.affectedFiles).toEqual([join(root, "entry.ts")]);
 
       await save(server, join(root, "entry.ts"), clean);
-      await vi.waitFor(() => expect(deltas()).toHaveLength(2), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(2);
       expect(logs.info.at(-1)).toContain("1 resolved after changes to entry.ts");
       expect(logs.info.at(-1)).toContain("Now: 0 blockers, 0 errors, 0 warnings, 0 info");
 
@@ -144,9 +185,11 @@ test("warn mode logs a new failing Diagnostic as a warning", async () => {
     const { logger, logs, reports, deltas } = captureLogger();
     const server = await startServer(root, logger, { mode: "warn" });
     try {
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
       await save(server, join(root, "entry.ts"), secret);
-      await vi.waitFor(() => expect(deltas()).toHaveLength(1), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(1);
       expect(logs.warn.at(-1)).toContain(secretRule);
       expect(logs.error).toEqual([]);
     } finally {
@@ -160,12 +203,14 @@ test("rapid saves within the debounce window rerun Doctor once", async () => {
     const { logger, reports, deltas } = captureLogger();
     const server = await startServer(root, logger);
     try {
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
       await writeFile(join(root, "entry.ts"), secret);
       for (let index = 0; index < 5; index++) await save(server, join(root, "entry.ts"));
       await save(server, join(root, "other.ts"), secret);
 
-      await vi.waitFor(() => expect(deltas()).toHaveLength(1), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(1);
       await settled();
       expect(doctorRuns).toHaveLength(2);
       expect(doctorRuns[1]!.options.affectedFiles?.toSorted()).toEqual([
@@ -185,21 +230,27 @@ test("a save during a rerun supersedes it and keeps its files", async () => {
     const gate = gatedInventory();
     const server = await startServer(root, logger, { extensions: [gate.extension] });
     try {
-      await vi.waitFor(() => expect(gate.entered()).toBe(1), { timeout: 15_000 });
+      await gate.untilEntered(1);
+      expect(gate.entered()).toBe(1);
       gate.release(0);
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
 
       await save(server, join(root, "entry.ts"), secret);
-      await vi.waitFor(() => expect(gate.entered()).toBe(2), { timeout: 15_000 });
+      await gate.untilEntered(2);
+      expect(gate.entered()).toBe(2);
       await save(server, join(root, "other.ts"), secret);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await vi.runOnlyPendingTimersAsync();
+      await macrotask();
       // The superseded run still holds the main thread, so the next run waits for it.
       expect(gate.entered()).toBe(2);
 
       gate.release(1);
-      await vi.waitFor(() => expect(gate.entered()).toBe(3), { timeout: 15_000 });
+      await gate.untilEntered(3);
+      expect(gate.entered()).toBe(3);
       gate.release(2);
-      await vi.waitFor(() => expect(deltas()).toHaveLength(1), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(1);
       await settled();
       expect(deltas()[0]).toContain("2 new Diagnostics after changes to other.ts, entry.ts");
       expect(doctorRuns[2]!.options.affectedFiles?.toSorted()).toEqual([
@@ -219,19 +270,24 @@ test("a save supersedes a later full rerun and preserves its full scope", async 
     const gate = gatedInventory();
     const server = await startServer(root, logger, { extensions: [gate.extension] });
     try {
-      await vi.waitFor(() => expect(gate.entered()).toBe(1), { timeout: 15_000 });
+      await gate.untilEntered(1);
+      expect(gate.entered()).toBe(1);
       gate.release(0);
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
 
       await writeFile(join(root, "other.ts"), secret);
       await save(server, join(root, "package.json"));
-      await vi.waitFor(() => expect(gate.entered()).toBe(2), { timeout: 15_000 });
+      await gate.untilEntered(2);
+      expect(gate.entered()).toBe(2);
       await save(server, join(root, "entry.ts"), secret);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await vi.runOnlyPendingTimersAsync();
+      await macrotask();
       expect(gate.entered()).toBe(2);
 
       gate.release(1);
-      await vi.waitFor(() => expect(gate.entered()).toBe(3), { timeout: 15_000 });
+      await gate.untilEntered(3);
+      expect(gate.entered()).toBe(3);
       const prematureDeltas = [...deltas()];
       gate.release(2);
       await settled();
@@ -252,7 +308,8 @@ test("a package manifest reruns the whole project and other files rerun nothing"
     const { logger, reports } = captureLogger();
     const server = await startServer(root, logger);
     try {
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
       await mkdir(join(root, ".vite-doctor/cache"), { recursive: true });
       await mkdir(join(root, "node_modules/dep"), { recursive: true });
       await save(server, join(root, "style.css"), "body {}\n");
@@ -264,7 +321,8 @@ test("a package manifest reruns the whole project and other files rerun nothing"
 
       await save(server, join(root, "package.json"));
       await save(server, join(root, "entry.ts"), secret);
-      await vi.waitFor(() => expect(doctorRuns).toHaveLength(2), { timeout: 15_000 });
+      await untilLength(doctorRuns, 2);
+      expect(doctorRuns).toHaveLength(2);
       await settled();
       expect(doctorRuns).toHaveLength(2);
       expect(doctorRuns[1]!.options.affectedFiles).toBeUndefined();
@@ -278,7 +336,8 @@ test("closing the dev server stops listening for saves", async () => {
   await withProject(async (root) => {
     const { logger, reports } = captureLogger();
     const server = await startServer(root, logger);
-    await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+    await initialReport();
+    expect(reports()).toHaveLength(1);
     const watcher = server.watcher;
     await server.close();
     watcher.emit("change", join(root, "entry.ts"));
@@ -304,13 +363,16 @@ test("ancestor workspace catalog changes rerun package rules and resolve manifes
       extends: ["package/recommended"],
     });
     try {
-      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 15_000 });
+      await initialReport();
+      expect(reports()).toHaveLength(1);
       await save(server, workspaceFile, catalog("3.5.44"));
-      await vi.waitFor(() => expect(deltas()).toHaveLength(1), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(1);
       expect(deltas()[0]).toContain("1 new Diagnostic");
       expect(doctorRuns[1]!.options.affectedFiles).toBeUndefined();
       await save(server, workspaceFile, catalog("^3.5.0"));
-      await vi.waitFor(() => expect(deltas()).toHaveLength(2), { timeout: 15_000 });
+      await settled();
+      expect(deltas()).toHaveLength(2);
       expect(logs.info.at(-1)).toContain("1 resolved");
     } finally {
       await server.close();
