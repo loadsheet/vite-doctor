@@ -382,10 +382,13 @@ function localFunction(
 }
 
 export function isTransformProperty(node: NodeOf<"Property">): boolean {
-  // A destructuring pattern names `transform` only without a template key, as it did before core
-  // key reading; `` { [`transform`]: fn } = tools `` reads a value and declares no hook.
-  if (node.key.type === "TemplateLiteral" && parentOf(node)?.type === "ObjectPattern") return false;
-  return keyName(node) === "transform";
+  if (parentOf(node)?.type !== "ObjectPattern") return keyName(node) === "transform";
+  // A destructuring pattern reads a value and declares no hook, so it keeps main's reader: only
+  // an identifier or a bare string key, not a template or a wrapped key such as `` [(`transform`)] ``.
+  const { key } = node;
+  return (
+    (key.type === "Identifier" ? key.name : key.type === "Literal" && key.value) === "transform"
+  );
 }
 
 export function stripCommentsAndStrings(source: string): string {
