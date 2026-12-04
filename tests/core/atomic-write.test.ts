@@ -37,6 +37,20 @@ test.skipIf(process.platform === "win32")("sets the mode exactly, past the umask
   });
 });
 
+test.skipIf(process.platform === "win32")(
+  "replaces a read-only file and preserves its mode",
+  () => {
+    withDirectory((dir) => {
+      const file = join(dir, "state.json");
+      writeFileSync(file, "old", { mode: 0o444 });
+      writeFileAtomic(file, "new", { mode: 0o444 });
+      expect(readFileSync(file, "utf8")).toBe("new");
+      expect(statSync(file).mode & 0o777).toBe(0o444);
+      expect(readdirSync(dir)).toEqual(["state.json"]);
+    });
+  },
+);
+
 test("leaves the file untouched when shouldReplace declines", () => {
   withDirectory((dir) => {
     const file = join(dir, "state.json");

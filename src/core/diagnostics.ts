@@ -92,12 +92,14 @@ export function defineDoctorDiagnostics<const Entries extends readonly DoctorDia
     seenCodes.add(entry.code);
   }
   const docsByCode: Partial<Record<Code, string>> = {};
-  const codesByRuleId: Partial<Record<RuleId, Code>> = {};
-  const codesByRuleIdAll: Partial<Record<RuleId, Code[]>> = {};
+  const codesByRuleId = new Map<RuleId, Code>();
+  const codesByRuleIdAll = new Map<RuleId, Code[]>();
   for (const entry of list) {
     docsByCode[entry.code] = diagnosticDocsUrl(entry, options.docsBase);
-    codesByRuleId[entry.ruleId] = entry.code;
-    (codesByRuleIdAll[entry.ruleId] ??= []).push(entry.code);
+    codesByRuleId.set(entry.ruleId, entry.code);
+    const ruleCodes = codesByRuleIdAll.get(entry.ruleId);
+    if (ruleCodes) ruleCodes.push(entry.code);
+    else codesByRuleIdAll.set(entry.ruleId, [entry.code]);
   }
   const codes = Object.fromEntries(
     list.map((entry) => {
@@ -114,8 +116,8 @@ export function defineDoctorDiagnostics<const Entries extends readonly DoctorDia
   );
   // The loop above gave every code and Rule ID in `entries` its key, so the records are complete.
   return {
-    codesByRuleId: codesByRuleId as Record<RuleId, Code>,
-    codesByRuleIdAll: codesByRuleIdAll as Record<RuleId, readonly Code[]>,
+    codesByRuleId: Object.fromEntries(codesByRuleId) as Record<RuleId, Code>,
+    codesByRuleIdAll: Object.fromEntries(codesByRuleIdAll) as Record<RuleId, Code[]>,
     docsByCode: docsByCode as Record<Code, string | undefined>,
     // nostics keys its handles by the codes object, whose keys are exactly `Code`.
     diagnostics: defineNosticsDiagnostics({ codes }) as {
