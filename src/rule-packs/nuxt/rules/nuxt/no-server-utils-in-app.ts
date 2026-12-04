@@ -1,14 +1,16 @@
+import type { Expression } from "oxc-parser";
 import { relative } from "pathe";
 import { gte, valid } from "semver";
 import type { ImportGraph, RuleContext } from "../../../../core/index.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, toPosixPath } from "./shared.js";
+import { createRule, toPosixPath } from "./shared.js";
 import { isServerSuffixedPluginServerOnly } from "./client-only-files.js";
 import {
   boundaryFile,
   importSource,
   importVisitor,
+  type ImportNode,
   isInside,
   isTypeOnly,
   layerFor,
@@ -31,11 +33,11 @@ const SERVER_PLUGIN_PATH = /^plugins\/[^/]+\.server\.[^/]+$/;
 const SERVER_COMPONENT_PATH = /^components\/.+\.server\.vue$/;
 
 interface ServerImport {
-  node: AnyNode;
+  node: Expression;
   specifier: string;
   target: string;
   typeOnly: boolean;
-  declaration: AnyNode;
+  declaration: ImportNode;
   resolved: string;
   importer: BoundaryFile;
 }
@@ -169,7 +171,7 @@ function serverOnlyImports(ctx: RuleContext): Set<number> {
 
 function serverImport(
   ctx: RuleContext,
-  node: AnyNode,
+  node: ImportNode,
   importer: BoundaryFile,
 ): ServerImport | undefined {
   const source = importSource(node);
@@ -205,7 +207,8 @@ function serverImport(
 // `../server/(api|...)/` and never matched the rootDir-relative paths impound checks.
 function nuxtProtectsServerDir(ctx: RuleContext) {
   const nuxt = ctx.project.runtimeGraph?.packages.nuxt;
-  const version = nuxt?.state === "resolved" && valid(nuxt.version) ? nuxt.version! : undefined;
+  const version =
+    nuxt?.state === "resolved" && nuxt.version && valid(nuxt.version) ? nuxt.version : undefined;
   if (!version || gte(version, "4.4.0")) return true;
   const root = rootLayer(ctx);
   return !root.srcDir || root.srcDir === root.root;

@@ -3,32 +3,40 @@ import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import picomatch from "picomatch";
 import { normalizeScanDirs } from "unimport";
 import type { RuleContext } from "../../../../core/index.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { defaultExportOf, isNodeOf, propertyName, type Node } from "../../../../core/ast.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import type { NuxtAppSource } from "./file-classification.js";
 
 const configExtensions = ["ts", "mts", "js", "mjs", "cts", "cjs"];
-const unknownSetting = { type: "Unknown" };
+/** A setting the scan can't read statically, such as a spread or a computed key in its object. */
+const unknownSetting = { type: "Unknown" } as const;
+type Setting = Node | typeof unknownSetting | undefined;
+interface RegexPattern {
+  source: string;
+  flags: string;
+}
 
 export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: NuxtAppSource[]) {
   const configs = sources
     .map((source) => {
       const config = configAt(ctx, source.root);
       const imports = property(config, "imports");
-      const shared = property(property(config, "dir"), "shared")?.value;
+      const shared = literal(property(property(config, "dir"), "shared"));
       return {
         ...source,
         config,
         imports,
-        scans: property(imports, "scan")?.value !== false,
-        sharedDirs: ["utils", "types"].map((dir) => resolve(source.root, shared || "shared", dir)),
+        scans: literal(property(imports, "scan")) !== false,
+        sharedDirs: ["utils", "types"].map((dir) =>
+          resolve(source.root, String(shared || "shared"), dir),
+        ),
       };
     })
     .sort((left, right) => right.root.length - left.root.length);
   const config = configs.find((source) => source.root === root)?.config;
   const imports = property(config, "imports");
-  const scan = property(imports, "scan")?.value !== false;
-  const prefix = property(config, "ignorePrefix")?.value || "-";
+  const scan = literal(property(imports, "scan")) !== false;
+  const prefix = String(literal(property(config, "ignorePrefix")) || "-");
   const excluded = ignore().add([
     ...["js", "cts", "mts", "ts", "jsx", "tsx"].flatMap((ext) =>
       ["stories", "spec", "test", "d", "d.vue"].map((suffix) => `**/*.${suffix}.${ext}`),
@@ -77,23 +85,29 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
     configs.length === 1 &&
     staticSettings(config, []) &&
     !property(config, "extends") &&
-    !config?.properties.some((entry: AnyNode) => {
-      const key = String(entry.key.name ?? entry.key.value);
-      return key.startsWith("$") && !(key === "$meta" && isLayerNameOnly(entry.value));
-    });
+    !(
+      config?.type === "ObjectExpression" &&
+      config.properties.some((entry) => {
+        const key = propertyName(entry) ?? "";
+        return (
+          key.startsWith("$") &&
+          !(key === "$meta" && entry.type === "Property" && isLayerNameOnly(entry.value))
+        );
+      })
+    );
   const appKnown =
     stableConfig && staticSettings(config, ["imports", "dir", "ignore", "ignorePrefix"]);
   const nitroKnown =
     appKnown &&
     staticSettings(config, ["nitro"]) &&
     !["dirs", "imports", "presets", "resolveId"].some((key) => property(nitroImports, key));
-  const appDisabled = stableConfig && property(imports, "autoImport")?.value === false;
+  const appDisabled = stableConfig && literal(property(imports, "autoImport")) === false;
   const effectiveNitroImports = property(property(config, "nitro"), "imports", unknownSetting);
   const nitroAutoImport = property(effectiveNitroImports, "autoImport", unknownSetting);
   const nitroDisabled =
     stableConfig &&
-    (effectiveNitroImports?.value === false ||
-      nitroAutoImport?.value === false ||
+    (literal(effectiveNitroImports) === false ||
+      literal(nitroAutoImport) === false ||
       (appDisabled &&
         (!nitroAutoImport ||
           (nitroAutoImport.type === "Literal" && nitroAutoImport.value === null))));
@@ -126,108 +140,123 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
     },
     nitroScans(file: string) {
       return (
-        nitroImports?.value !== false &&
+        literal(nitroImports) !== false &&
         (nitroDirs.has(dirname(file)) || nitroUtils.some((dir) => file.startsWith(dir)))
       );
     },
   };
 }
 
-function regexPatterns(node: AnyNode): Array<{ source: string; flags: string }> {
+function regexPatterns(node: Node | undefined): RegexPattern[] {
   if (node?.type !== "ArrayExpression") return [];
-  return node.elements.flatMap((entry: AnyNode) =>
-    entry?.regex ? [{ source: entry.regex.pattern, flags: entry.regex.flags }] : [],
-  );
+  return node.elements.flatMap(regexPattern);
 }
 
-function commentMarkers(node: AnyNode): string[] | undefined {
+function regexPattern(entry: Node | null): RegexPattern[] {
+  return entry?.type === "Literal" && "regex" in entry
+    ? [{ source: entry.regex.pattern, flags: entry.regex.flags }]
+    : [];
+}
+
+function commentMarkers(node: Node | undefined): string[] | undefined {
   const markers = property(node, "commentsDisable");
   if (markers?.type !== "ArrayExpression") return undefined;
-  return markers.elements.flatMap((entry: AnyNode) =>
-    typeof entry?.value === "string" ? [entry.value] : [],
-  );
+  return markers.elements.flatMap((entry) => {
+    const value = stringValue(entry);
+    return value === undefined ? [] : [value];
+  });
 }
 
-function nitroPatterns(root: string, node: AnyNode) {
+function nitroPatterns(root: string, node: Node | undefined) {
   if (!node) return undefined;
-  const entries = node.type === "ArrayExpression" ? node.elements : [node];
-  return entries.flatMap((entry: AnyNode) => {
-    if (entry?.regex)
-      return [{ source: entry.regex.pattern as string, flags: entry.regex.flags as string }];
-    if (typeof entry?.value !== "string") return [];
-    const glob = entry.value;
+  const entries: (Node | null)[] = node.type === "ArrayExpression" ? node.elements : [node];
+  return entries.flatMap((entry): Array<RegexPattern | { glob: string }> => {
+    const regex = regexPattern(entry);
+    if (regex.length) return regex;
+    const glob = stringValue(entry);
+    if (glob === undefined) return [];
     return [{ glob: isAbsolute(glob) || glob.startsWith("**") ? glob : join(root, glob) }];
   });
 }
 
-function configAt(ctx: RuleContext, root: string): AnyNode {
+function configAt(ctx: RuleContext, root: string): Setting {
   for (const ext of configExtensions) {
     const file = join(root, `nuxt.config.${ext}`);
     const text = ctx.fs.readText(file);
     if (text === undefined) continue;
-    const body = parseScript(file, text)?.body as AnyNode[] | undefined;
-    const config = body?.find((node) => node.type === "ExportDefaultDeclaration");
-    if (config?.type !== "ExportDefaultDeclaration") return { type: "Unknown" };
-    const declaration = config.declaration;
-    return declaration.type === "CallExpression" && declaration.callee.name === "defineNuxtConfig"
-      ? (declaration.arguments[0] ?? { type: "Unknown" })
+    const ast = parseScript(file, text);
+    const declaration = isNodeOf(ast, "Program") ? defaultExportOf(ast) : undefined;
+    if (!declaration) return unknownSetting;
+    return declaration.type === "CallExpression" &&
+      declaration.callee.type === "Identifier" &&
+      declaration.callee.name === "defineNuxtConfig"
+      ? (declaration.arguments.at(0) ?? unknownSetting)
       : declaration;
   }
 }
 
-function staticSettings(node: AnyNode, keys: string[]): boolean {
+function staticSettings(node: Setting, keys: string[]): boolean {
   if (!node) return true;
   return (
     node.type === "ObjectExpression" &&
     node.properties.every(
-      (entry: AnyNode) =>
+      (entry) =>
         entry.type === "Property" &&
         !entry.computed &&
-        (!keys.includes(entry.key.name ?? entry.key.value) || isLiteralSetting(entry.value)),
+        (!keys.includes(propertyName(entry) ?? "") || isLiteralSetting(entry.value)),
     )
   );
 }
 
-function isLayerNameOnly(node: AnyNode): boolean {
+function isLayerNameOnly(node: Node): boolean {
   return (
-    node?.type === "ObjectExpression" &&
+    node.type === "ObjectExpression" &&
     node.properties.length === 1 &&
-    typeof property(node, "name")?.value === "string"
+    typeof literal(property(node, "name")) === "string"
   );
 }
 
-function isLiteralSetting(node: AnyNode): boolean {
+function isLiteralSetting(node: Node | null): boolean {
   if (!node) return false;
   if (node.type === "Literal") return true;
   if (node.type === "ArrayExpression") return node.elements.every(isLiteralSetting);
-  return staticSettings(
-    node,
-    node.type === "ObjectExpression"
-      ? node.properties.map((entry: AnyNode) => entry.key?.name ?? entry.key?.value)
-      : [],
+  return (
+    node.type === "ObjectExpression" &&
+    node.properties.every(
+      (entry) => entry.type === "Property" && !entry.computed && isLiteralSetting(entry.value),
+    )
   );
 }
 
-function property(node: AnyNode, name: string, unknown?: AnyNode): AnyNode {
+function property(node: Setting, name: string): Node | undefined;
+function property(node: Setting, name: string, unknown: typeof unknownSetting): Setting;
+function property(node: Setting, name: string, unknown?: typeof unknownSetting): Setting {
   if (!node) return;
   if (node.type !== "ObjectExpression") return unknown;
   for (const entry of [...node.properties].reverse()) {
     if (entry.type !== "Property" || entry.computed) return unknown;
-    if ((entry.key.name ?? entry.key.value) === name) return entry.value;
+    if (propertyName(entry) === name) return entry.value;
   }
 }
 
-function strings(node: AnyNode): string[] {
+function literal(setting: Setting) {
+  return setting?.type === "Literal" ? setting.value : undefined;
+}
+
+function stringValue(node: Node | null): string | undefined {
+  return node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
+}
+
+function strings(node: Node | undefined): string[] {
   if (node?.type !== "ArrayExpression") return [];
-  return node.elements.flatMap((entry: AnyNode) =>
-    typeof entry?.value === "string" && entry.value ? [entry.value] : [],
-  );
+  return node.elements.flatMap((entry) => {
+    const value = stringValue(entry);
+    return value ? [value] : [];
+  });
 }
 
 function expandIgnoreGroups(pattern: string): string[] {
   const group = /\{([^{}]+)\}/.exec(pattern);
   if (!group) return [pattern];
-  return group[1]!
-    .split(",")
-    .flatMap((part) => expandIgnoreGroups(pattern.replace(group[0], part)));
+  return group[1].split(",").flatMap((part) => expandIgnoreGroups(pattern.replace(group[0], part)));
 }

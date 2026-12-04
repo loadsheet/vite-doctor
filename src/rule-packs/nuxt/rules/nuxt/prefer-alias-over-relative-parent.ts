@@ -1,6 +1,7 @@
 import { posix } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import type { NodeOf } from "../../../../core/ast.js";
+import { createRule, report } from "./shared.js";
 
 const RULE_ID = "nuxt/imports/prefer-alias-over-relative-parent";
 const ROOTS = ["app/", "server/", "shared/"];
@@ -26,8 +27,8 @@ export const preferAliasOverRelativeParent = createRule({
     const path = ctx.file.relativePath.replace(/\\/g, "/");
     if (!ROOTS.some((root) => path.startsWith(root))) return;
     return {
-      ImportDeclaration(node: AnyNode) {
-        const source = String(node.source?.value ?? "");
+      ImportDeclaration(node: NodeOf<"ImportDeclaration">) {
+        const source = node.source.value;
         if (!source.startsWith("../../")) return;
         const target = posix.normalize(posix.join(posix.dirname(path), source));
         if (target.startsWith("../")) return;

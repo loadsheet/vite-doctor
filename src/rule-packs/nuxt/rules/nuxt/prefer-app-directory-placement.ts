@@ -1,12 +1,20 @@
+import type { StringLiteral } from "oxc-parser";
 import { isAbsolute, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { autoRegisteredNuxtLayers } from "../../../../core/internal/nuxt-config.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { NUXT_CONFIG_FILES, inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import { NUXT_APP_DIRS, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  defaultExportOf,
+  literalValueOf,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 export const preferAppDirectoryPlacement = createRule({
   meta: {
@@ -132,7 +140,7 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
   const srcDir = config.options.get("srcDir");
   if (srcDir && !isString(srcDir)) return null;
   const source = srcDir?.value
-    ? resolve(root, srcDir.value as string)
+    ? resolve(root, srcDir.value)
     : inferNuxtAppSourceDirectory(ctx, root);
   if (source !== app || (prepared && prepared.appDir !== app)) return null;
   const layers = layerRoots(ctx, root, config.options);
@@ -174,8 +182,8 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
       modules.add(file);
     }
   }
-  const manifest = prepared?.manifest;
-  if (manifest && prepared) {
+  if (prepared?.manifest) {
+    const { manifest } = prepared;
     for (const layer of prepared.layers) {
       if (layer.serverDir) serverDirectories.add(resolve(layer.root, layer.serverDir));
     }
@@ -219,11 +227,11 @@ async function collectNonAppRuntimeFiles(ctx: RuleContext, evidence: PlacementEv
     }
     if (file.startsWith(`${evidence.source}/`)) return false;
     const [first] = path.split("/");
-    return !NUXT_APP_DIRS.has(first!) && !/^(?:app|error)\.vue$/i.test(path);
+    return !NUXT_APP_DIRS.has(first) && !/^(?:app|error)\.vue$/i.test(path);
   });
   const reached = new Set(entries);
-  while (entries.length) {
-    for (const { to, typeOnly } of graph.importsOf(entries.pop()!)) {
+  for (let file = entries.pop(); file !== undefined; file = entries.pop()) {
+    for (const { to, typeOnly } of graph.importsOf(file)) {
       if (!to || typeOnly || reached.has(to)) continue;
       reached.add(to);
       entries.push(to);
@@ -234,16 +242,16 @@ async function collectNonAppRuntimeFiles(ctx: RuleContext, evidence: PlacementEv
 
 const TEST_PATH = /(?:^|\/)(?:__tests__|tests?|e2e)\/|\.(?:spec|test)\.[cm]?[jt]sx?$/;
 
-function isString(node: AnyNode): node is { type: "Literal"; value: string } {
+function isString(node: Node): node is StringLiteral {
   return node.type === "Literal" && typeof node.value === "string";
 }
 
 /** Adds directories that registration options name. False when `dir` cannot be read. */
-function addRegistrations(configured: Set<string>, options: Map<string, AnyNode>, rc: string[]) {
+function addRegistrations(configured: Set<string>, options: Map<string, Node>, rc: string[]) {
   for (const key of [...options.keys(), ...rc]) {
     const [top, sub] = key.split(".");
-    if (!sub && !rc.includes(key) && isConventionalRegistration(top!, options.get(key))) continue;
-    for (const dir of REGISTERS[top!] ?? []) configured.add(dir);
+    if (!sub && !rc.includes(key) && isConventionalRegistration(top, options.get(key))) continue;
+    for (const dir of REGISTERS[top] ?? []) configured.add(dir);
     if (top !== "dir") continue;
     if (sub) {
       if (sub === "app") return false;
@@ -255,19 +263,17 @@ function addRegistrations(configured: Set<string>, options: Map<string, AnyNode>
     if (value.type !== "ObjectExpression") return false;
     for (const property of value.properties) {
       const name =
-        property.type === "Property" && !property.computed
-          ? (property.key.name ?? property.key.value)
-          : undefined;
-      if (typeof name !== "string" || name === "app") return false;
+        property.type === "Property" && !property.computed ? propertyName(property) : undefined;
+      if (name === undefined || name === "app") return false;
       if (DIR_OPTIONS.has(name)) configured.add(name);
     }
   }
   return true;
 }
 
-function isConventionalRegistration(key: string, value: AnyNode): boolean {
+function isConventionalRegistration(key: string, value: Node | undefined): boolean {
   return (
-    ((key === "components" || key === "pages") && value?.value === true) ||
+    ((key === "components" || key === "pages") && literalValueOf(value) === true) ||
     (key === "plugins" && value?.type === "ArrayExpression" && !value.elements.length) ||
     (key === "imports" && value?.type === "ObjectExpression" && !value.properties.length)
   );
@@ -293,7 +299,7 @@ function readNuxtrc(ctx: RuleContext, root: string): string[] | null {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#"))
-    .map((line) => line.split("=")[0]!.trim().replace(/\[\]$/, ""));
+    .map((line) => line.split("=")[0].trim().replace(/\[\]$/, ""));
 }
 
 function unreadNuxtrcOption(key: string): boolean {
@@ -312,16 +318,16 @@ function unreadNuxtrcOption(key: string): boolean {
 }
 
 /** Local layer roots: `extends`, `theme`, and auto-registered `layers/*`. Null when one is remote. */
-function layerRoots(ctx: RuleContext, root: string, options: Map<string, AnyNode>) {
+function layerRoots(ctx: RuleContext, root: string, options: Map<string, Node>) {
   const roots = autoRegisteredNuxtLayers(root, ctx.fs).map((name) => join(root, "layers", name));
   for (const key of ["extends", "theme"]) {
     const value = options.get(key);
     if (!value) continue;
-    const entries = value.type === "ArrayExpression" ? value.elements : [value];
+    const entries: (Node | null)[] = value.type === "ArrayExpression" ? value.elements : [value];
     for (const entry of entries) {
       if (entry?.type === "ArrayExpression" && entry.elements.length > 1) return null;
       const node = unwrapExpression(
-        entry?.type === "ArrayExpression" ? entry.elements[0] : entry,
+        entry?.type === "ArrayExpression" ? entry.elements.at(0) : entry,
         TYPE_AND_PARENS,
       );
       if (!node || !isString(node) || !/^\.{1,2}\//.test(node.value)) return null;
@@ -341,9 +347,11 @@ function localModuleFiles(
 ): Set<string> | null {
   const files = new Set<string>();
   const dir = config.options.get("dir");
-  const moduleDir = dir?.properties?.find(
-    (property: AnyNode) => (property.key?.name ?? property.key?.value) === "modules",
-  )?.value;
+  const moduleProperty =
+    dir?.type === "ObjectExpression"
+      ? dir.properties.find((property) => propertyName(property) === "modules")
+      : undefined;
+  const moduleDir = moduleProperty?.type === "Property" ? moduleProperty.value : undefined;
   if (moduleDir && !isString(moduleDir)) return null;
   const directory = resolve(layer, moduleDir?.value || "modules");
   const entries = ctx.fs.readDir(directory);
@@ -359,11 +367,11 @@ function localModuleFiles(
     } else if (MODULE_FILE.test(entry.name)) files.add(path);
   }
   for (const list of config.moduleLists) {
-    if (list?.type !== "ArrayExpression") return null;
+    if (list.type !== "ArrayExpression") return null;
     for (const element of list.elements) {
       const entry = unwrapExpression(element, TYPE_AND_PARENS);
       const node = unwrapExpression(
-        entry?.type === "ArrayExpression" ? entry.elements[0] : entry,
+        entry?.type === "ArrayExpression" ? entry.elements.at(0) : entry,
         TYPE_AND_PARENS,
       );
       if (!node || (node.type === "Literal" && !node.value)) continue;
@@ -390,13 +398,13 @@ function localModuleFiles(
   return files;
 }
 
-function aliasesModule(aliases: AnyNode, specifier: string): boolean {
+function aliasesModule(aliases: Node | undefined, specifier: string): boolean {
   if (!aliases) return false;
   if (aliases.type !== "ObjectExpression") return true;
-  return aliases.properties.some((property: AnyNode) => {
+  return aliases.properties.some((property) => {
     if (property.type !== "Property" || property.computed) return true;
-    const name = property.key.name ?? property.key.value;
-    return typeof name === "string" && (specifier === name || specifier.startsWith(`${name}/`));
+    const name = propertyName(property);
+    return name !== undefined && (specifier === name || specifier.startsWith(`${name}/`));
   });
 }
 
@@ -411,8 +419,8 @@ function moduleEntries(ctx: RuleContext, path: string): string[] {
 }
 
 interface PlacementConfig {
-  options: Map<string, AnyNode>;
-  moduleLists: AnyNode[];
+  options: Map<string, Node>;
+  moduleLists: Node[];
   text: string;
 }
 
@@ -424,23 +432,22 @@ function readPlacementConfig(ctx: RuleContext, root: string): PlacementConfig | 
   );
   const result: PlacementConfig = { options: new Map(), moduleLists: [], text: "" };
   if (!files.length) return result;
-  if (files.length !== 1 || !NUXT_CONFIG_FILES.includes(files[0]!.name)) return null;
-  const file = join(root, files[0]!.name);
+  const configFile = files.at(0);
+  if (files.length !== 1 || !configFile || !NUXT_CONFIG_FILES.includes(configFile.name))
+    return null;
+  const file = join(root, configFile.name);
   const text = ctx.fs.readText(file);
   if (text === undefined) return null;
   result.text = text;
   const { ast, errors } = parseScriptResult(file, text);
-  if (!ast || errors.length || !Array.isArray(ast.body)) return null;
-  let config = unwrapExpression<AnyNode>(
-    ast.body.find((node) => node.type === "ExportDefaultDeclaration")?.declaration,
-    TYPE_AND_PARENS,
-  );
+  if (!ast || errors.length) return null;
+  let config: Node | undefined = unwrapExpression(defaultExportOf(ast), TYPE_AND_PARENS);
   if (
     config?.type === "CallExpression" &&
-    config.callee?.type === "Identifier" &&
+    config.callee.type === "Identifier" &&
     config.callee.name === "defineNuxtConfig"
   ) {
-    config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
+    config = unwrapExpression(config.arguments.at(0), TYPE_AND_PARENS);
   }
   return config?.type === "ObjectExpression" && readOptions(config, result, 0) ? result : null;
 }
@@ -449,7 +456,11 @@ function readPlacementConfig(ctx: RuleContext, root: string): PlacementConfig | 
  * Reads plain config keys into `options`. Environment overrides such as `$production` add their
  * keys too, unless they move the source directory, since Doctor does not know which one applies.
  */
-function readOptions(config: AnyNode, result: PlacementConfig, depth: number): boolean {
+function readOptions(
+  config: NodeOf<"ObjectExpression">,
+  result: PlacementConfig,
+  depth: number,
+): boolean {
   for (const property of config.properties) {
     if (
       property.type !== "Property" ||
@@ -458,15 +469,15 @@ function readOptions(config: AnyNode, result: PlacementConfig, depth: number): b
       property.method
     )
       return false;
-    const key = property.key.name ?? property.key.value;
-    if (typeof key !== "string" || key === "__proto__") return false;
+    const key = propertyName(property);
+    if (key === undefined || key === "__proto__") return false;
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (key === "$meta") continue;
     if (key.startsWith("$")) {
-      if (depth > 0 || value?.type !== "ObjectExpression") return false;
+      if (depth > 0 || value.type !== "ObjectExpression") return false;
       const blocks =
         key === "$env"
-          ? value.properties.map((env: AnyNode) =>
+          ? value.properties.map((env) =>
               env.type === "Property" ? unwrapExpression(env.value, TYPE_AND_PARENS) : undefined,
             )
           : [value];

@@ -4,14 +4,16 @@ import { isTransformedNitroFile } from "../../../../core/internal/auto-import-ed
 import { parseScript } from "../../../../core/internal/script.js";
 // oxlint-disable-next-line no-restricted-imports -- the import graph leaves out test code, which loads server files too.
 import { selectSourceInventory } from "../../../../core/internal/source-inventory.js";
-import { isServerRuntimeFile, isServerRuntimePath } from "./file-classification.js";
 import {
-  AnyNode,
-  createRule,
-  includeTrailingNewline,
-  isNuxtRuntimeFile,
-  toPosixPath,
-} from "./shared.js";
+  isNode,
+  isNodeOf,
+  propertyIdentifier,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { isServerRuntimeFile, isServerRuntimePath } from "./file-classification.js";
+import { createRule, includeTrailingNewline, isNuxtRuntimeFile, toPosixPath } from "./shared.js";
+import { moduleExportName } from "./composable-analysis/syntax.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const noExplicitAutoImport = createRule({
@@ -31,24 +33,23 @@ export const noExplicitAutoImport = createRule({
     if (!registry) return;
     if (registry.owner === "Nitro" && (await loadedOutsideNitro(ctx, registry.aliases))) return;
     return {
-      ImportDeclaration(node: AnyNode) {
-        const source = String(node.source?.value ?? "");
-        const specifiers =
-          node.specifiers?.filter((specifier: AnyNode) => {
-            if (specifier.type !== "ImportSpecifier") return false;
-            if (node.importKind === "type" || specifier.importKind === "type") return false;
-            const imported = String(specifier.imported?.name ?? specifier.imported?.value ?? "");
-            const local = String(specifier.local?.name ?? imported);
-            const entry = registry.entries.get(source === "#imports" ? imported : local);
-            if (!entry || entry.type) return false;
-            if (source === "#imports")
-              return local === imported && imported === (entry.as ?? entry.name);
-            return (
-              imported === entry.name &&
-              local === (entry.as ?? entry.name) &&
-              sameImportSource(ctx, source, entry.from, registry.aliases)
-            );
-          }) ?? [];
+      ImportDeclaration(node: NodeOf<"ImportDeclaration">) {
+        const source = node.source.value;
+        const specifiers = node.specifiers.filter((specifier) => {
+          if (specifier.type !== "ImportSpecifier") return false;
+          if (node.importKind === "type" || specifier.importKind === "type") return false;
+          const imported = moduleExportName(specifier.imported);
+          const local = specifier.local.name;
+          const entry = registry.entries.get(source === "#imports" ? imported : local);
+          if (!entry || entry.type) return false;
+          if (source === "#imports")
+            return local === imported && imported === (entry.as ?? entry.name);
+          return (
+            imported === entry.name &&
+            local === (entry.as ?? entry.name) &&
+            sameImportSource(ctx, source, entry.from, registry.aliases)
+          );
+        });
         if (!specifiers.length) return;
         const all = specifiers.length === node.specifiers.length;
         ctx.report(
@@ -94,7 +95,7 @@ const nitroRegistries = new WeakMap<AutoImportEntry[], Map<string, AutoImportEnt
 function autoImportRegistry(ctx: RuleContext): AutoImportRegistry | undefined {
   const nuxt = ctx.project.nuxt;
   if (!nuxt) return;
-  const aliases = (nuxt.manifest?.aliases ?? {}) as Record<string, string>;
+  const aliases = nuxt.manifest?.aliases ?? {};
   if (isNuxtRuntimeFile(ctx)) {
     if (!nuxt.autoImportEnabled || !nuxt.autoImportsAuthoritative) return;
     if (!isAutoImportTransformEnabled(ctx.file.path, nuxt.manifest)) return;
@@ -138,8 +139,8 @@ async function loadedOutsideNitro(ctx: RuleContext, aliases: Record<string, stri
       ...(await testImports(ctx, aliases)),
     ];
     reached = new Set(pending);
-    while (pending.length) {
-      for (const edge of graph.importsOf(pending.pop()!)) {
+    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+      for (const edge of graph.importsOf(file)) {
         if (edge.typeOnly) continue;
         // The graph leaves `@@/` and Nuxt aliases such as `#server` unresolved.
         const to = edge.to ?? (edge.kind === "auto-import" ? null : importedFile(edge));
@@ -167,7 +168,7 @@ async function testImports(ctx: RuleContext, aliases: Record<string, string>) {
   for (const { path } of testFiles) {
     const text = ctx.fs.readText(path);
     const ast = text === undefined ? null : parseScript(path, text);
-    if (!ast) continue;
+    if (!isNodeOf(ast, "Program")) continue;
     const { specifiers, globs } = runtimeImports(ast);
     for (const specifier of specifiers) {
       const target = resolveImportSource(ctx, specifier, aliases, path);
@@ -190,45 +191,52 @@ interface RuntimeImports {
 }
 
 function runtimeImports(
-  node: unknown,
+  node: Node,
   found: RuntimeImports = { specifiers: [], globs: [] },
 ): RuntimeImports {
-  if (Array.isArray(node)) {
-    for (const child of node) runtimeImports(child, found);
-    return found;
-  }
-  if (!node || typeof node !== "object") return found;
-  const item = node as AnyNode;
-  const source = item.source?.type === "Literal" ? item.source.value : undefined;
-  if (
-    typeof source === "string" &&
-    ((item.type === "ImportDeclaration" && item.importKind !== "type") ||
-      ((item.type === "ExportNamedDeclaration" || item.type === "ExportAllDeclaration") &&
-        item.exportKind !== "type") ||
-      item.type === "ImportExpression")
-  )
-    found.specifiers.push(source);
-  if (isImportMetaGlob(item)) {
-    const [patterns] = item.arguments;
+  const source = runtimeImportSource(node);
+  if (source !== undefined) found.specifiers.push(source);
+  if (isImportMetaGlob(node)) {
+    const patterns = node.arguments.at(0);
     for (const pattern of patterns?.type === "ArrayExpression" ? patterns.elements : [patterns]) {
       if (pattern?.type === "Literal" && typeof pattern.value === "string")
         found.globs.push(pattern.value);
     }
   }
-  for (const [key, child] of Object.entries(item)) {
-    if (key !== "source" && child && typeof child === "object") runtimeImports(child, found);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "source") continue;
+    const children: unknown[] = Array.isArray(value) ? value : [value];
+    for (const child of children) if (isNode(child)) runtimeImports(child, found);
   }
   return found;
 }
 
-function isImportMetaGlob(node: AnyNode) {
-  const callee = node.type === "CallExpression" ? node.callee : undefined;
+/** The literal module a value import, re-export or `import()` loads. */
+function runtimeImportSource(node: Node): string | undefined {
+  switch (node.type) {
+    case "ImportDeclaration":
+      return node.importKind === "type" ? undefined : node.source.value;
+    case "ExportNamedDeclaration":
+    case "ExportAllDeclaration":
+      return node.exportKind === "type" ? undefined : node.source?.value;
+    case "ImportExpression":
+      return node.source.type === "Literal" && typeof node.source.value === "string"
+        ? node.source.value
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function isImportMetaGlob(node: Node): node is NodeOf<"CallExpression"> {
+  if (node.type !== "CallExpression") return false;
+  const { callee } = node;
   return (
-    callee?.type === "MemberExpression" &&
-    callee.property?.name === "glob" &&
-    callee.object?.type === "MetaProperty" &&
-    callee.object.meta?.name === "import" &&
-    callee.object.property?.name === "meta"
+    callee.type === "MemberExpression" &&
+    propertyIdentifier(callee) === "glob" &&
+    callee.object.type === "MetaProperty" &&
+    callee.object.meta.name === "import" &&
+    callee.object.property.name === "meta"
   );
 }
 
@@ -257,6 +265,7 @@ function resolveImportSource(
   if (source.startsWith("~~/") || source.startsWith("@@/"))
     return canonicalPath(resolve(ctx.project.root, source.slice(3)));
   if (source.startsWith("~/") || source.startsWith("@/"))
+    // The rule returns before resolving imports when the project has no Nuxt info.
     return canonicalPath(resolve(ctx.project.nuxt!.appDir, source.slice(2)));
   if (source.startsWith(".")) return canonicalPath(resolve(dirname(from), source));
 
@@ -285,7 +294,7 @@ function resolveSourceFile(ctx: RuleContext, path: string): string | null {
     SOURCE_EXTENSIONS.map((extension) => `${base}${extension}`),
   );
   const files = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
-  return files.length === 1 ? files[0]! : null;
+  return files.length === 1 ? files[0] : null;
 }
 
 function isAutoImportTransformEnabled(

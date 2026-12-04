@@ -17,6 +17,7 @@ import {
   isGeneratedSource,
   nuxtAppSources,
   nuxtInventoryRoot,
+  type NuxtAppSource,
 } from "./file-classification.js";
 import { sourceAutoImportScan } from "./nested-auto-import-scan.js";
 
@@ -39,6 +40,34 @@ export async function nestedAutoImportAssumptions(
 ): Promise<Assumption[]> {
   const nuxt = ctx.project.nuxt;
   if (!nuxt) return [];
+  const exports = await candidateExports(ctx, nuxt, kind);
+  if (!exports) return [];
+  const registry = autoImportRegistry(ctx, nuxt, kind, exports);
+  const findings = new Map<string, Assumption>();
+  for (const consumer of exports.files)
+    await addConsumerFindings(ctx, kind, exports, registry, consumer, findings);
+  return [...findings.values()];
+}
+
+type NuxtInfo = NonNullable<RuleContext["project"]["nuxt"]>;
+type Registry = ReturnType<typeof autoImportRegistry>;
+
+interface CandidateExports {
+  root: string;
+  sources: NuxtAppSource[];
+  files: string[];
+  scripts: Set<string>;
+  /** The one candidate file that exports each key, or null when several do. */
+  candidates: Map<string, string | null>;
+  names: string[];
+}
+
+/** Names that nested composables or shared files export, which Nuxt might not auto-import. */
+async function candidateExports(
+  ctx: RuleContext,
+  nuxt: NuxtInfo,
+  kind: "imports" | "shared",
+): Promise<CandidateExports | undefined> {
   const root = nuxtInventoryRoot(ctx);
   const ownRoots = new Set([
     root,
@@ -73,11 +102,18 @@ export async function nestedAutoImportAssumptions(
     }
   }
 
-  if (!candidates.size) return [];
-
   const names = [...candidates].filter(([, file]) => file !== null).map(([key]) => key.slice(2));
-  if (!names.length) return [];
+  if (!names.length) return undefined;
+  return { root, sources, files, scripts, candidates, names };
+}
 
+/** What Nuxt and Nitro auto-import, from the manifest when current or else from the config. */
+function autoImportRegistry(
+  ctx: RuleContext,
+  nuxt: NuxtInfo,
+  kind: "imports" | "shared",
+  { root, sources, scripts }: CandidateExports,
+) {
   const nitro = nuxt.nitroAutoImports;
   const currentManifest = nuxt.manifest?.isCurrent ? nuxt.manifest : undefined;
   const resolvedApp = nuxt.autoImportsAuthoritative;
@@ -99,7 +135,7 @@ export async function nestedAutoImportAssumptions(
           .filter(Boolean)
           .map((name) => (name.startsWith("type:") ? `t:${name.slice(5)}` : `v:${name}`)),
       );
-  const nitroNames = registryKeys(resolvedNitro ? nitro.entries! : []);
+  const nitroNames = registryKeys(nitro?.authoritative ? (nitro.entries ?? []) : []);
   const uncertainAppNames = new Set<string>();
   const uncertainNitroNames = new Set<string>();
   for (const file of scripts) {
@@ -133,90 +169,106 @@ export async function nestedAutoImportAssumptions(
       }
     }
   }
-  const appDisabled = resolvedApp ? !nuxt.autoImportEnabled : scan.appDisabled;
-  const appTransform = resolvedApp ? currentManifest?.autoImportTransform : scan.appTransform;
-  const appMarkers = resolvedApp
-    ? currentManifest?.autoImportCommentsDisable
-    : scan.appCommentsDisable;
-  const nitroDisabled = currentManifest && nitro ? !nitro.enabled : scan.nitroDisabled;
-  const nitroTransform = resolvedNitro ? nitro.transform : scan.nitroTransform;
-  const registeredNitroFiles = new Set([
-    ...(currentManifest?.resolvedServerHandlers ?? []).map(({ file }) => file),
-    ...(currentManifest ? (nitro?.plugins ?? []) : []),
-  ]);
+  return {
+    appNames,
+    nitroNames,
+    uncertainAppNames,
+    uncertainNitroNames,
+    appDisabled: resolvedApp ? !nuxt.autoImportEnabled : scan.appDisabled,
+    appTransform: resolvedApp ? currentManifest?.autoImportTransform : scan.appTransform,
+    appMarkers: resolvedApp ? currentManifest?.autoImportCommentsDisable : scan.appCommentsDisable,
+    appKnown: resolvedApp || scan.appKnown,
+    nitroDisabled: currentManifest && nitro ? !nitro.enabled : scan.nitroDisabled,
+    nitroTransform: resolvedNitro ? nitro.transform : scan.nitroTransform,
+    nitroKnown: resolvedNitro ? nitro.customResolver !== true : scan.nitroKnown,
+    /** Whether a name missing from `nitroNames` can still be a Nitro auto-import. */
+    nitroOpen: !resolvedNitro || nitro.customResolver,
+    nitroResolutionIncomplete: currentManifest?.nitroRegistrationResolutionIncomplete,
+    registeredNitroFiles: new Set([
+      ...(currentManifest?.resolvedServerHandlers ?? []).map(({ file }) => file),
+      ...(currentManifest ? (nitro?.plugins ?? []) : []),
+    ]),
+  };
+}
 
-  const findings = new Map<string, Assumption>();
-  for (const consumer of files) {
-    const vue = consumer.endsWith(".vue");
-    if (!vue && !scripts.has(consumer)) continue;
-    const server =
-      registeredNitroFiles.has(consumer) ||
-      sources.some(({ serverDir }) => consumer.startsWith(`${serverDir}/`));
-    if (server && kind === "imports") continue;
-    const text = ctx.fs.readText(consumer);
-    if (!text || (!text.includes("\\u") && !names.some((name) => text.includes(name)))) continue;
-    const disabled = server ? nitroDisabled : appDisabled;
-    const registryKnown = server
-      ? resolvedNitro
-        ? nitro.customResolver !== true
-        : scan.nitroKnown
-      : resolvedApp || scan.appKnown;
-    if (!disabled && !registryKnown) continue;
-    const descriptor = vue ? (await parseSfcFile(consumer, text)).descriptor : undefined;
-    const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
-    const scriptText = script?.text ?? text;
-    const eligible = disabled
-      ? false
-      : server
-        ? nitroTransform && isTransformedNitroFile(consumer, scriptText, nitroTransform)
-        : isTransformedAppScript(consumer, descriptor, appTransform, scriptText, appMarkers);
-    const registered = server ? nitroNames : appNames;
-    const changedProviders = server ? uncertainNitroNames : uncertainAppNames;
-    const couldBeNitro =
-      !server && kind === "shared" && currentManifest?.nitroRegistrationResolutionIncomplete;
-    const scope = analyzeScript(
-      scriptText,
-      scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),
-    );
-    if (!scope) continue;
-    const setup = descriptor?.script && descriptor.scriptSetup?.loc;
-    for (const reference of unresolvedScriptReferences(
-      scope,
-      setup ? [setup.start.offset, setup.end.offset] : undefined,
-    )) {
-      if (!reference.isRead()) continue;
-      const {
-        name,
-        range: [start, end],
-      } = reference.identifier;
-      const key = exportKey({ name, type: !reference.isValueReference });
-      const file = candidates.get(key);
-      if (
-        !file ||
-        file === consumer ||
-        (eligible !== false && (registered.has(key) || changedProviders.has(key))) ||
-        (couldBeNitro &&
-          !nitroDisabled &&
-          (!resolvedNitro ||
-            nitro.customResolver ||
-            nitroNames.has(key) ||
-            uncertainNitroNames.has(key)) &&
-          (!nitroTransform || isTransformedNitroFile(consumer, scriptText, nitroTransform)))
-      )
-        continue;
-      let finding = findings.get(file);
-      if (!finding) {
-        finding = { file, related: [] };
-        findings.set(file, finding);
-      }
-      finding.related.push({
-        file: consumer,
-        range: ctx.helpers.rangeFromOffsets(consumer, text, start, end),
-        message: `Unbound reference to ${name}.`,
-      });
+/** Adds the unbound references in `consumer` to candidate names Nuxt does not auto-import. */
+async function addConsumerFindings(
+  ctx: RuleContext,
+  kind: "imports" | "shared",
+  { sources, scripts, candidates, names }: CandidateExports,
+  registry: Registry,
+  consumer: string,
+  findings: Map<string, Assumption>,
+) {
+  const vue = consumer.endsWith(".vue");
+  if (!vue && !scripts.has(consumer)) return;
+  const server =
+    registry.registeredNitroFiles.has(consumer) ||
+    sources.some(({ serverDir }) => consumer.startsWith(`${serverDir}/`));
+  if (server && kind === "imports") return;
+  const text = ctx.fs.readText(consumer);
+  if (!text || (!text.includes("\\u") && !names.some((name) => text.includes(name)))) return;
+  const disabled = server ? registry.nitroDisabled : registry.appDisabled;
+  const registryKnown = server ? registry.nitroKnown : registry.appKnown;
+  if (!disabled && !registryKnown) return;
+  const { nitroTransform } = registry;
+  const descriptor = vue ? (await parseSfcFile(consumer, text)).descriptor : undefined;
+  const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
+  const scriptText = script?.text ?? text;
+  const eligible = disabled
+    ? false
+    : server
+      ? nitroTransform && isTransformedNitroFile(consumer, scriptText, nitroTransform)
+      : isTransformedAppScript(
+          consumer,
+          descriptor,
+          registry.appTransform,
+          scriptText,
+          registry.appMarkers,
+        );
+  const registered = server ? registry.nitroNames : registry.appNames;
+  const changedProviders = server ? registry.uncertainNitroNames : registry.uncertainAppNames;
+  const couldBeNitro = !server && kind === "shared" && registry.nitroResolutionIncomplete;
+  const scope = analyzeScript(
+    scriptText,
+    scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),
+  );
+  if (!scope) return;
+  const setup = descriptor?.script && descriptor.scriptSetup?.loc;
+  for (const reference of unresolvedScriptReferences(
+    scope,
+    setup ? [setup.start.offset, setup.end.offset] : undefined,
+  )) {
+    if (!reference.isRead()) continue;
+    const {
+      name,
+      range: [start, end],
+    } = reference.identifier;
+    const key = exportKey({ name, type: !reference.isValueReference });
+    const file = candidates.get(key);
+    if (
+      !file ||
+      file === consumer ||
+      (eligible !== false && (registered.has(key) || changedProviders.has(key))) ||
+      (couldBeNitro &&
+        !registry.nitroDisabled &&
+        (registry.nitroOpen ||
+          registry.nitroNames.has(key) ||
+          registry.uncertainNitroNames.has(key)) &&
+        (!nitroTransform || isTransformedNitroFile(consumer, scriptText, nitroTransform)))
+    )
+      continue;
+    let finding = findings.get(file);
+    if (!finding) {
+      finding = { file, related: [] };
+      findings.set(file, finding);
     }
+    finding.related.push({
+      file: consumer,
+      range: ctx.helpers.rangeFromOffsets(consumer, text, start, end),
+      message: `Unbound reference to ${name}.`,
+    });
   }
-  return [...findings.values()];
 }
 
 function registryKeys(entries: Iterable<AutoImportEntry>) {
