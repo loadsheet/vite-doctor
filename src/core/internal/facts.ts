@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { relative } from "pathe";
 import type {
   DoctorHelpers,
@@ -13,7 +14,7 @@ import type {
   TemplateRootNode,
 } from "../primitives.js";
 import { parseSfcFile, parseVueScriptsResult } from "./sfc.js";
-import { parseScriptResult } from "./script.js";
+import { parseScriptResult, type ParsedScriptAst } from "./script.js";
 import type { ScanFileEntry } from "./source-inventory.js";
 import { markSession, type ScanSession } from "./scan-session.js";
 import { pushDiagnostic } from "./diagnostics.js";
@@ -28,7 +29,7 @@ import { owningWorkspacePackage } from "./workspace-packages.js";
 
 interface ParsedSource {
   sfc: SourceFileHandle["sfc"];
-  scriptAst: Record<string, unknown> | null;
+  scriptAst: ParsedScriptAst | null;
   templateAst: TemplateRootNode | null;
   shape: number;
   gaps: EvidenceGap[];
@@ -401,7 +402,8 @@ function createFileFacts(
     session.helpers.rangeFromOffsets(file.path, text, start, end);
   const component =
     sfc && (scriptAst || templateAst)
-      ? createComponentFactsCollector(sfc.descriptor, scriptAst, rangeOf)
+      ? // Boundary: `SourceFileHandle["sfc"].descriptor` is `unknown`; `parseSfcFile` builds it with compiler-sfc.
+        createComponentFactsCollector(sfc.descriptor as SFCDescriptor, scriptAst, rangeOf)
       : undefined;
 
   if (scriptAst) {
