@@ -3,13 +3,14 @@ import { type TemplateChildNode, type TemplateRootNode } from "../../../../../co
 import {
   type FunctionNode,
   type Node,
-  calleeName,
+  calleeIdentifierName,
   isFunctionNode,
   moduleExportName,
   patternNames,
   propertyName,
   setParent,
   TYPE_PARENS_CHAIN_AWAIT,
+  type WrapperSet,
   unwrapExpression,
   walk,
 } from "../../../../../core/ast.js";
@@ -17,12 +18,17 @@ import { parseScriptResult } from "../../../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../../../core/internal/sfc.js";
 import { type Role, type SourceFile } from "./model.js";
 
+export const SHARED_KEY_WRAPPERS: WrapperSet = new Set([
+  ...TYPE_PARENS_CHAIN_AWAIT,
+  "TSInstantiationExpression",
+]);
+
 export function isConstant(
   node: Node | null | undefined,
   file: SourceFile,
   locals: Set<string>,
 ): boolean {
-  const value = unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT);
+  const value = unwrapExpression(node, SHARED_KEY_WRAPPERS);
   if (!value) return false;
   switch (value.type) {
     case "Literal":
@@ -41,7 +47,7 @@ export function isConstant(
       if (file.imports.has(value.name)) return true;
       const binding = file.moduleBindings.get(value.name);
       if (!binding) return !file.shadowed.has(value.name);
-      const init = unwrapExpression(binding.init, TYPE_PARENS_CHAIN_AWAIT);
+      const init = unwrapExpression(binding.init, SHARED_KEY_WRAPPERS);
       return (
         binding.constant &&
         init !== null &&
@@ -75,7 +81,7 @@ export function property(object: Node | null | undefined, name: string): Node | 
   let found: Node | null = null;
   for (const item of object.properties) {
     if (item.type !== "Property") continue;
-    if (propertyName(item, TYPE_PARENS_CHAIN_AWAIT) === name)
+    if (propertyName(item, SHARED_KEY_WRAPPERS) === name)
       found = item.kind === "init" ? item.value : item;
   }
   return found;
@@ -105,15 +111,18 @@ export function defaultExportBody(file: SourceFile, role: Role): Node | null {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     let value: Node | null | undefined = unwrapExpression(
       statement.declaration,
-      TYPE_PARENS_CHAIN_AWAIT,
+      SHARED_KEY_WRAPPERS,
     );
     if (value.type === "Identifier")
-      value = unwrapExpression(file.moduleBindings.get(value.name)?.init, TYPE_PARENS_CHAIN_AWAIT);
+      value = unwrapExpression(file.moduleBindings.get(value.name)?.init, SHARED_KEY_WRAPPERS);
     const define = role === "middleware" ? "defineNuxtRouteMiddleware" : "defineNuxtPlugin";
-    if (value?.type === "CallExpression" && calleeName(value) === define)
-      value = unwrapExpression(value.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
+    if (
+      value?.type === "CallExpression" &&
+      calleeIdentifierName(value, SHARED_KEY_WRAPPERS) === define
+    )
+      value = unwrapExpression(value.arguments.at(0), SHARED_KEY_WRAPPERS);
     if (role === "plugin" && value?.type === "ObjectExpression")
-      value = unwrapExpression(property(value, "setup"), TYPE_PARENS_CHAIN_AWAIT);
+      value = unwrapExpression(property(value, "setup"), SHARED_KEY_WRAPPERS);
     return isFunctionNode(value) ? value.body : null;
   }
   return null;
@@ -126,11 +135,14 @@ export function optionsSetup(file: SourceFile): Node | null {
     if (file.setup && statement.start >= file.setup.start) continue;
     let value: Node | null | undefined = unwrapExpression(
       statement.declaration,
-      TYPE_PARENS_CHAIN_AWAIT,
+      SHARED_KEY_WRAPPERS,
     );
-    if (value.type === "CallExpression" && calleeName(value) === "defineComponent")
-      value = unwrapExpression(value.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
-    const setup = unwrapExpression(property(value, "setup"), TYPE_PARENS_CHAIN_AWAIT);
+    if (
+      value.type === "CallExpression" &&
+      calleeIdentifierName(value, SHARED_KEY_WRAPPERS) === "defineComponent"
+    )
+      value = unwrapExpression(value.arguments.at(0), SHARED_KEY_WRAPPERS);
+    const setup = unwrapExpression(property(value, "setup"), SHARED_KEY_WRAPPERS);
     return isFunctionNode(setup) ? setup.body : null;
   }
   return null;

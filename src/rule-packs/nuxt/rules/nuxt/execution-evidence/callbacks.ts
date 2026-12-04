@@ -4,7 +4,7 @@ import {
   type Node,
   type NodeOf,
   memberName,
-  propertyKeyOrIndex,
+  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import {
@@ -212,7 +212,7 @@ function arrayLiteralCount(
     );
     if (target.type !== "MemberExpression" || resolveLocalValue(target.object, parents) !== value)
       continue;
-    const key = propertyKeyOrIndex(target.property, target.computed);
+    const key = coercedPropertyKey(target.property, target.computed);
     const dominates = writeDominatesReference(write, call, scope, parents);
     const lengthValue =
       write.type === "AssignmentExpression" && write.right.type === "Literal"
@@ -275,7 +275,7 @@ function iterationMethodReplaced(
       if (target.type !== "MemberExpression") return false;
       const object = unwrapExpression(target.object, VALUE_WRAPPERS);
       if (object.type !== "Identifier") return false;
-      const key = propertyKeyOrIndex(target.property, target.computed);
+      const key = coercedPropertyKey(target.property, target.computed);
       return (
         (key === undefined || key === method) &&
         resolveLocalBinding(write, object.name, parents) === binding &&

@@ -5,7 +5,6 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
-  calleeName,
   moduleExportName,
   propertyKeyOrIndex,
 } from "../../../../../core/ast.js";
@@ -212,8 +211,9 @@ function contextSignal(scan: SetupScan, node: Node): string | null {
 /** The import or auto-import a call resolves to, or null for locals and unproven globals. */
 function resolveCall({ imports, lexical, options }: SetupScan, call: NodeOf<"CallExpression">) {
   const { nuxt, autoImports } = options;
-  const name = calleeName(call);
-  if (!name) return null;
+  const callee = stripTypeSyntax(call.callee);
+  if (callee.type !== "Identifier") return null;
+  const { name } = callee;
   const binding = lexical.resolve(call, name);
   const importedSource = imports.get(name);
   if (binding ? !binding.type.startsWith("Import") || !importedSource : !nuxt.autoImportEnabled)

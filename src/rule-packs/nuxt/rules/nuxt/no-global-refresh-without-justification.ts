@@ -14,7 +14,7 @@ import { hasGlobalRefreshIntentionalMarker, isInsideRouteHook } from "./async-da
 import {
   isFunctionNode,
   parentOf,
-  propertyName,
+  coercedPropertyKey,
   TYPE_PARENS_CHAIN,
   unwrapExpression,
   type Node,
@@ -154,7 +154,7 @@ function effectiveSetup(plugin: NodeOf<"ObjectExpression">): Node | null | undef
       if (setup !== undefined) return setup;
       continue;
     }
-    const name = propertyName(property);
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
     if (name === undefined) return null;
     if (name === "setup") return property.kind === "init" ? property.value : null;
   }

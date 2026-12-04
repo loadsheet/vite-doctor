@@ -5,7 +5,7 @@ import {
   isNodeOf,
   literalValueOf,
   parentOf,
-  propertyName,
+  coercedPropertyKey,
   TYPE_PARENS_CHAIN,
   unwrapExpression,
   type FunctionNode,
@@ -97,7 +97,8 @@ export function getDestructuredAsyncDataCommands(call: Node): Set<string> {
   if (parent?.type !== "VariableDeclarator" || parent.id.type !== "ObjectPattern") return new Set();
   const names = new Set<string>();
   for (const property of parent.id.properties) {
-    const name = propertyName(property);
+    if (property.type !== "Property") continue;
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
     if (name === "execute" || name === "refresh") names.add(name);
   }
   return names;

@@ -4,7 +4,7 @@ import {
   isFunctionNode,
   isUndefined,
   memberName,
-  propertyName,
+  coercedPropertyKey,
   scopeNode,
   staticString,
   TYPE_PARENS_CHAIN,
@@ -157,7 +157,7 @@ function fetchKeyOption(object: Node | null): Node | null | undefined {
       if (key !== undefined) return key;
       continue;
     }
-    const name = propertyName(property);
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
     if (name === undefined) return null;
     if (name === "key") return property.kind === "set" ? null : property.value;
   }

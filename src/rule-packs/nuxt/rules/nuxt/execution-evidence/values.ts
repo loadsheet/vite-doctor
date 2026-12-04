@@ -7,7 +7,7 @@ import {
   type Node,
   type NodeOf,
   memberName,
-  propertyKeyOrIndex,
+  coercedPropertyKey,
   TYPE_AND_PARENS,
   type WrapperSet,
 } from "../../../../../core/ast.js";
@@ -143,11 +143,11 @@ export function parameterValue(
     const objectPattern = parents.get(parent);
     const value =
       objectPattern && parameterValue(objectPattern, fn, call, parents, method, callback);
-    const key = propertyKeyOrIndex(parent.key, parent.computed);
+    const key = coercedPropertyKey(parent.key, parent.computed);
     if (value?.type !== "ObjectExpression" || key === undefined) return undefined;
     for (const property of [...value.properties].reverse()) {
       if (property.type === "SpreadElement") return undefined;
-      const name = propertyKeyOrIndex(property.key, property.computed);
+      const name = coercedPropertyKey(property.key, property.computed);
       if (name === undefined) return undefined;
       if (name === key) return property.value;
     }
@@ -299,7 +299,7 @@ function computeLocalValue(
       if (target.type !== "MemberExpression") continue;
       const writtenPath: (string | undefined)[] = [];
       while (target.type === "MemberExpression") {
-        const key = propertyKeyOrIndex(target.property, target.computed);
+        const key = coercedPropertyKey(target.property, target.computed);
         writtenPath.unshift(key);
         target = unwrapExpression(target.object, VALUE_WRAPPERS);
       }
@@ -330,7 +330,7 @@ function computeLocalValue(
     return resolveLocalValue(only.argument, parents, seen);
   }
   if (node.type === "MemberExpression") {
-    const key = propertyKeyOrIndex(node.property, node.computed);
+    const key = coercedPropertyKey(node.property, node.computed);
     return key === undefined
       ? null
       : localObjectProperty(
@@ -345,7 +345,7 @@ export function localObjectProperty(value: Node | null | undefined, key: string)
   if (value?.type !== "ObjectExpression") return null;
   for (const property of value.properties.toReversed()) {
     if (property.type === "SpreadElement") return null;
-    const name = propertyKeyOrIndex(property.key, property.computed);
+    const name = coercedPropertyKey(property.key, property.computed);
     if (name === undefined) return null;
     if (name === key)
       return property.kind === "get" ? null : unwrapExpression(property.value, VALUE_WRAPPERS);

@@ -5,7 +5,7 @@ import {
   isFunctionNode,
   type Node,
   type NodeOf,
-  propertyKeyOrIndex,
+  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import { expressionBranchIsInactive } from "./async-results.js";
@@ -268,7 +268,7 @@ function computePriorAliasWrite(
   if (source.type === "AssignmentExpression") {
     let target: Node = source.left;
     while (target.type === "MemberExpression") {
-      const key = propertyKeyOrIndex(target.property, target.computed);
+      const key = coercedPropertyKey(target.property, target.computed);
       if (key === undefined) break;
       storedPath.unshift(key);
       target = unwrapExpression(target.object, VALUE_WRAPPERS);
@@ -333,7 +333,7 @@ function computePriorAliasWrite(
       const writtenPath: string[] = [];
       let object: Node = target;
       while (object.type === "MemberExpression") {
-        const key = propertyKeyOrIndex(object.property, object.computed);
+        const key = coercedPropertyKey(object.property, object.computed);
         if (key === undefined) break;
         writtenPath.unshift(key);
         object = unwrapExpression(object.object, VALUE_WRAPPERS);

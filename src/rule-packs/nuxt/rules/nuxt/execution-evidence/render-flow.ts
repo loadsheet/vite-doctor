@@ -8,7 +8,7 @@ import {
   type Node,
   type NodeOf,
   memberName,
-  propertyKeyOrIndex,
+  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import {
@@ -367,9 +367,7 @@ function callbackResultFlowsToTemplate(
 // The key a property or method definition spells, with private names as their name.
 function definitionKey(definition: NodeOf<"Property" | "MethodDefinition">) {
   const { key } = definition;
-  if (definition.computed) return key.type === "Literal" ? key.value : undefined;
-  if (key.type === "Identifier" || key.type === "PrivateIdentifier") return key.name;
-  return key.type === "Literal" ? key.value : undefined;
+  return key.type === "PrivateIdentifier" ? key.name : coercedPropertyKey(key, definition.computed);
 }
 
 function functionMemberPath(
@@ -387,13 +385,13 @@ function functionMemberPath(
     if (parent?.type !== "Property" && parent?.type !== "MethodDefinition") continue;
     const key = definitionKey(parent);
     if (key === undefined) return undefined;
-    memberPath.unshift(String(key));
+    memberPath.unshift(key);
   }
   const assigned = parents.get(fn);
   if (assigned?.type === "AssignmentExpression") {
     let target: Node = assigned.left;
     while (target.type === "MemberExpression") {
-      const key = propertyKeyOrIndex(target.property, target.computed);
+      const key = coercedPropertyKey(target.property, target.computed);
       if (key === undefined) return undefined;
       memberPath.unshift(key);
       target = target.object;
@@ -453,7 +451,8 @@ function instanceMethodShadowed(
     if (prototype.type !== "MemberExpression") return false;
     const owner = unwrapExpression(prototype.object, VALUE_WRAPPERS);
     return (
-      memberName(member) === methodName &&
+      methodName !== undefined &&
+      coercedPropertyKey(member.property, member.computed) === methodName &&
       memberName(prototype) === "prototype" &&
       owner.type === "Identifier" &&
       resolveLocalBinding(write, owner.name, parents) === binding &&
@@ -503,7 +502,7 @@ function matchesCallee(state: FlowToTemplate, original: Node): boolean {
   while (callee) {
     callee = unwrapExpression(callee, VALUE_WRAPPERS);
     if (callee.type === "MemberExpression") {
-      if (!path.length || propertyKeyOrIndex(callee.property, callee.computed) !== path.pop())
+      if (!path.length || coercedPropertyKey(callee.property, callee.computed) !== path.pop())
         return false;
       callee = callee.object;
       continue;
@@ -590,7 +589,7 @@ function replacedBefore(
     let target: Node = write.left;
     const path: string[] = [];
     while (target.type === "MemberExpression") {
-      const key = propertyKeyOrIndex(target.property, target.computed);
+      const key = coercedPropertyKey(target.property, target.computed);
       if (key === undefined) return false;
       path.unshift(key);
       target = target.object;

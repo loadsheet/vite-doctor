@@ -5,12 +5,11 @@ import {
   isUndefined,
   propertyName,
   staticString,
-  TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import { FETCH_KEY_OPTIONS, type Factory, type ObjectNode, type OptionVerdict } from "./model.js";
 import { completions, guardOf, walkServer } from "./server-walk.js";
-import { property } from "./source.js";
+import { property, SHARED_KEY_WRAPPERS } from "./source.js";
 import { unscoped } from "../shared.js";
 
 interface OptionValue {
@@ -27,7 +26,7 @@ export function optionVerdict(
 ): OptionVerdict | "unknown" {
   const own = readOptions(text, options);
   if (!own) return "unknown";
-  const factoryOptions = unwrapExpression(factory?.options, TYPE_PARENS_CHAIN_AWAIT);
+  const factoryOptions = unwrapExpression(factory?.options, SHARED_KEY_WRAPPERS);
   if (!factory || !factoryOptions) return classifyOptions(own);
   const overrides = isFunctionNode(factoryOptions);
   const objects: Array<Node | null> | null = overrides
@@ -61,20 +60,20 @@ function readOptions(text: string, node: Node | null | undefined): Map<string, O
   if (node.type !== "ObjectExpression") return null;
   for (const item of node.properties) {
     if (item.type === "SpreadElement") {
-      const spread = unwrapExpression(item.argument, TYPE_PARENS_CHAIN_AWAIT);
+      const spread = unwrapExpression(item.argument, SHARED_KEY_WRAPPERS);
       if (spread.type !== "LogicalExpression" || spread.operator !== "&&") return null;
       const guard = guardOf(spread.left);
       if (guard === "client") continue;
       if (guard !== "server") return null;
-      const nested = readOptions(text, unwrapExpression(spread.right, TYPE_PARENS_CHAIN_AWAIT));
+      const nested = readOptions(text, unwrapExpression(spread.right, SHARED_KEY_WRAPPERS));
       if (!nested) return null;
       for (const [key, value] of nested) result.set(key, value);
     } else {
-      const key = propertyName(item, TYPE_PARENS_CHAIN_AWAIT);
+      const key = propertyName(item, SHARED_KEY_WRAPPERS);
       if (key === undefined) return null;
       if (TRACKED_OPTIONS.has(key)) {
         if (item.kind !== "init") return null;
-        result.set(key, { text, node: unwrapExpression(item.value, TYPE_PARENS_CHAIN_AWAIT) });
+        result.set(key, { text, node: unwrapExpression(item.value, SHARED_KEY_WRAPPERS) });
       }
     }
   }
@@ -132,25 +131,25 @@ function flagValue(
 }
 
 function isDeferDedupe(node: Node | null | undefined): boolean {
-  const value = unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT);
-  if (staticString(value, TYPE_PARENS_CHAIN_AWAIT) === "defer") return true;
+  const value = unwrapExpression(node, SHARED_KEY_WRAPPERS);
+  if (staticString(value, SHARED_KEY_WRAPPERS) === "defer") return true;
   return (
     value?.type === "LogicalExpression" &&
     (value.operator === "??" || value.operator === "||") &&
-    staticString(value.right, TYPE_PARENS_CHAIN_AWAIT) === "defer"
+    staticString(value.right, SHARED_KEY_WRAPPERS) === "defer"
   );
 }
 
 /** Object literals a factory function returns on the server; null when one is not a literal. */
 function serverReturns(fn: FunctionNode): Array<ObjectNode | null> | null {
-  const body = unwrapExpression(fn.body, TYPE_PARENS_CHAIN_AWAIT);
+  const body = unwrapExpression(fn.body, SHARED_KEY_WRAPPERS);
   if (body?.type !== "BlockStatement") return body?.type === "ObjectExpression" ? [body] : null;
   const objects: Array<ObjectNode | null> = [];
   const unresolved: Node[] = [];
   walkServer(guardOf, body.body, (node) => {
     if (node.type === "IfStatement" && guardOf(node.test) === "mixed") unresolved.push(node);
     if (node.type !== "ReturnStatement") return;
-    const value = unwrapExpression(node.argument, TYPE_PARENS_CHAIN_AWAIT);
+    const value = unwrapExpression(node.argument, SHARED_KEY_WRAPPERS);
     if (!value || isUndefined(value, unscoped)) objects.push(null);
     else if (value.type === "ObjectExpression") objects.push(value);
     else unresolved.push(value);
@@ -161,7 +160,7 @@ function serverReturns(fn: FunctionNode): Array<ObjectNode | null> | null {
 
 /** A factory whose server options never add a key or key-shaping option of their own. */
 export function factoryKeepsKey(factory: Factory): boolean {
-  const options = unwrapExpression(factory.options, TYPE_PARENS_CHAIN_AWAIT);
+  const options = unwrapExpression(factory.options, SHARED_KEY_WRAPPERS);
   if (!options) return true;
   const objects =
     options.type === "ObjectExpression"

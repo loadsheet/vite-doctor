@@ -3,8 +3,7 @@ import {
   isFunctionNode as isFunction,
   isNode,
   literalValueOf,
-  propertyKeyOrIndex,
-  propertyName,
+  coercedPropertyKey,
   staticString,
   TYPE_PARENS_CHAIN,
   unwrapExpression,
@@ -26,7 +25,7 @@ export function resolveHttpMethod(node: Node | null): string | null {
 function stringOrMemberName(node: Node | null | undefined): string | undefined {
   const unwrapped = unwrapExpression(node, TYPE_PARENS_CHAIN);
   return unwrapped?.type === "MemberExpression"
-    ? propertyKeyOrIndex(unwrapped.property, unwrapped.computed)
+    ? coercedPropertyKey(unwrapped.property, unwrapped.computed)
     : staticString(unwrapped);
 }
 
@@ -46,7 +45,8 @@ export function getObjectPropertyValue(
   if (objectNode?.type !== "ObjectExpression") return null;
   for (const property of objectNode.properties) {
     if (property.type === "SpreadElement") continue;
-    if (propertyName(property) === key) return property.value;
+    if (coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN) === key)
+      return property.value;
   }
   return null;
 }

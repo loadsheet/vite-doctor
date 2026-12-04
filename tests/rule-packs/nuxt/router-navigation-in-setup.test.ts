@@ -82,6 +82,11 @@ test("recognizes the original VueUse export behind a generated alias", async () 
 
 test.each([
   [
+    "a deferred debounced watcher with an unrelated computed key",
+    `const router = useRouter()
+watchDebounced(query, () => router.replace('/login'), { immediate: false, [true]: 1 })`,
+  ],
+  [
     "a debounced watcher (ventic/ventic app/components/settings/Search.vue:24)",
     `const router = useRouter()
 const route = useRoute()

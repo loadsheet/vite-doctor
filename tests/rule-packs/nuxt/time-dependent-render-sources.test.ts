@@ -11,6 +11,28 @@ async function reportedLines(source: string) {
 }
 
 test.each([
+  ["true", "value.stable", []],
+  ["null", "value.stable", []],
+  ["true", "value[true]", [2]],
+])("projects a time-dependent [%s] property into %s", async (key, expression, lines) => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+function clock() { return Date.now() }
+const value = { stable: 'ready', [${key}]: clock() }
+</script><template>{{ ${expression} }}</template>`),
+  ).toEqual(lines);
+});
+
+test("follows a rendered call to a static boolean method", async () => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+class Clock { static [true]() { return Date.now() } }
+const time = Clock[true]()
+</script><template>{{ time }}</template>`),
+  ).toEqual([2]);
+});
+
+test.each([
   ["new Date(value.year, value.month - 1, 1)"],
   ["new Date(value)"],
   ["new Date(now.value - 844 * 1_000)"],

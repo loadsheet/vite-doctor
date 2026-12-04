@@ -2,10 +2,9 @@ import { dirname, relative, resolve } from "pathe";
 import { type NuxtProjectInfo, type RuleContext } from "../../../../../core/index.js";
 import {
   type Node,
-  calleeName,
+  calleeIdentifierName,
   isFunctionNode,
   staticString,
-  TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rule declares cacheScope "none".
@@ -55,6 +54,7 @@ import {
   parseVue,
   property,
   setupStatements,
+  SHARED_KEY_WRAPPERS,
   withoutExtension,
 } from "./source.js";
 import { reportSharedKeys } from "./report.js";
@@ -182,11 +182,11 @@ export class SharedKeyAnalysis {
 
   private collectFactories(file: SourceFile) {
     for (const [name, { init }] of file.moduleBindings) {
-      const call = unwrapExpression(init, TYPE_PARENS_CHAIN_AWAIT);
+      const call = unwrapExpression(init, SHARED_KEY_WRAPPERS);
       if (call?.type !== "CallExpression") continue;
-      const callee = calleeName(call);
+      const callee = calleeIdentifierName(call, SHARED_KEY_WRAPPERS);
       if (!callee || !FACTORY_CALLS.has(callee) || !this.isNuxt(file, callee)) continue;
-      const options = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
+      const options = unwrapExpression(call.arguments.at(0), SHARED_KEY_WRAPPERS);
       const param = isFunctionNode(options) ? options.params.at(0) : undefined;
       this.factories.set(`${withoutExtension(file.path)}#${name}`, {
         kind: callee === "createUseFetch" ? "fetch" : "asyncData",
@@ -223,7 +223,7 @@ export class SharedKeyAnalysis {
     node: CallNode,
     constant: (node: Node | null | undefined) => boolean,
   ): FetchCall | null {
-    const callee = calleeName(node);
+    const callee = calleeIdentifierName(node, SHARED_KEY_WRAPPERS);
     if (!callee) return null;
     const target = this.resolve(file, callee);
     let kind: "fetch" | "asyncData" | undefined;
@@ -242,7 +242,7 @@ export class SharedKeyAnalysis {
     let optionsNode: Node | undefined;
     if (kind === "fetch") {
       optionsNode = args.at(1);
-      const options = unwrapExpression(optionsNode, TYPE_PARENS_CHAIN_AWAIT);
+      const options = unwrapExpression(optionsNode, SHARED_KEY_WRAPPERS);
       if (options && options.type !== "ObjectExpression") return null;
       keyNode = property(options, "key");
       if (!keyNode) {
@@ -254,7 +254,7 @@ export class SharedKeyAnalysis {
         if (factory && !factoryKeepsKey(factory)) return null;
       } else if (!constant(keyNode)) return null;
     } else {
-      const first = unwrapExpression(args.at(0), TYPE_PARENS_CHAIN_AWAIT);
+      const first = unwrapExpression(args.at(0), SHARED_KEY_WRAPPERS);
       if (isFunctionNode(first)) {
         optionsNode = args.at(1);
       } else {
@@ -263,7 +263,7 @@ export class SharedKeyAnalysis {
         optionsNode = args.at(2);
       }
     }
-    const literal = keyNode ? staticString(keyNode, TYPE_PARENS_CHAIN_AWAIT) : undefined;
+    const literal = keyNode ? staticString(keyNode, SHARED_KEY_WRAPPERS) : undefined;
     const groupKey =
       literal !== undefined ? `key:${literal}` : `call:${file.path}:${node.start}:${node.end}`;
     const keyLabel = keyNode
@@ -277,7 +277,7 @@ export class SharedKeyAnalysis {
       callee,
       verdict: optionVerdict(
         file.text,
-        unwrapExpression(optionsNode, TYPE_PARENS_CHAIN_AWAIT),
+        unwrapExpression(optionsNode, SHARED_KEY_WRAPPERS),
         factory,
       ),
       factory,
@@ -305,7 +305,7 @@ export class SharedKeyAnalysis {
     for (const context of contexts) {
       walkServer(guardOf, context.body, (node, branches) => {
         if (node.type !== "CallExpression") return;
-        const callee = calleeName(node);
+        const callee = calleeIdentifierName(node, SHARED_KEY_WRAPPERS);
         if (!callee) return;
         const site = {
           branches,
@@ -338,7 +338,7 @@ export class SharedKeyAnalysis {
         const direct = this.fetchCall(
           file,
           node,
-          (expression) => staticString(expression, TYPE_PARENS_CHAIN_AWAIT) !== undefined,
+          (expression) => staticString(expression, SHARED_KEY_WRAPPERS) !== undefined,
         );
         if (direct?.groupKey.startsWith("key:")) {
           this.calls.push(direct);
@@ -354,31 +354,35 @@ export class SharedKeyAnalysis {
     for (const statement of statements) {
       const call = unwrapExpression(
         statement.type === "ExpressionStatement" ? statement.expression : null,
-        TYPE_PARENS_CHAIN_AWAIT,
+        SHARED_KEY_WRAPPERS,
       );
-      if (call?.type !== "CallExpression" || calleeName(call) !== "definePageMeta") continue;
-      const options = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
+      if (
+        call?.type !== "CallExpression" ||
+        calleeIdentifierName(call, SHARED_KEY_WRAPPERS) !== "definePageMeta"
+      )
+        continue;
+      const options = unwrapExpression(call.arguments.at(0), SHARED_KEY_WRAPPERS);
       if (options?.type !== "ObjectExpression") {
         meta.layout = null;
         continue;
       }
       const layout = property(options, "layout");
       if (layout) {
-        const value = unwrapExpression(layout, TYPE_PARENS_CHAIN_AWAIT);
+        const value = unwrapExpression(layout, SHARED_KEY_WRAPPERS);
         meta.layout =
           value.type === "Literal" && value.value === false
             ? false
-            : (staticString(value, TYPE_PARENS_CHAIN_AWAIT) ?? null);
+            : (staticString(value, SHARED_KEY_WRAPPERS) ?? null);
       } else if (options.properties.some((item) => item.type === "SpreadElement")) {
         meta.layout = null;
       }
-      const middleware = unwrapExpression(property(options, "middleware"), TYPE_PARENS_CHAIN_AWAIT);
+      const middleware = unwrapExpression(property(options, "middleware"), SHARED_KEY_WRAPPERS);
       for (const item of middleware?.type === "ArrayExpression"
         ? middleware.elements
         : [middleware]) {
-        const value = unwrapExpression(item, TYPE_PARENS_CHAIN_AWAIT);
+        const value = unwrapExpression(item, SHARED_KEY_WRAPPERS);
         if (isFunctionNode(value)) inline.push(value.body);
-        const name = value ? staticString(value, TYPE_PARENS_CHAIN_AWAIT) : null;
+        const name = value ? staticString(value, SHARED_KEY_WRAPPERS) : null;
         if (name) meta.middleware.push(name);
       }
     }

@@ -9,7 +9,7 @@ import {
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
-  propertyName,
+  coercedPropertyKey,
 } from "../../../../core/ast.js";
 
 export const noRouterNavigationInSetup = createRule({
@@ -107,7 +107,7 @@ function optionIsDisabled(argument: Node | undefined, option: string): boolean {
   if (options.type !== "ObjectExpression") return false;
   for (const property of [...options.properties].reverse()) {
     if (property.type !== "Property") return false;
-    const key = propertyName(property);
+    const key = coercedPropertyKey(property.key, property.computed);
     if (key === undefined || key === "__proto__") return false;
     if (key === option) {
       const value = unwrapExpression(property.value, TYPE_AND_PARENS);

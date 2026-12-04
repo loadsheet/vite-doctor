@@ -4,7 +4,7 @@ import {
   type Node,
   type NodeOf,
   memberName,
-  propertyKeyOrIndex,
+  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import { parameterContributesToReturn, resultCallbackCall } from "./callbacks.js";
@@ -108,7 +108,7 @@ export function projectionIncludes(
         let target: Node = parent.left;
         const instancePath: (string | null)[] = [];
         while (target.type === "MemberExpression") {
-          const key = propertyKeyOrIndex(target.property, target.computed);
+          const key = coercedPropertyKey(target.property, target.computed);
           instancePath.unshift(key === undefined ? null : key);
           target = unwrapExpression(target.object, VALUE_WRAPPERS);
         }
@@ -119,7 +119,7 @@ export function projectionIncludes(
         parent.value === current &&
         parents.get(parent)?.type === "ObjectExpression"
       ) {
-        const key = propertyKeyOrIndex(parent.key, parent.computed);
+        const key = coercedPropertyKey(parent.key, parent.computed);
         if (key === undefined) return true;
         path.unshift(key);
       }
@@ -158,7 +158,7 @@ function thenCallbackIncludes(
       while (remainingPath.length) {
         const member = parents.get(selected);
         if (member?.type !== "MemberExpression" || member.object !== selected) break;
-        const key = propertyKeyOrIndex(member.property, member.computed);
+        const key = coercedPropertyKey(member.property, member.computed);
         if (key === undefined) break;
         const projected = remainingPath.shift();
         if (projected !== null && projected !== key) return;
@@ -187,7 +187,7 @@ function bindingProjectionIncludes(
     let target: Node = variable.left;
     const storedPath: string[] = [];
     while (target.type === "MemberExpression") {
-      const key = propertyKeyOrIndex(target.property, target.computed);
+      const key = coercedPropertyKey(target.property, target.computed);
       if (key === undefined) return false;
       storedPath.unshift(key);
       target = unwrapExpression(target.object, VALUE_WRAPPERS);
@@ -210,7 +210,7 @@ function bindingProjectionIncludes(
     const member: ReturnType<typeof templateParent> =
       parents.get(current) ?? templateParent(current);
     if (member?.type !== "MemberExpression" || member.object !== current) return true;
-    const accessed = propertyKeyOrIndex(member.property, member.computed);
+    const accessed = coercedPropertyKey(member.property, member.computed);
     if (accessed === undefined) return true;
     if (key === null && accessed === "length") return false;
     if (key !== null && accessed !== key) return false;
@@ -228,7 +228,7 @@ export function patternPath(pattern: Node, name: string): string[] | null {
   else if (pattern.type === "ObjectPattern")
     for (const property of pattern.properties)
       if (property.type === "Property")
-        entries.push([propertyKeyOrIndex(property.key, property.computed), property.value]);
+        entries.push([coercedPropertyKey(property.key, property.computed), property.value]);
   for (const [key, value] of entries) {
     const path = value && patternPath(value, name);
     if (path && key !== undefined) return [key, ...path];

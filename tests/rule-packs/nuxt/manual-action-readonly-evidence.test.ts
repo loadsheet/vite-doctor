@@ -27,6 +27,22 @@ test("accepts an async-data entry marked read-only inline", async () => {
   ).toEqual([]);
 });
 
+test("recognizes wrapped immediate options on manual POST requests", async () => {
+  expect(
+    await diagnose(
+      `const { execute } = useFetch('/api/items', { ['immediate' as const]: false, method: 'POST' })`,
+    ),
+  ).toEqual(["read"]);
+});
+
+test("keeps a GET proven read-only after an unrelated numeric option", async () => {
+  expect(
+    await diagnose(
+      `const { refresh } = useAsyncData('items', () => $fetch('/api/items', { method: 'GET', 0: true }), { immediate: false })`,
+    ),
+  ).toEqual([]);
+});
+
 test("accepts an async-data entry whose request matches readonlyPaths", async () => {
   expect(
     await diagnose(

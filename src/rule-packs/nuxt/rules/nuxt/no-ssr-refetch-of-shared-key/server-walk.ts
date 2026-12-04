@@ -6,12 +6,12 @@ import {
   isNode,
   patternNames,
   propertyIdentifier,
-  TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import { resolveLexicalBinding } from "../../../../../core/internal/request-values.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { type Branches, type Composable } from "./model.js";
+import { SHARED_KEY_WRAPPERS } from "./source.js";
 import { alwaysExits } from "../composable-analysis/syntax.js";
 
 type Guard = "client" | "server" | "mixed" | null;
@@ -34,7 +34,7 @@ function runtimeFlag(node: Node): boolean | undefined {
 }
 
 export function guardOf(test: Node | null | undefined, args?: Map<Node, boolean>): Guard {
-  const node = unwrapExpression(test, TYPE_PARENS_CHAIN_AWAIT);
+  const node = unwrapExpression(test, SHARED_KEY_WRAPPERS);
   if (!node) return null;
   if (node.type === "UnaryExpression" && node.operator === "!") {
     const inner = guardOf(node.argument, args);
@@ -97,7 +97,7 @@ export function booleanArguments(
   const runtimeParams =
     first?.type === "Identifier" && first.name === "this" ? params.slice(1) : params;
   for (const [index, param] of runtimeParams.entries()) {
-    const arg = unwrapExpression(args.at(index), TYPE_PARENS_CHAIN_AWAIT);
+    const arg = unwrapExpression(args.at(index), SHARED_KEY_WRAPPERS);
     if (!arg || arg.type === "SpreadElement") break;
     if (
       param.type === "Identifier" &&

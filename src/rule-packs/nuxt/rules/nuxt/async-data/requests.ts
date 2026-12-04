@@ -2,6 +2,7 @@ import type { ObjectExpression, TemplateLiteral } from "oxc-parser";
 import type { RuleContext } from "../../../../../core/index.js";
 import { fileScriptScope, perFile } from "../../../../../core/internal/script-scope.js";
 import {
+  coercedPropertyKey,
   memberName,
   propertyName,
   scopeNode,
@@ -90,9 +91,13 @@ function readonlyRequest(call: CallNode): FetchRequest {
   if (!options) return { path, method: null };
   let method: string | null = "GET";
   for (const property of options.properties) {
-    const name = propertyName(property);
-    if (!name) method = null;
-    else if (name === "method" && property.type === "Property")
+    if (property.type !== "Property") {
+      method = null;
+      continue;
+    }
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_PARENS_CHAIN);
+    if (name === undefined) method = null;
+    else if (name === "method")
       method = staticString(property.value, TYPE_PARENS_CHAIN)?.toUpperCase() || null;
   }
   return { path, method };

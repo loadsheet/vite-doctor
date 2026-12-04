@@ -180,6 +180,16 @@ export function propertyKeyOrIndex(
   return propertyKey(key, computed, wrappers);
 }
 
+/** A static property key with literal keys coerced to strings as in JavaScript. */
+export function coercedPropertyKey(
+  key: Node | null | undefined,
+  computed: boolean,
+  wrappers?: WrapperSet,
+): string | undefined {
+  const value = wrappers ? unwrapExpression(key, wrappers) : key;
+  return value?.type === "Literal" ? String(value.value) : propertyKey(value, computed);
+}
+
 /** The static name of an object property, class member or type member. */
 export function propertyName(
   node: Node | null | undefined,
@@ -215,6 +225,15 @@ export function memberName(
 export function calleeName(node: CallExpression | NewExpression): string | undefined {
   const callee = node.callee;
   return callee.type === "Identifier" ? callee.name : memberName(callee);
+}
+
+/** The lexical name in a direct call, never the name of a member on a receiver. */
+export function calleeIdentifierName(
+  call: CallExpression | NewExpression,
+  wrappers: WrapperSet,
+): string | undefined {
+  const callee = unwrapExpression(call.callee, wrappers);
+  return callee.type === "Identifier" ? callee.name : undefined;
 }
 
 /** Every name a binding pattern declares: `{ a, b: [c], ...d } = x` gives `a`, `c`, `d`. */
