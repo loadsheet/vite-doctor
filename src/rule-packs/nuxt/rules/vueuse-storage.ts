@@ -1,3 +1,4 @@
+import type { Expression, Program } from "oxc-parser";
 import {
   createRule,
   type ImportGraph,
@@ -12,7 +13,7 @@ import {
   type ScopeReference,
 } from "../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
-import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
+import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import {
   isPiniaSource,
   isTransformedAppFile,
@@ -25,14 +26,35 @@ import {
   provenBrowserGlobalSsrCaller,
   storageComposableCallSites,
 } from "./nuxt/browser-global-callers.js";
+import { moduleExportName } from "./nuxt/browser-global-callers/syntax.js";
 import { getRenderedReferences } from "./nuxt/execution-evidence.js";
 import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
-import { parentOf } from "../../../core/ast.js";
+import {
+  isFunctionNode,
+  isNode,
+  parentOf,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+  type NodeType,
+} from "../../../core/ast.js";
+
+type Call = NodeOf<"CallExpression">;
+type Identifier = NodeOf<"Identifier">;
+/** The function or program a node runs in. */
+type Owner = FunctionNode | Program;
+/** A property key's value: a name, or a literal key's value such as `1` in `{ 1: x }`. */
+type KeyValue = NodeOf<"Literal">["value"];
+type Shadow = { name: string; scope: Node | undefined };
+type Pending = { call: Call; composable: StorageComposable; store: Call; keys: KeyValue[] };
 
 const RULE_ID = "vueuse/ssr/require-init-on-mounted-storage";
 
-const STORAGE_COMPOSABLES: Record<string, { options: number; storage?: number }> = {
+type StorageComposable = "useLocalStorage" | "useSessionStorage" | "useStorage";
+/** The argument positions of each storage composable's options and storage. */
+const STORAGE_COMPOSABLES: Record<StorageComposable, { options: number; storage?: number }> = {
   useLocalStorage: { options: 2 },
   useSessionStorage: { options: 2 },
   useStorage: { options: 3, storage: 2 },
@@ -58,7 +80,7 @@ const DEFERRED_CALLBACKS = new Set([
   "onNuxtReady",
 ]);
 
-const WRAPPERS = new Set([
+const WRAPPERS: ReadonlySet<NodeType> = new Set<NodeType>([
   "TSAsExpression",
   "TSSatisfiesExpression",
   "TSNonNullExpression",
@@ -85,8 +107,7 @@ export const requireInitOnMountedStorage = createRule({
     if (!ctx.project.ssr) return;
     if (!isRuntimeAppFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
     if (!storageRendersOnServer(ctx, ctx.file.path)) return;
-    const pending: Array<{ call: AnyNode; composable: string; store: AnyNode; keys: string[] }> =
-      [];
+    const pending: Pending[] = [];
     await runVisitors([storageVisitor(ctx, pending)], ctx.file);
     if (!pending.length) return;
     const graph = await ctx.inventory.importGraph();
@@ -97,64 +118,64 @@ export const requireInitOnMountedStorage = createRule({
   },
 });
 
-function storageVisitor(
-  ctx: RuleContext,
-  pending: Array<{ call: AnyNode; composable: string; store: AnyNode; keys: string[] }>,
-): RuleVisitor {
-  const imported = new Map<string, string>();
-  const shadowed: Array<{ name: string; scope: AnyNode }> = [];
-  const calls: AnyNode[] = [];
-  const identifiers: AnyNode[] = [];
-  const returns: AnyNode[] = [];
+function isStorageComposable(name: string): name is StorageComposable {
+  return name in STORAGE_COMPOSABLES;
+}
+
+function storageVisitor(ctx: RuleContext, pending: Pending[]): RuleVisitor {
+  const imported = new Map<string, StorageComposable>();
+  const shadowed: Shadow[] = [];
+  const calls: Call[] = [];
+  const identifiers: Identifier[] = [];
+  const returns: NodeOf<"ReturnStatement">[] = [];
   return {
-    ImportDeclaration(node: AnyNode) {
-      if (node.source?.value !== "@vueuse/core" || node.importKind === "type") {
-        for (const specifier of node.specifiers ?? [])
-          if (specifier.local?.name)
-            shadowed.push({ name: specifier.local.name, scope: ownerFunction(node) });
+    ImportDeclaration(node) {
+      if (node.source.value !== "@vueuse/core" || node.importKind === "type") {
+        for (const specifier of node.specifiers)
+          shadowed.push({ name: specifier.local.name, scope: ownerFunction(node) });
         return;
       }
-      for (const specifier of node.specifiers ?? []) {
+      for (const specifier of node.specifiers) {
         if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-        const name = String(specifier.imported?.name ?? specifier.imported?.value);
-        if (name in STORAGE_COMPOSABLES) imported.set(specifier.local.name, name);
+        const name = moduleExportName(specifier.imported);
+        if (isStorageComposable(name)) imported.set(specifier.local.name, name);
       }
     },
-    CallExpression(node: AnyNode) {
+    CallExpression(node) {
       calls.push(node);
     },
-    FunctionDeclaration(node: AnyNode) {
-      if (node.id?.name) shadowed.push({ name: node.id.name, scope: ownerFunction(node) });
-      for (const parameter of node.params ?? []) collectPatternBindings(parameter, node, shadowed);
+    FunctionDeclaration(node: NodeOf<"FunctionDeclaration">) {
+      if (node.id) shadowed.push({ name: node.id.name, scope: ownerFunction(node) });
+      for (const parameter of node.params) collectPatternBindings(parameter, node, shadowed);
     },
-    FunctionExpression(node: AnyNode) {
-      for (const parameter of node.params ?? []) collectPatternBindings(parameter, node, shadowed);
+    FunctionExpression(node: NodeOf<"FunctionExpression">) {
+      for (const parameter of node.params) collectPatternBindings(parameter, node, shadowed);
     },
-    ArrowFunctionExpression(node: AnyNode) {
-      for (const parameter of node.params ?? []) collectPatternBindings(parameter, node, shadowed);
+    ArrowFunctionExpression(node: NodeOf<"ArrowFunctionExpression">) {
+      for (const parameter of node.params) collectPatternBindings(parameter, node, shadowed);
     },
-    CatchClause(node: AnyNode) {
+    CatchClause(node) {
       if (node.param) collectPatternBindings(node.param, node, shadowed);
     },
-    VariableDeclarator(node: AnyNode) {
+    VariableDeclarator(node) {
       collectPatternBindings(node.id, ownerFunction(node), shadowed);
     },
-    Identifier(node: AnyNode) {
+    Identifier(node) {
       identifiers.push(node);
     },
-    ReturnStatement(node: AnyNode) {
+    ReturnStatement(node) {
       returns.push(node);
     },
-    "Program:exit"() {
+    "Program:exit"(program) {
       const scope = fileScriptScope(ctx);
       const references = new Map<number, ScopeReference>();
       for (const reference of scope?.references.values() ?? [])
         references.set(reference.identifier.range[0], reference);
-      const referenceOf = (identifier: AnyNode) => references.get(identifier.start);
+      const referenceOf = (identifier: Identifier) => references.get(identifier.start);
       const isPiniaCall = piniaCallResolver(ctx, referenceOf);
       const nuxt = nuxtForFile(ctx, ctx.file.path);
       const guardContext = { source: ctx.file.text, nuxt, vueSfc: ctx.file.path.endsWith(".vue") };
-      const isVueUseClientFlag = (node: AnyNode) => {
+      const isVueUseClientFlag = (node: Node) => {
         const binding = resolvedCalleeImport(node, referenceOf, nuxt);
         return (
           binding?.name === "isClient" &&
@@ -162,18 +183,21 @@ function storageVisitor(
         );
       };
       for (const call of calls) {
-        if (call.callee?.type !== "Identifier") continue;
+        if (call.callee.type !== "Identifier") continue;
         const name = call.callee.name;
         const composable = isShadowedAtCall(name, call, shadowed)
           ? undefined
           : (imported.get(name) ?? autoImportedComposable(ctx, name));
-        if (!composable || call.arguments.some((arg: AnyNode) => arg.type === "SpreadElement"))
-          continue;
+        if (!composable || call.arguments.some((arg) => arg.type === "SpreadElement")) continue;
         if (isInsideCallback(call, DEFERRED_CALLBACKS)) continue;
         if (isInsideDeferredFunction(call, calls)) continue;
         const setup = ownerFunction(call);
         const store = parentOf(setup);
-        const inPiniaSetup = store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore");
+        const inPiniaSetup =
+          isFunctionNode(setup) &&
+          store?.type === "CallExpression" &&
+          store.arguments[1] === setup &&
+          isPiniaCall(store, "defineStore");
         const storage = explicitBrowserStorage(ctx, call, composable);
         if (storage && !isClientGuardedExecution(call, guardContext, isVueUseClientFlag)) {
           if (inPiniaSetup || provenBrowserGlobalSsrCaller(ctx, call))
@@ -202,7 +226,7 @@ function storageVisitor(
           }
         }
         if (!eager) continue;
-        const evidence = storageRenderEvidence(ctx, call, identifiers, calls);
+        const evidence = storageRenderEvidence(ctx, program, call, identifiers, calls);
         if (evidence.render === "none") continue;
         reportStorage(
           ctx,
@@ -227,7 +251,7 @@ function storageVisitor(
 
 function reportStorage(
   ctx: RuleContext,
-  call: AnyNode,
+  call: Node,
   details: { why: string; fix: string },
   partial = false,
 ) {
@@ -246,13 +270,14 @@ function renderMismatch(composable: string, store = false) {
   };
 }
 
-type ReferenceOf = (identifier: AnyNode) => ScopeReference | undefined;
+type ReferenceOf = (identifier: Identifier) => ScopeReference | undefined;
+type PiniaCall = (node: Node | null | undefined, name: string) => boolean;
 
-function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf) {
+function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf): PiniaCall {
   const nuxt = nuxtForFile(ctx, ctx.file.path);
   const implicit =
     !!nuxt?.autoImportEnabled && isTransformedAppFile(ctx.file.path, ctx.file.relativePath, nuxt);
-  return (call: AnyNode, name: string) => {
+  return (call, name) => {
     if (call?.type !== "CallExpression" || call.optional) return false;
     const callee = unwrap(call.callee);
     const binding = resolvedCalleeImport(
@@ -267,35 +292,35 @@ function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf) {
     return (
       name === "defineStore" &&
       implicit &&
-      !nuxt?.autoImportsAuthoritative &&
-      !nuxt?.autoImports.has(name) &&
-      callee?.type === "Identifier" &&
+      !nuxt.autoImportsAuthoritative &&
+      !nuxt.autoImports.has(name) &&
+      callee.type === "Identifier" &&
       callee.name === name &&
       referenceOf(callee)?.resolved === null
     );
   };
 }
 
-function constDefinition(node: AnyNode, referenceOf: ReferenceOf) {
+function constDefinition(node: Node | null | undefined, referenceOf: ReferenceOf) {
   if (node?.type !== "Identifier") return undefined;
   const variable = referenceOf(node)?.resolved;
   if (variable?.defs.length !== 1) return undefined;
-  const definition = variable.defs[0];
-  return definition?.type === "Variable" && definition.parent.kind === "const"
-    ? definition.node
-    : undefined;
+  const definition = variable.defs.at(0);
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return undefined;
+  const declarator = scopeNode(definition.node);
+  return declarator.type === "VariableDeclarator" ? declarator : undefined;
 }
 
 function returnedStorage(
-  call: AnyNode,
-  setup: AnyNode,
-  returns: AnyNode[],
-  calls: AnyNode[],
+  call: Call,
+  setup: FunctionNode,
+  returns: NodeOf<"ReturnStatement">[],
+  calls: Call[],
   referenceOf: ReferenceOf,
-  isPiniaCall: (node: AnyNode, name: string) => boolean,
+  isPiniaCall: PiniaCall,
 ) {
   function trace(
-    node: AnyNode,
+    node: Node | null | undefined,
     seen = new Set<number>(),
   ): "ref" | "marked" | "delegated" | undefined {
     const value = unwrap(node);
@@ -303,34 +328,34 @@ function returnedStorage(
     if (value.type === "CallExpression" && value.start === call.start && value.end === call.end)
       return "ref";
     seen.add(value.start);
-    if (isPiniaCall(value, "skipHydrate")) {
+    if (value.type === "CallExpression" && isPiniaCall(value, "skipHydrate")) {
       const source = trace(value.arguments[0], seen);
       return source === "ref" || source === "marked" ? "marked" : undefined;
     }
     const definition = constDefinition(value, referenceOf);
-    if (!definition || definition.range[0] >= value.start) return undefined;
+    if (!definition || definition.start >= value.start) return undefined;
     const init = unwrap(definition.init);
     if (definition.id.type === "Identifier") return trace(init, seen);
     if (
       definition.id.type === "ObjectPattern" &&
       init?.type === "CallExpression" &&
-      init.arguments.some(
-        (arg: AnyNode) =>
-          unwrap(arg)?.type === "ObjectExpression" &&
-          unwrap(arg).properties.some(
-            (property: AnyNode) =>
+      init.arguments.some((arg) => {
+        const object = unwrap(arg);
+        return (
+          object.type === "ObjectExpression" &&
+          object.properties.some(
+            (property) =>
               property.type === "Property" && trace(property.value, new Set(seen)) === "ref",
-          ),
-      )
+          )
+        );
+      })
     )
       return "delegated";
     return undefined;
   }
 
-  const setupReturns =
-    setup.body.type === "BlockStatement"
-      ? returns.filter((node) => ownerFunction(node) === setup)
-      : [];
+  const block = setup.body?.type === "BlockStatement";
+  const setupReturns = block ? returns.filter((node) => ownerFunction(node) === setup) : [];
   const markedAt = calls.find(
     (candidate) =>
       parentOf(candidate)?.type === "ExpressionStatement" &&
@@ -338,14 +363,12 @@ function returnedStorage(
       isPiniaCall(candidate, "skipHydrate") &&
       trace(candidate.arguments[0]) === "ref",
   )?.start;
-  const results =
-    setup.body.type === "BlockStatement"
-      ? setupReturns.map((node) => unwrap(node.argument))
-      : [unwrap(setup.body)];
-  const keys = new Set<string>();
+  const results = block ? setupReturns.map((node) => unwrap(node.argument)) : [unwrap(setup.body)];
+  const keys = new Set<KeyValue>();
   let unprotected = false;
   let delegated = false;
   for (const result of results) {
+    if (!result) continue;
     const definition = constDefinition(result, referenceOf);
     const object = definition?.id.type === "Identifier" ? unwrap(definition.init) : result;
     if (object?.type !== "ObjectExpression") continue;
@@ -367,8 +390,8 @@ function returnedStorage(
 async function storeKeysReachRender(
   ctx: RuleContext,
   graph: ImportGraph,
-  store: AnyNode,
-  keys: string[],
+  store: Call,
+  keys: KeyValue[],
 ) {
   const declaration = parentOf(store);
   const exported =
@@ -398,20 +421,21 @@ async function storeKeysReachRender(
     const scope = analyzeScript(script.text, /[jt]sx$/.test(script.lang) ? "tsx" : "ts");
     if (!scope) continue;
     const consumer = { ...ctx, file: { ...ctx.file, templateAst } };
-    let rendered = false;
+    const declarators: NodeOf<"VariableDeclarator">[] = [];
     walkScriptLocal(scope.ast, (node) => {
       if (
-        rendered ||
-        node.type !== "VariableDeclarator" ||
-        node.id.type !== "Identifier" ||
-        node.start < setup.loc.start.offset ||
-        node.start >= setup.loc.end.offset
+        node.type === "VariableDeclarator" &&
+        node.start >= setup.loc.start.offset &&
+        node.start < setup.loc.end.offset
       )
-        return;
+        declarators.push(node);
+    });
+    const rendered = declarators.some((node) => {
+      if (node.id.type !== "Identifier") return false;
       const call = unwrap(node.init);
-      if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return;
+      if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return false;
       const reference = scope.references.get(call.callee);
-      if (!reference || reference.from.type !== "module") return;
+      if (!reference || reference.from.type !== "module") return false;
       const definition = reference.resolved?.defs[0];
       const matches = !reference.resolved
         ? sources.has("") && call.callee.name === exported
@@ -425,15 +449,15 @@ async function storeKeysReachRender(
             ? definition.node.imported.name
             : definition.node.imported.value) === exported;
       const name = node.id.name;
-      if (matches && keys.some((key) => isRenderedTemplateName(consumer, name, key)))
-        rendered = true;
+      // A number key reaches the template's `===` member check as a number, as `store[1]` does.
+      return matches && keys.some((key) => isRenderedTemplateName(consumer, name, key as string));
     });
     if (rendered) return true;
   }
   return false;
 }
 
-function autoImportedComposable(ctx: RuleContext, name: string): string | undefined {
+function autoImportedComposable(ctx: RuleContext, name: string): StorageComposable | undefined {
   if (name !== "useLocalStorage" && name !== "useSessionStorage") return undefined;
   const nuxt = ctx.project.nuxt;
   const entry = nuxt?.autoImports.get(name);
@@ -453,10 +477,10 @@ function hasVueUseNuxt(ctx: RuleContext) {
   return Boolean(owner && "@vueuse/nuxt" in owner.packages);
 }
 
-function usesBrowserStorage(ctx: RuleContext, call: AnyNode, composable: string) {
-  const shape = STORAGE_COMPOSABLES[composable]!;
+function usesBrowserStorage(ctx: RuleContext, call: Call, composable: StorageComposable) {
+  const shape = STORAGE_COMPOSABLES[composable];
   if (shape.storage !== undefined) {
-    const storage = call.arguments?.[shape.storage];
+    const storage = call.arguments.at(shape.storage);
     // With ssrHandlers enabled, @vueuse/nuxt backs the default storage of useStorage() with
     // cookies. Doctor cannot see that module option, so it skips the default storage there.
     if (!storage || isUndefined(storage)) {
@@ -466,12 +490,12 @@ function usesBrowserStorage(ctx: RuleContext, call: AnyNode, composable: string)
   return true;
 }
 
-function readsOnSetup(call: AnyNode, composable: string) {
-  const options = unwrap(call.arguments?.[STORAGE_COMPOSABLES[composable]!.options]);
+function readsOnSetup(call: Call, composable: StorageComposable) {
+  const options = unwrap(call.arguments.at(STORAGE_COMPOSABLES[composable].options));
   if (!options || isUndefined(options)) return true;
   if (options.type !== "ObjectExpression") return false;
-  let initOnMounted: AnyNode;
-  for (const property of options.properties ?? []) {
+  let initOnMounted: Node | undefined;
+  for (const property of options.properties) {
     if (property.type !== "Property") return false;
     if (propertyName(property) === "initOnMounted") initOnMounted = unwrap(property.value);
   }
@@ -481,8 +505,8 @@ function readsOnSetup(call: AnyNode, composable: string) {
 
 function reachesRender(
   ctx: RuleContext,
-  call: AnyNode,
-  identifiers: AnyNode[],
+  call: Call,
+  identifiers: Identifier[],
   depth = 0,
 ): boolean {
   const binding = boundIdentifier(call);
@@ -505,13 +529,14 @@ type StorageRenderEvidence = { render: "none" | "partial" | "rendered"; setupRea
 
 function storageRenderEvidence(
   ctx: RuleContext,
-  call: AnyNode,
-  identifiers: AnyNode[],
-  calls: AnyNode[],
+  program: Program,
+  call: Call,
+  identifiers: Identifier[],
+  calls: Call[],
 ): StorageRenderEvidence {
   const binding = boundIdentifier(call);
   const owner = ownerFunction(call);
-  const refs = binding ? storageReferences(ctx.file.scriptAst, binding) : [];
+  const refs = binding ? storageReferences(program, binding) : [];
   const setupRead = refs.some((reference) => readsStorageInSetup(reference, owner, calls));
   if (ctx.file.isVueSfc) {
     return { render: reachesRender(ctx, call, identifiers) ? "rendered" : "none", setupRead };
@@ -521,18 +546,18 @@ function storageRenderEvidence(
     parent?.type === "AssignmentExpression" &&
     parent.operator === "=" &&
     parent.right === call &&
-    parent.left?.type === "Identifier"
+    parent.left.type === "Identifier"
       ? parent.left
       : binding;
-  const paths = new Set<string | null>();
-  const referencesToStorage = assigned ? storageReferences(ctx.file.scriptAst, assigned) : [call];
+  const paths = new Set<KeyValue | null>();
+  const referencesToStorage: Node[] = assigned ? storageReferences(program, assigned) : [call];
   for (const node of referencesToStorage) {
     const path = returnedField(node, owner);
     if (path !== undefined) paths.add(path);
   }
   const localSetupRead =
     setupRead || referencesToStorage.some((node) => readsStorageInSetup(node, owner, calls));
-  const consumers = paths.size ? storageComposableCallSites(ctx, owner) : undefined;
+  const consumers = paths.size && owner ? storageComposableCallSites(ctx, owner) : undefined;
   if (!consumers?.sites.length)
     return {
       render: reachesRender(ctx, call, identifiers) ? "partial" : "none",
@@ -552,11 +577,13 @@ function storageRenderEvidence(
   let rendered = false;
   let hasServerCaller = false;
   for (const { source, node } of consumers.sites) {
+    // Storage call sites are script calls; only a rendered template use has no oxc node.
+    if (!isNode(node)) continue;
     if (!storageRendersOnServer(ctx, source.file) || isInsideCallback(node, DEFERRED_CALLBACKS))
       continue;
     hasServerCaller = true;
-    const sourceIdentifiers: AnyNode[] = [];
-    const sourceCalls: AnyNode[] = [];
+    const sourceIdentifiers: Identifier[] = [];
+    const sourceCalls: Call[] = [];
     walkScriptLocal(source.program, (node) => {
       if (node.type === "Identifier") sourceIdentifiers.push(node);
       if (node.type === "CallExpression") sourceCalls.push(node);
@@ -591,24 +618,25 @@ function storageRenderEvidence(
   return { render: rendered ? "rendered" : partial ? "partial" : "none", setupRead: eager };
 }
 
-function storageReferences(program: AnyNode, identifier: AnyNode) {
+function storageReferences(program: Node, identifier: Identifier) {
   const evidence = localEvidence(program);
   const binding = evidence.binding(identifier)?.node;
   return binding ? evidence.references(binding).filter(isReference) : [];
 }
 
-function returnedField(node: AnyNode, owner: AnyNode): string | null | undefined {
+function returnedField(node: Node, owner: Owner | undefined): KeyValue | null | undefined {
   let result = node;
-  let field: string | null | undefined = null;
+  let field: KeyValue | null | undefined = null;
   const property = parentOf(result);
+  const object = parentOf(property);
   if (
     property?.type === "Property" &&
     property.value === result &&
-    parentOf(property)?.type === "ObjectExpression"
+    object?.type === "ObjectExpression"
   ) {
     field = propertyName(property);
     if (field === undefined) return undefined;
-    result = parentOf(property);
+    result = object;
   }
   const parent = parentOf(result);
   if (
@@ -622,22 +650,22 @@ function returnedField(node: AnyNode, owner: AnyNode): string | null | undefined
 }
 
 function resultReferences(
-  program: AnyNode,
-  call: AnyNode,
-  field: string | null,
-  templateNames: AnyNode[],
-) {
+  program: Program,
+  call: Node,
+  field: KeyValue | null,
+  templateNames: Identifier[],
+): { references: Node[]; rendered: boolean } | undefined {
   const parent = parentOf(call);
   if (parent?.type === "ExpressionStatement") return { references: [], rendered: false };
-  if (field !== null && memberOf(call, field)) return { references: [parent], rendered: false };
+  const member = field !== null ? memberOf(call, field) : undefined;
+  if (member) return { references: [member], rendered: false };
   if (parent?.type !== "VariableDeclarator" || parent.init !== call) return undefined;
   const pattern = parent.id;
   if (pattern.type === "ObjectPattern" && field !== null) {
-    if (pattern.properties.some((option: AnyNode) => option.type !== "Property" || option.computed))
+    if (pattern.properties.some((option) => option.type !== "Property" || option.computed))
       return undefined;
-    const binding = pattern.properties.find(
-      (option: AnyNode) => propertyName(option) === field,
-    )?.value;
+    const option = pattern.properties.find((option) => propertyName(option) === field);
+    const binding = option?.type === "Property" ? option.value : undefined;
     if (!binding) return { references: [], rendered: false };
     if (binding.type !== "Identifier") return undefined;
     return {
@@ -657,31 +685,32 @@ function resultReferences(
   )
     return undefined;
   return {
-    references: refs.filter((ref) => memberOf(ref, field)).map((ref) => parentOf(ref)),
-    rendered: templateRefs.some(
-      (ref) =>
-        memberOf(ref, field) ||
-        parentOf(ref)?.type !== "MemberExpression" ||
-        parentOf(ref).computed,
-    ),
+    references: refs.flatMap((ref) => memberOf(ref, field) ?? []),
+    rendered: templateRefs.some((ref) => {
+      const parent = parentOf(ref);
+      return (
+        memberOf(ref, field) !== undefined || parent?.type !== "MemberExpression" || parent.computed
+      );
+    }),
   };
 }
 
-function memberOf(node: AnyNode, name: string) {
+/** The member expression `node.name` that reads `name` from `node`, or `undefined`. */
+function memberOf(node: Node, name: KeyValue) {
   const parent = parentOf(node);
-  return (
-    parent?.type === "MemberExpression" &&
+  return parent?.type === "MemberExpression" &&
     parent.object === node &&
     !parent.computed &&
-    parent.property?.name === name
-  );
+    parent.property.name === name
+    ? parent
+    : undefined;
 }
 
 function readsStorageInSetup(
-  node: AnyNode,
-  owner: AnyNode,
-  calls: AnyNode[],
-  seen = new Set<AnyNode>(),
+  node: Node,
+  owner: Owner | undefined,
+  calls: Call[],
+  seen = new Set<Node>(),
 ): boolean {
   const read = parentOf(node);
   const unwrapsRef =
@@ -700,20 +729,14 @@ function readsStorageInSetup(
 }
 
 function calledDuringSetup(
-  scope: AnyNode,
-  owner: AnyNode,
-  calls: AnyNode[],
-  seen: Set<AnyNode>,
+  scope: Owner | undefined,
+  owner: Owner | undefined,
+  calls: Call[],
+  seen: Set<Node>,
 ): boolean {
   if (!scope || seen.has(scope) || ownerFunction(scope) !== owner) return false;
   seen.add(scope);
-  const declaration = parentOf(scope);
-  const name =
-    scope.type === "FunctionDeclaration"
-      ? scope.id?.name
-      : declaration?.type === "VariableDeclarator" && declaration.init === scope
-        ? declaration.id?.name
-        : undefined;
+  const name = functionName(scope);
   return Boolean(
     name &&
     calls.some(
@@ -726,55 +749,49 @@ function calledDuringSetup(
   );
 }
 
-function isWriteOnly(node: AnyNode) {
-  const value = memberOf(node, "value") ? parentOf(node) : node;
+/** The name a function declaration or a `const name = () => {}` declarator gives `fn`. */
+function functionName(fn: Node): string | undefined {
+  if (fn.type === "FunctionDeclaration") return fn.id?.name;
+  const declaration = parentOf(fn);
+  return declaration?.type === "VariableDeclarator" &&
+    declaration.init === fn &&
+    declaration.id.type === "Identifier"
+    ? declaration.id.name
+    : undefined;
+}
+
+function isWriteOnly(node: Node) {
+  const value = memberOf(node, "value") ?? node;
   const parent = parentOf(value);
   return (
     parent?.type === "AssignmentExpression" && parent.operator === "=" && parent.left === value
   );
 }
 
-function explicitBrowserStorage(ctx: RuleContext, call: AnyNode, composable: string) {
-  const index = STORAGE_COMPOSABLES[composable]!.storage;
+function explicitBrowserStorage(ctx: RuleContext, call: Call, composable: StorageComposable) {
+  const index = STORAGE_COMPOSABLES[composable].storage;
   if (index === undefined) return undefined;
-  const name = ctx.helpers.getNodeName(call.arguments?.[index]) ?? "";
+  const name = ctx.helpers.getNodeName(call.arguments.at(index)) ?? "";
   return BROWSER_STORAGES.has(name) ? name : undefined;
 }
 
 // A function such as `const init = () => useLocalStorage(...)` that the file only hands to
 // onMounted() or another deferred callback runs after hydration.
-function isInsideDeferredFunction(
-  node: AnyNode,
-  calls: AnyNode[],
-  seen = new Set<string>(),
-): boolean {
+function isInsideDeferredFunction(node: Node, calls: Call[], seen = new Set<string>()): boolean {
   for (let current = parentOf(node); current; current = parentOf(current)) {
-    if (!isFunction(current)) continue;
-    const name =
-      current.type === "FunctionDeclaration"
-        ? current.id?.name
-        : parentOf(current)?.type === "VariableDeclarator" && parentOf(current).init === current
-          ? parentOf(current).id?.name
-          : undefined;
+    if (!isFunctionNode(current)) continue;
+    const name = functionName(current);
     if (!name) return false;
     if (seen.has(name)) return false;
     seen.add(name);
+    const passes = (call: Call) =>
+      call.arguments.some((argument) => argument.type === "Identifier" && argument.name === name);
     const uses = calls.filter(
-      (call) =>
-        (call.callee?.type === "Identifier" && call.callee.name === name) ||
-        call.arguments?.some(
-          (argument: AnyNode) => argument.type === "Identifier" && argument.name === name,
-        ),
+      (call) => (call.callee.type === "Identifier" && call.callee.name === name) || passes(call),
     );
     if (!uses.length) return false;
     return uses.every((call) => {
-      if (
-        DEFERRED_CALLBACKS.has(calleeName(call)) &&
-        call.arguments?.some(
-          (argument: AnyNode) => argument.type === "Identifier" && argument.name === name,
-        )
-      )
-        return true;
+      if (DEFERRED_CALLBACKS.has(calleeName(call)) && passes(call)) return true;
       if (isInsideCallback(call, DEFERRED_CALLBACKS)) return true;
       const caller = ownerFunction(call);
       if (!caller || caller.type === "Program") return false;
@@ -784,50 +801,58 @@ function isInsideDeferredFunction(
   return false;
 }
 
-function isDiscarded(call: AnyNode) {
-  let current = call;
-  while (WRAPPERS.has(parentOf(current)?.type)) current = parentOf(current);
+function isDiscarded(call: Call) {
+  let current: Node = call;
+  for (let parent = parentOf(current); parent && WRAPPERS.has(parent.type);) {
+    current = parent;
+    parent = parentOf(current);
+  }
   return parentOf(current)?.type === "ExpressionStatement";
 }
 
-function boundIdentifier(call: AnyNode): AnyNode {
-  let current = call;
+function boundIdentifier(call: Call): Identifier | null {
+  let current: Node = call;
   let parent = parentOf(current);
-  while (parent && WRAPPERS.has(parent.type) && parent.test !== current) {
+  while (
+    parent &&
+    WRAPPERS.has(parent.type) &&
+    (parent.type !== "ConditionalExpression" || parent.test !== current)
+  ) {
     current = parent;
     parent = parentOf(current);
   }
   if (parent?.type === "AwaitExpression") return null;
   return parent?.type === "VariableDeclarator" &&
     parent.init === current &&
-    parent.id?.type === "Identifier"
+    parent.id.type === "Identifier"
     ? parent.id
     : null;
 }
 
 function isRenderReference(
   ctx: RuleContext,
-  identifier: AnyNode,
-  owner: AnyNode,
-  identifiers: AnyNode[],
+  identifier: Node,
+  owner: Owner | undefined,
+  identifiers: Identifier[],
   depth: number,
 ) {
   const parent = parentOf(identifier);
+  const assignment = parentOf(parent);
   if (
     parent?.type === "MemberExpression" &&
     parent.object === identifier &&
-    parentOf(parent)?.type === "AssignmentExpression" &&
-    parentOf(parent).operator === "=" &&
-    parentOf(parent).left === parent
+    assignment?.type === "AssignmentExpression" &&
+    assignment.operator === "=" &&
+    assignment.left === parent
   )
     return false;
   let child = identifier;
   for (let current = parent; current && current !== owner; current = parentOf(current)) {
     if (current.type === "CallExpression" && calleeName(current) === "watch") {
-      if (current.arguments?.[0] === child) return false;
+      if (current.arguments[0] === child) return false;
     }
     if (current.type === "CallExpression" && isConsoleCall(current)) return false;
-    if (isFunction(current)) {
+    if (isFunctionNode(current)) {
       const computed = computedCall(current);
       // A computed() is lazy, so its storage read only matters when the computed is rendered.
       if (computed) return reachesRender(ctx, computed, identifiers, depth + 1);
@@ -838,25 +863,25 @@ function isRenderReference(
   return true;
 }
 
-function isConsoleCall(call: AnyNode) {
+function isConsoleCall(call: Call) {
   const callee = unwrap(call.callee);
   return (
-    callee?.type === "MemberExpression" &&
-    callee.object?.type === "Identifier" &&
+    callee.type === "MemberExpression" &&
+    callee.object.type === "Identifier" &&
     callee.object.name === "console"
   );
 }
 
-function computedCall(fn: AnyNode): AnyNode {
+function computedCall(fn: Node | undefined): Call | undefined {
   const parent = parentOf(fn);
-  if (parent?.type === "CallExpression" && parent.arguments?.[0] === fn)
+  if (parent?.type === "CallExpression" && parent.arguments[0] === fn)
     return RENDER_CALLBACKS.has(calleeName(parent)) ? parent : undefined;
   if (parent?.type === "Property" && propertyName(parent) === "get" && parent.value === fn) {
     const object = parentOf(parent);
     const call = parentOf(object);
     if (
       call?.type === "CallExpression" &&
-      call.arguments?.[0] === object &&
+      call.arguments[0] === object &&
       calleeName(call) === "computed"
     )
       return call;
@@ -864,18 +889,18 @@ function computedCall(fn: AnyNode): AnyNode {
   return undefined;
 }
 
-function isRenderCallback(fn: AnyNode, ctx?: RuleContext, identifiers?: AnyNode[]) {
+function isRenderCallback(fn: FunctionNode, ctx: RuleContext, identifiers: Identifier[]) {
   const parent = parentOf(fn);
   return (
     parent?.type === "CallExpression" &&
-    parent.arguments?.[0] === fn &&
+    parent.arguments[0] === fn &&
     EFFECT_CALLBACKS.has(calleeName(parent)) &&
     assignsState(fn, ctx, identifiers)
   );
 }
 
 // Writes to `state.value` or `store.field` can feed the render; writes to plain locals cannot.
-function assignsState(fn: AnyNode, ctx?: RuleContext, identifiers: AnyNode[] = []) {
+function assignsState(fn: FunctionNode, ctx: RuleContext, identifiers: Identifier[]) {
   let assigns = false;
   walkScriptLocal(fn.body, (node) => {
     const target =
@@ -886,35 +911,33 @@ function assignsState(fn: AnyNode, ctx?: RuleContext, identifiers: AnyNode[] = [
           : undefined;
     const unwrapped = unwrap(target);
     if (unwrapped?.type === "MemberExpression") assigns = true;
-    if (unwrapped?.type === "Identifier" && ctx && isRenderedTemplateName(ctx, unwrapped.name)) {
-      const declaration = identifiers.find(
-        (identifier) =>
+    if (unwrapped?.type === "Identifier" && isRenderedTemplateName(ctx, unwrapped.name)) {
+      const declaration = identifiers.find((identifier) => {
+        const parent = parentOf(identifier);
+        return (
           identifier.name === unwrapped.name &&
-          parentOf(identifier)?.type === "VariableDeclarator" &&
-          parentOf(identifier).id === identifier,
-      );
+          parent?.type === "VariableDeclarator" &&
+          parent.id === identifier
+        );
+      });
       if (declaration && !isWithin(declaration, fn)) assigns = true;
     }
   });
   return assigns;
 }
 
-function isShadowedAtCall(
-  name: string,
-  call: AnyNode,
-  declarations: Array<{ name: string; scope: AnyNode }>,
-) {
+function isShadowedAtCall(name: string, call: Node, declarations: Shadow[]) {
   return declarations.some(({ name: declared, scope }) => {
     if (declared !== name) return false;
-    if (scope.type === "Program") return true;
+    if (scope?.type === "Program") return true;
     return isWithin(call, scope);
   });
 }
 
 function collectPatternBindings(
-  pattern: AnyNode,
-  scope: AnyNode,
-  declarations: Array<{ name: string; scope: AnyNode }>,
+  pattern: Node | null | undefined,
+  scope: Node | undefined,
+  declarations: Shadow[],
 ) {
   if (!pattern) return;
   if (pattern.type === "Identifier") {
@@ -930,24 +953,25 @@ function collectPatternBindings(
     return;
   }
   if (pattern.type === "ArrayPattern") {
-    for (const element of pattern.elements ?? [])
-      collectPatternBindings(element, scope, declarations);
+    for (const element of pattern.elements) collectPatternBindings(element, scope, declarations);
     return;
   }
   if (pattern.type === "ObjectPattern") {
-    for (const property of pattern.properties ?? []) {
+    for (const property of pattern.properties) {
       if (property.type === "Property") collectPatternBindings(property.value, scope, declarations);
-      else if (property.type === "RestElement")
-        collectPatternBindings(property.argument, scope, declarations);
+      else collectPatternBindings(property.argument, scope, declarations);
     }
   }
 }
 
-function isInsideCallback(node: AnyNode, names: Set<string>) {
+function isInsideCallback(node: Node, names: Set<string>) {
   for (let current = parentOf(node); current; current = parentOf(current)) {
-    if (!isFunction(current)) continue;
+    if (!isFunctionNode(current)) continue;
     const parent = parentOf(current);
-    if (parent?.type === "CallExpression" && parent.arguments?.includes(current)) {
+    if (
+      parent?.type === "CallExpression" &&
+      parent.arguments.some((argument) => argument === current)
+    ) {
       if (names.has(calleeName(parent))) return true;
       if (calleeName(parent) === "watch" && parent.arguments[0] !== current) return true;
     }
@@ -955,7 +979,7 @@ function isInsideCallback(node: AnyNode, names: Set<string>) {
   return false;
 }
 
-function isReference(identifier: AnyNode) {
+function isReference(identifier: Node) {
   const parent = parentOf(identifier);
   if (!parent) return false;
   if (parent.type === "MemberExpression" && parent.property === identifier && !parent.computed)
@@ -972,37 +996,34 @@ function isReference(identifier: AnyNode) {
   return true;
 }
 
-function ownerFunction(node: AnyNode): AnyNode {
+function ownerFunction(node: Node): Owner | undefined {
   let current = parentOf(node);
-  while (current && !isFunction(current) && current.type !== "Program") current = parentOf(current);
+  while (current && !isFunctionNode(current) && current.type !== "Program")
+    current = parentOf(current);
   return current;
 }
 
-function isWithin(node: AnyNode, ancestor: AnyNode) {
-  for (let current = node; current; current = parentOf(current))
+function isWithin(node: Node, ancestor: Node | undefined) {
+  for (let current: Node | undefined = node; current; current = parentOf(current))
     if (current === ancestor) return true;
   return false;
 }
 
-function isFunction(node: AnyNode) {
-  return (
-    node.type === "FunctionDeclaration" ||
-    node.type === "FunctionExpression" ||
-    node.type === "ArrowFunctionExpression"
-  );
+function calleeName(call: Call): string {
+  return call.callee.type === "Identifier" ? call.callee.name : "";
 }
 
-function calleeName(call: AnyNode): string {
-  return call.callee?.type === "Identifier" ? call.callee.name : "";
+/** The key of a non-computed property: `a` in `{ a: 1 }`, `"a"` and `1` for literal keys. */
+function propertyName(property: Node): KeyValue | undefined {
+  if (property.type !== "Property" || property.computed) return undefined;
+  if (property.key.type === "Identifier") return property.key.name;
+  return property.key.type === "Literal" ? property.key.value : undefined;
 }
 
-function propertyName(property: AnyNode): string | undefined {
-  if (property.computed) return undefined;
-  return property.key?.type === "Identifier" ? property.key.name : property.key?.value;
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  let current = node;
+function unwrap(node: Node): Node;
+function unwrap(node: Node | null | undefined): Node | null | undefined;
+function unwrap(node: Node | null | undefined): Node | null | undefined {
+  let current: Node | Expression | null | undefined = node;
   while (
     current &&
     (current.type === "TSAsExpression" ||
@@ -1013,6 +1034,6 @@ function unwrap(node: AnyNode): AnyNode {
   return current;
 }
 
-function isUndefined(node: AnyNode) {
+function isUndefined(node: Node) {
   return node.type === "Identifier" && node.name === "undefined";
 }
