@@ -1,0 +1,247 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`File Facts record every import, export and call shape 1`] = `
+{
+  "calls": [
+    {
+      "line": 25,
+      "name": "require",
+    },
+    {
+      "line": 26,
+      "name": "defineProps",
+    },
+    {
+      "line": 27,
+      "name": "obj.method",
+    },
+    {
+      "line": 28,
+      "name": "first",
+    },
+    {
+      "line": 28,
+      "name": "second",
+    },
+  ],
+  "dynamicImports": [
+    {
+      "line": 21,
+      "source": "./lazy",
+    },
+    {
+      "line": 22,
+      "source": null,
+    },
+    {
+      "line": 23,
+      "source": null,
+    },
+    {
+      "line": 24,
+      "source": null,
+    },
+  ],
+  "exports": [
+    {
+      "kind": "value",
+      "line": 6,
+      "localName": "b",
+      "name": "b",
+      "source": undefined,
+    },
+    {
+      "kind": "value",
+      "line": 6,
+      "localName": "d",
+      "name": "d",
+      "source": undefined,
+    },
+    {
+      "kind": "value",
+      "line": 6,
+      "localName": "def",
+      "name": "default2",
+      "source": undefined,
+    },
+    {
+      "kind": "value",
+      "line": 7,
+      "localName": undefined,
+      "name": "g",
+      "source": "./re",
+    },
+    {
+      "kind": "value",
+      "line": 7,
+      "localName": "h",
+      "name": "h",
+      "source": "./re",
+    },
+    {
+      "kind": "type",
+      "line": 8,
+      "localName": "T",
+      "name": "U",
+      "source": "./types",
+    },
+    {
+      "kind": "value",
+      "line": 9,
+      "name": "*",
+      "source": "./star",
+    },
+    {
+      "kind": "value",
+      "line": 10,
+      "name": "*",
+      "source": "./space",
+    },
+    {
+      "kind": "value",
+      "line": 11,
+      "localName": "p",
+      "name": "p",
+    },
+    {
+      "kind": "value",
+      "line": 11,
+      "localName": "r",
+      "name": "r",
+    },
+    {
+      "kind": "value",
+      "line": 11,
+      "localName": "s",
+      "name": "s",
+    },
+    {
+      "kind": "value",
+      "line": 11,
+      "localName": "t",
+      "name": "t",
+    },
+    {
+      "kind": "value",
+      "line": 11,
+      "localName": "u",
+      "name": "u",
+    },
+    {
+      "kind": "value",
+      "line": 11,
+      "localName": "w",
+      "name": "w",
+    },
+    {
+      "kind": "type",
+      "line": 12,
+      "localName": "declared",
+      "name": "declared",
+    },
+    {
+      "kind": "value",
+      "line": 13,
+      "localName": "fn",
+      "name": "fn",
+    },
+    {
+      "kind": "value",
+      "line": 14,
+      "localName": "Klass",
+      "name": "Klass",
+    },
+    {
+      "kind": "value",
+      "line": 15,
+      "localName": "Color",
+      "name": "Color",
+    },
+    {
+      "kind": "type",
+      "line": 16,
+      "localName": "Space",
+      "name": "Space",
+    },
+    {
+      "kind": "type",
+      "line": 18,
+      "localName": "Alias",
+      "name": "Alias",
+    },
+    {
+      "kind": "type",
+      "line": 19,
+      "localName": "Shape",
+      "name": "Shape",
+    },
+    {
+      "kind": "value",
+      "line": 20,
+      "name": "default",
+    },
+  ],
+  "imports": [
+    {
+      "kind": "value",
+      "line": 2,
+      "source": "./a",
+      "specifiers": [
+        "def",
+        "b",
+        "d",
+      ],
+    },
+    {
+      "kind": "value",
+      "line": 3,
+      "source": "./ns",
+      "specifiers": [
+        "ns",
+      ],
+    },
+    {
+      "kind": "type",
+      "line": 4,
+      "source": "./types",
+      "specifiers": [
+        "T",
+      ],
+    },
+    {
+      "kind": "value",
+      "line": 5,
+      "source": "./side-effect",
+      "specifiers": [],
+    },
+  ],
+  "macros": [
+    {
+      "line": 26,
+      "name": "defineProps",
+    },
+  ],
+  "reExports": [
+    {
+      "line": 7,
+      "source": "./re",
+      "typeOnly": false,
+    },
+    {
+      "line": 8,
+      "source": "./types",
+      "typeOnly": true,
+    },
+    {
+      "line": 9,
+      "source": "./star",
+      "typeOnly": false,
+    },
+    {
+      "line": 10,
+      "source": "./space",
+      "typeOnly": false,
+    },
+  ],
+}
+`;

@@ -125,6 +125,8 @@ export default defineConfig({
           "src/core/internal/{component-facts,component-facts-bindings,component-facts-options,component-facts-props,component-facts-script,component-facts-template,component-inventory}.ts",
           "src/core/internal/{request-values,request-values-bindings,request-values-flow,request-values-setup,sfc,shared-state-sources,shared-state-writes,template}.ts",
           "src/core/internal/{nuxt-config,project,project-files,project-source,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-rule-config,scan-session,source-inventory,workspace-dependencies,workspace-graph,workspace-graph-index,workspace-nuxt,workspace-packages}.ts",
+          "src/core/internal/{auto-import-edges,facts,git-change-ranges,rule-execution}.ts",
+          "src/core/{reports.ts,reports/*.ts}",
           "src/doctor-process/**/*.ts",
         ],
         rules: {

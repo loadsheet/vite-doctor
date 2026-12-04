@@ -20,6 +20,8 @@ import { markSession, type ScanSession } from "./scan-session.js";
 import { pushDiagnostic } from "./diagnostics.js";
 import { nativeMatch, sha256 } from "./utils.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
+import type { Declaration } from "oxc-parser";
+import { isNode, patternNames, type Node } from "../ast.js";
 import type { EvidenceGap } from "./cache-store.js";
 import { isCachedFileFacts } from "./cached-file-facts.js";
 import { createComponentFactsCollector } from "./component-facts.js";
@@ -99,11 +101,7 @@ async function prepareSourceFile(
   fileId: number,
 ): Promise<SourceFileHandle> {
   const absolute = file.path;
-  const content = session.cache.fileHash(absolute) ?? {
-    text: readFileSync(absolute, "utf8"),
-    hash: "",
-  };
-  content.hash ||= sha256(content.text!);
+  const content = session.cache.fileHash(absolute) ?? readContent(absolute);
   const cached = session.cache.file(absolute, content.hash, entryKey(file));
   if (cached) {
     addEvidenceGaps(session, cached.gaps);
@@ -142,11 +140,16 @@ async function prepareSourceFile(
     absolute,
     content.hash,
     entryKey(file),
-    state.shape!,
+    parsed.shape,
     parsed.gaps,
     state.facts,
   );
   return handle;
+}
+
+function readContent(path: string): { hash: string; text: string } {
+  const text = readFileSync(path, "utf8");
+  return { hash: sha256(text), text };
 }
 
 function entryKey(file: ScanFileEntry): string {
@@ -216,29 +219,33 @@ export function sourceShape(handle: SourceFileHandle): number | undefined {
 export async function sourceFacts(session: ScanSession): Promise<FileFacts[]> {
   const facts: FileFacts[] = [];
   for (const handle of session.handles) {
-    const state = sourceStates.get(handle)!;
     if (!handle.facts) await loadSourceFile(handle);
-    if (!handle.facts) {
-      state.facts = createFileFacts(
-        session,
-        state.entry,
-        state.fileId,
-        handle.text,
-        handle.hash,
-        state.parsed!,
-      );
-      session.cache.recordFile(
-        handle.path,
-        handle.hash,
-        entryKey(state.entry),
-        state.shape ?? 0,
-        state.parsed!.gaps,
-        state.facts,
-      );
-    }
-    facts.push(handle.facts!);
+    facts.push(handle.facts ?? recomputeFacts(session, handle));
   }
   return facts;
+}
+
+/** File Facts of a parsed file whose cached shape was reused but whose cached facts were not. */
+function recomputeFacts(session: ScanSession, handle: SourceFileHandle): FileFacts {
+  const state = sourceStates.get(handle);
+  if (!state?.parsed) throw new Error(`Doctor read ${handle.relativePath} before parsing it.`);
+  state.facts = createFileFacts(
+    session,
+    state.entry,
+    state.fileId,
+    handle.text,
+    handle.hash,
+    state.parsed,
+  );
+  session.cache.recordFile(
+    handle.path,
+    handle.hash,
+    entryKey(state.entry),
+    state.shape ?? 0,
+    state.parsed.gaps,
+    state.facts,
+  );
+  return state.facts;
 }
 
 function reusableFacts(facts: unknown, file: ScanFileEntry, hash: string): facts is FileFacts {
@@ -376,11 +383,7 @@ async function parseOptionalSfc(
 }
 
 function isModuleNotFound(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    (error as Error & { code?: string }).code === "ERR_MODULE_NOT_FOUND"
-  );
+  return error instanceof Error && "code" in error && error.code === "ERR_MODULE_NOT_FOUND";
 }
 
 function createFileFacts(
@@ -407,8 +410,9 @@ function createFileFacts(
       : undefined;
 
   if (scriptAst) {
-    walkAstFacts(scriptAst, (node: any) => {
+    walkAstFacts(scriptAst, (node) => {
       component?.visitScript(node);
+      const range = () => nodeRange(session, file.path, text, node);
       if (
         (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") &&
         typeof node.source?.value === "string"
@@ -416,24 +420,25 @@ function createFileFacts(
         reExports.push({
           source: node.source.value,
           typeOnly: node.exportKind === "type",
-          range: nodeRange(session, file.path, text, node),
+          range: range(),
         });
       }
       if (node.type === "ImportDeclaration") {
         imports.push({
-          source: String(node.source?.value ?? ""),
-          specifiers: (node.specifiers ?? []).map((specifier: any) =>
-            String(specifier.local?.name ?? specifier.imported?.name ?? "default"),
-          ),
+          source: node.source.value,
+          specifiers: node.specifiers.map((specifier) => specifier.local.name),
           kind: node.importKind === "type" ? "type" : "value",
-          range: nodeRange(session, file.path, text, node),
+          range: range(),
         });
       } else if (node.type === "ExportNamedDeclaration") {
-        const source = node.source?.value ? String(node.source.value) : undefined;
-        for (const specifier of node.specifiers ?? []) {
+        const source = node.source?.value || undefined;
+        for (const specifier of node.specifiers) {
           exports.push({
-            name: String(specifier.exported?.name ?? specifier.local?.name ?? "unknown"),
-            localName: specifier.local?.name,
+            name:
+              moduleExportName(specifier.exported) ??
+              moduleExportName(specifier.local) ??
+              "unknown",
+            localName: moduleExportName(specifier.local),
             source,
             kind: node.exportKind === "type" ? "type" : "value",
             range: nodeRange(session, file.path, text, specifier),
@@ -442,27 +447,20 @@ function createFileFacts(
         if (node.declaration)
           collectDeclarationExports(session, file.path, text, node.declaration, exports);
       } else if (node.type === "ExportDefaultDeclaration") {
-        exports.push({
-          name: "default",
-          kind: "value",
-          range: nodeRange(session, file.path, text, node),
-        });
+        exports.push({ name: "default", kind: "value", range: range() });
       } else if (node.type === "ExportAllDeclaration") {
         exports.push({
           name: "*",
           kind: node.exportKind === "type" ? "type" : "value",
-          source: String(node.source?.value ?? ""),
-          range: nodeRange(session, file.path, text, node),
+          source: node.source.value,
+          range: range(),
         });
       } else if (node.type === "ImportExpression") {
-        dynamicImports.push({
-          source: typeof node.source?.value === "string" ? node.source.value : null,
-          range: nodeRange(session, file.path, text, node),
-        });
+        dynamicImports.push({ source: stringLiteralValue(node.source), range: range() });
       } else if (node.type === "CallExpression") {
         const name = session.helpers.getCalleeName(node);
         if (name) {
-          const fact = { name, range: nodeRange(session, file.path, text, node) };
+          const fact = { name, range: range() };
           calls.push(fact);
           if (
             /^(defineProps|defineEmits|defineModel|defineExpose|defineOptions|withDefaults)$/.test(
@@ -471,12 +469,8 @@ function createFileFacts(
           )
             macros.push(fact);
         }
-        if (name === "import") {
-          dynamicImports.push({
-            source: typeof node.arguments?.[0]?.value === "string" ? node.arguments[0].value : null,
-            range: nodeRange(session, file.path, text, node),
-          });
-        }
+        if (name === "import")
+          dynamicImports.push({ source: stringLiteralValue(node.arguments.at(0)), range: range() });
       }
     });
   }
@@ -513,26 +507,26 @@ function collectDeclarationExports(
   session: ScanSession,
   file: string,
   text: string,
-  node: any,
+  node: Declaration,
   exports: ExportFact[],
 ) {
-  if (!node || typeof node !== "object") return;
   if (
     node.type === "FunctionDeclaration" ||
     node.type === "ClassDeclaration" ||
     node.type === "TSEnumDeclaration" ||
     node.type === "TSModuleDeclaration"
   ) {
-    if (node.id?.name)
+    const name = moduleExportName(node.id);
+    if (name)
       exports.push({
-        name: node.id.name,
-        localName: node.id.name,
+        name,
+        localName: name,
         kind: node.declare ? "type" : "value",
         range: nodeRange(session, file, text, node),
       });
   } else if (node.type === "VariableDeclaration") {
-    for (const declaration of node.declarations ?? []) {
-      for (const name of bindingNames(declaration.id))
+    for (const declaration of node.declarations) {
+      for (const name of patternNames(declaration.id))
         exports.push({
           name,
           localName: name,
@@ -541,58 +535,42 @@ function collectDeclarationExports(
         });
     }
   } else if (node.type === "TSTypeAliasDeclaration" || node.type === "TSInterfaceDeclaration") {
-    if (node.id?.name)
-      exports.push({
-        name: node.id.name,
-        localName: node.id.name,
-        kind: "type",
-        range: nodeRange(session, file, text, node),
-      });
+    exports.push({
+      name: node.id.name,
+      localName: node.id.name,
+      kind: "type",
+      range: nodeRange(session, file, text, node),
+    });
   }
 }
 
-function* bindingNames(node: any): Generator<string> {
-  if (!node) return;
-  switch (node.type) {
-    case "Identifier":
-      yield node.name;
-      break;
-    case "ObjectPattern":
-      for (const property of node.properties)
-        yield* bindingNames(property.type === "RestElement" ? property : property.value);
-      break;
-    case "ArrayPattern":
-      for (const element of node.elements) yield* bindingNames(element);
-      break;
-    case "AssignmentPattern":
-      yield* bindingNames(node.left);
-      break;
-    case "RestElement":
-      yield* bindingNames(node.argument);
-  }
+/** The name an identifier spells; a string literal such as `"a"` in `export { "a" as b }` has none. */
+function moduleExportName(node: Node | null): string | undefined {
+  return node?.type === "Identifier" ? node.name : undefined;
 }
 
-export function walkAstFacts(node: unknown, visit: (node: unknown) => void) {
-  if (!node || typeof node !== "object") return;
-  const typed = node as { type?: string };
-  if (!typed.type) return;
-  visit(typed);
-  for (const key of getNodeVisitorKeys(typed as Record<string, unknown>)) {
-    const value = (typed as Record<string, unknown>)[key];
+/** The value of a string literal, or `null` for any other source of a dynamic import. */
+function stringLiteralValue(node: Node | undefined): string | null {
+  return node?.type === "Literal" && typeof node.value === "string" ? node.value : null;
+}
+
+/**
+ * Visits `root` and every node below it, children in visitor-key order. File Facts keep the order
+ * this walk gives, which differs from the source order `walk` in core/ast.ts uses.
+ */
+export function walkAstFacts(root: unknown, visit: (node: Node) => void) {
+  if (!isNode(root)) return;
+  visit(root);
+  for (const key of getNodeVisitorKeys(root)) {
+    const value: unknown = Reflect.get(root, key);
     if (Array.isArray(value)) {
       for (const child of value) walkAstFacts(child, visit);
-    } else if (value && typeof value === "object") {
-      walkAstFacts(value, visit);
-    }
+    } else walkAstFacts(value, visit);
   }
 }
 
-function nodeRange(session: ScanSession, file: string, source: string, node: any) {
-  const start = node?.start ?? node?.range?.[0];
-  const end = node?.end ?? node?.range?.[1] ?? start;
-  return typeof start === "number"
-    ? session.helpers.rangeFromOffsets(file, source, start, end)
-    : undefined;
+function nodeRange(session: ScanSession, file: string, source: string, node: Node) {
+  return session.helpers.rangeFromOffsets(file, source, node.start, node.end);
 }
 
 function detectLang(file: string): FileFacts["lang"] {
