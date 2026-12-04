@@ -26,6 +26,7 @@ interface ManifestOptions {
   serverDir?: string;
   nitroAutoImportEnabled?: boolean;
   nitroAutoImports?: ((root: string) => unknown[]) | false;
+  resolvedServerHandlers?: Array<{ file: string; route: string }>;
 }
 
 async function manifestFor(root: string, options: ManifestOptions) {
@@ -75,6 +76,7 @@ async function manifestFor(root: string, options: ManifestOptions) {
     layers: [{ root, priority: 0, serverDir }],
     routeRules: {},
     serverHandlers: [],
+    resolvedServerHandlers: options.resolvedServerHandlers,
     modules: [],
     moduleSources: [],
   });
@@ -298,7 +300,18 @@ async function withNitroManifest(
     appAutoImport?: boolean;
     extraScanDir?: boolean;
     extraImportDirs?: string[];
+    nitroImportDirs?: string[];
     handler?: string;
+    apiDir?: string;
+    nitroPlugins?: string[];
+    nitroTaskConfig?: (root: string) => {
+      scheduledTasks?: Record<string, string>;
+      ignore?: string[];
+      tasks?: Record<string, { handler: string }>;
+      alias?: Record<string, string>;
+      virtual?: Record<string, string>;
+      unenv?: Array<{ alias: Record<string, string> }>;
+    };
     imports?: Record<string, unknown>;
     appImports?: Record<string, string | { name: string; file: string }>;
     appPlugins?: Array<{ file: string; mode: "server" | "all" }>;
@@ -362,7 +375,8 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
     const projectRequire = createRequire(join(root, "package.json"));
     const nuxtRequire = createRequire(projectRequire.resolve("nuxt/package.json"));
     const serverRequire = createRequire(nuxtRequire.resolve("@nuxt/nitro-server/package.json"));
-    const nitroRequire = createRequire(serverRequire.resolve("nitropack/package.json"));
+    const nitroPackage = serverRequire.resolve("nitropack/package.json");
+    const nitroRequire = createRequire(nitroPackage);
     const { createUnimport: createNitroUnimport }: typeof import("unimport") = await import(
       pathToFileURL(nitroRequire.resolve("unimport")).href
     );
@@ -372,6 +386,7 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
       dirs: [
         ...scanDirs.map((dir) => join(dir, "utils/**/*")),
         ...(options.extraImportDirs ?? []).map((dir) => join(root, dir)),
+        ...(options.nitroImportDirs ?? []).map((dir) => join(root, dir, "**/*")),
       ],
       imports: [{ name: "useA", as: "useServerA", from: "#server/utils/a" }],
       ...options.imports,
@@ -401,6 +416,7 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
           _layers: [{ cwd: root, config: { rootDir: root } }],
         }),
         imports: { autoImport: options.appAutoImport ?? true },
+        ...(options.nitroImportDirs && { nitro: { imports: { dirs: options.nitroImportDirs } } }),
       },
       hook: (name: string, callback: (payload?: any) => unknown) => hooks.set(name, callback),
       async callHook() {},
@@ -419,14 +435,45 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
       }),
     );
     const nitroHooks = new Map<string, () => Promise<void>>();
+    if (options.nitroTaskConfig) {
+      const { build, createNitro, prepare } = await import(
+        pathToFileURL(join(dirname(nitroPackage), "dist/core/index.mjs")).href
+      );
+      writeFixture(root, {
+        "task-entry.ts": "export { tasks } from '#nitro-internal-virtual/tasks'\n",
+      });
+      const nitro = await createNitro({
+        rootDir: root,
+        srcDir: join(root, "server"),
+        entry: join(root, "task-entry.ts"),
+        compatibilityDate: "2026-01-01",
+        logLevel: 0,
+        imports,
+        experimental: { tasks: true },
+        ...options.nitroTaskConfig(root),
+      });
+      try {
+        await hooks.get("nitro:init")!(nitro);
+        await check(root, async () => {
+          await prepare(nitro);
+          await build(nitro);
+        });
+      } finally {
+        await nitro.close();
+      }
+      return;
+    }
     const cwd = options.relativeTransformPaths
       ? vi.spyOn(process, "cwd").mockReturnValue(root)
       : undefined;
     try {
-      await hooks.get("nitro:init")!({
+      const nitro = {
         options: {
           imports,
           scanDirs,
+          apiDir: options.apiDir,
+          ignore: [],
+          plugins: (options.nitroPlugins ?? []).map((file) => join(root, file)),
           alias: { "#server": join(root, "server") },
           buildDir: join(root, ".nuxt"),
           handlers: options.handler
@@ -438,7 +485,14 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
         hooks: {
           hook: (name: string, callback: () => Promise<void>) => nitroHooks.set(name, callback),
         },
-      });
+      };
+      if (options.serverBuilder) {
+        const { scanHandlers } = await import(
+          pathToFileURL(join(dirname(nitroPackage), "dist/core/index.mjs")).href
+        );
+        await scanHandlers(nitro);
+      }
+      await hooks.get("nitro:init")!(nitro);
     } finally {
       cwd?.mockRestore();
     }
@@ -540,6 +594,201 @@ test("a server file's explicit import of a Nitro auto-import is redundant", () =
     { serverBuilder: true },
   ));
 
+test("a server file outside Nitro's scanned directories keeps its explicit import", () =>
+  withNitroManifest(
+    {
+      "server/collections/meals.ts":
+        "import { useA } from '../utils/a'\n\nexport const meals = useA()\n",
+      "server/api/value.ts":
+        "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file))).toEqual([
+        "server/api/value.ts",
+      ]);
+    },
+    { serverBuilder: true },
+  ));
+
+test("only registered Nitro entries and their dependencies can drop explicit imports", () =>
+  withNitroManifest(
+    {
+      "server/api/legacy.ts":
+        "import '../collections/legacy'\nimport { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/collections/legacy.ts":
+        "import { useA } from '../utils/a'\nexport const legacy = () => useA()\n",
+      "server/tasks/disabled.ts":
+        "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/http/value.ts":
+        "import { useA } from '../utils/a'\nexport default () => [useA(), useRegisteredUtility()]\n",
+      "server/utils/registered.ts":
+        "import { useA } from './a'\nexport const useRegisteredUtility = () => useA()\n",
+      "server/utils/unused.ts": "import { useA } from './a'\nexport const unused = () => useA()\n",
+      "server/startup/init.ts":
+        "import { useA } from '../utils/a'\nimport { start } from './helper'\nexport default () => start(useA())\n",
+      "server/startup/helper.ts":
+        "import { useB } from '../utils/b'\nexport const start = (value: number) => useB(value)\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+        "server/http/value.ts",
+        "server/startup/helper.ts",
+        "server/startup/init.ts",
+        "server/utils/registered.ts",
+      ]);
+    },
+    { serverBuilder: true, apiDir: "http", nitroPlugins: ["server/startup/init.ts"] },
+  ));
+
+test("enabled Nitro tasks and their dependencies can drop explicit imports", () =>
+  withNitroManifest(
+    {
+      "server/tasks/refresh.ts":
+        "\uFEFFimport { useA } from '../utils/a'\nexport default () => [useA(), useTaskHelper()]\n",
+      "server/tasks/manual.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/tasks/ignored.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/utils/task-helper.ts":
+        "import { useA } from './a'\nexport const useTaskHelper = () => useA()\n",
+    },
+    async (root, buildNitro) => {
+      expect(
+        JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8")),
+      ).not.toHaveProperty("nitroTaskHandlers");
+      await buildNitro();
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+        "server/tasks/manual.ts",
+        "server/tasks/refresh.ts",
+        "server/utils/task-helper.ts",
+      ]);
+    },
+    {
+      nitroTaskConfig: () => ({
+        scheduledTasks: { "0 * * * *": "refresh" },
+        ignore: ["**/ignored.ts"],
+      }),
+    },
+  ));
+
+test("task specifiers do not make shadowed filesystem modules eligible for import deletion", () => {
+  const task = "import { useA } from '../../../utils/a'\nexport default () => useA()\n";
+  return withNitroManifest(
+    {
+      "server/jobs/defaults/special/refresh.ts": task,
+      "server/jobs/defaults/virtual.ts":
+        "import { useA } from '../../utils/a'\nexport default () => useA()\n",
+      "server/jobs/defaults/special/direct.ts": task,
+      "server/jobs/overrides/refresh.ts": "export default () => 'override'\n",
+      "server/jobs/unenv.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/jobs/unenv-replacement.ts": "export default () => 'unenv replacement'\n",
+      "server/jobs/symlink-target.ts":
+        "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/tasks/shadowed.ts":
+        "import { useA } from '../utils/a'\nexport default () => useA()\n",
+    },
+    async (root, buildNitro) => {
+      await buildNitro();
+      const { nitroTaskHandlers } = JSON.parse(
+        readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"),
+      );
+      expect(nitroTaskHandlers.map((file: string) => relative(root, file))).toEqual([
+        "server/jobs/defaults/special/direct.ts",
+        "server/jobs/overrides/refresh.ts",
+        "server/jobs/unenv-replacement.ts",
+      ]);
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+        "server/jobs/defaults/special/direct.ts",
+      ]);
+    },
+    {
+      beforeInit: (root) =>
+        symlinkSync(join(root, "server/jobs/symlink-target.ts"), join(root, "server/jobs/link.ts")),
+      nitroTaskConfig: (root) => ({
+        tasks: {
+          refresh: { handler: "#jobs/./special/refresh.ts" },
+          virtual: { handler: "#jobs/virtual.ts" },
+          direct: { handler: join(root, "server/jobs/defaults/special/direct.ts") },
+          unenv: { handler: join(root, "server/jobs/unenv.ts") },
+          symlink: { handler: join(root, "server/jobs/link.ts") },
+        },
+        alias: {
+          "#jobs": join(root, "server/jobs/defaults"),
+          "#jobs/special": join(root, "server/jobs/overrides"),
+        },
+        virtual: {
+          "#jobs/virtual.ts": "export default () => 'virtual'",
+          [join(root, "server/jobs/symlink-target.ts")]: "export default () => 'virtual symlink'",
+          [`${root}/server/tasks/./shadowed.ts`]: "export default () => 'shadowed'",
+        },
+        unenv: [
+          {
+            alias: {
+              [join(root, "server/jobs/unenv.ts")]: join(root, "server/jobs/unenv-replacement.ts"),
+            },
+          },
+        ],
+      }),
+    },
+  );
+});
+
+test("a workspace scan uses each Nuxt app's Nitro entries", async () => {
+  const root = mkdtempSync(join(tmpdir(), "doctor-nitro-auto-import-workspace-"));
+  try {
+    writeFixture(root, { "package.json": JSON.stringify({ workspaces: ["apps/*"] }) });
+    for (const app of ["alpha", "beta"]) {
+      const appRoot = join(root, "apps", app);
+      const file = "server/api/value.ts";
+      writeFixture(appRoot, {
+        "package.json": JSON.stringify({ name: app, dependencies: { nuxt: "4.4.6" } }),
+        "nuxt.config.ts": "export default defineNuxtConfig({})\n",
+        [file]: "import { useA } from '../utils/a'\nexport default () => useA()\n",
+        "server/utils/a.ts": "export const useA = () => 1\n",
+      });
+      const manifest = await manifestFor(appRoot, {
+        resolvedServerHandlers: [{ file, route: "/api/value" }],
+      });
+      writeFixture(appRoot, { ".nuxt/doctor.manifest.json": manifest });
+    }
+    const result = await runViteDoctor({
+      root,
+      framework: "nuxt",
+      rules: "nuxt/imports/no-explicit-auto-import",
+      cache: false,
+    });
+    const diagnostics = result.diagnostics.filter((item) => item.code === "NUXT0036");
+    expect(diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+      "apps/alpha/server/api/value.ts",
+      "apps/beta/server/api/value.ts",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("server files that tests or jiti-loaded config files also load keep their explicit imports", () =>
   withNitroManifest(
     {
@@ -636,6 +885,55 @@ test("custom import dirs do not make unreachable files Nitro consumers", () =>
       expect(gaps).toContainEqual(expect.stringContaining("cannot establish their runtime bundle"));
     },
     { extraImportDirs: ["lib/**/*", "app/utils/**/*"] },
+  ));
+
+test("a Nitro-only directory in the Nuxt config does not imply an app cycle", () =>
+  withNitroManifest(
+    {
+      "lib/unused.ts": "export const unused = () => useApp()",
+      "app/composables/useApp.ts":
+        "import { unused } from '../../lib/unused'; export const useApp = () => unused()",
+    },
+    async (root) => {
+      const { autoImportEdges, cycles, gaps } = await analyze(root);
+      expect(cycles.map((cycle) => cycle.message)).not.toContainEqual(
+        expect.stringContaining("lib/unused.ts"),
+      );
+      expect(autoImportEdges).not.toContain("lib/unused.ts -useApp-> app/composables/useApp.ts");
+      expect(gaps).toContainEqual(expect.stringContaining("cannot establish their runtime bundle"));
+    },
+    { nitroImportDirs: ["lib"] },
+  ));
+
+test("shared scan files do not create definite edges until a runtime walk reaches them", () =>
+  withNitroManifest(
+    {
+      "shared/utils/format.ts": "export const format = () => [useA(), useApp()]",
+      "server/utils/a.ts": "export const useA = () => 1",
+      "app/composables/useApp.ts":
+        "import { format } from '../../shared/utils/format'; export const useApp = () => format()",
+    },
+    async (root, rewriteManifest) => {
+      const unqueued = await analyze(root);
+      expect(unqueued.autoImportEdges.filter((edge) => edge.startsWith("shared/"))).toEqual([]);
+      expect(unqueued.cycles).toEqual([]);
+      expect(unqueued.gaps).toEqual([]);
+
+      writeFixture(root, {
+        "app/app.vue": "<script setup>useApp()</script>",
+        "server/api/format.ts": "export { format as default } from '../../shared/utils/format'",
+      });
+      await rewriteManifest();
+      const reached = await analyze(root);
+      expect(reached.gaps).toEqual([]);
+      expect(reached.autoImportEdges).toEqual(
+        expect.arrayContaining([
+          "shared/utils/format.ts -useA-> server/utils/a.ts",
+          "shared/utils/format.ts -useApp-> app/composables/useApp.ts",
+        ]),
+      );
+    },
+    { extraImportDirs: ["shared/utils/**/*"] },
   ));
 
 test("a shared consumer resolves auto-imports independently in Nuxt and Nitro", () =>

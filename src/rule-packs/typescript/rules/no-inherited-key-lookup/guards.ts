@@ -185,21 +185,99 @@ function exits(node: MaybeNode): boolean {
   );
 }
 
-function canCarryGuardPastDeclarator(declaration: NodeOf<"VariableDeclarator">): boolean {
+function primitiveKey(state: InheritedKeyState, node: Node): boolean {
+  let value = expression(node, true);
+  while (value.type === "Identifier") {
+    const binding = state.evidence.binding(value);
+    if (binding?.kind !== "const" || binding.written || binding.node.start >= value.start)
+      return false;
+    const init = expression(binding.init, true);
+    if (!init || init.start >= value.start) return false;
+    if (init.type === "TemplateLiteral") return true;
+    value = init;
+  }
+  return canCoerceWithoutEffects(value);
+}
+
+function effectFreeHasOwn(state: InheritedKeyState, node: Node) {
+  if (
+    node.type !== "CallExpression" ||
+    node.optional ||
+    node.arguments.length !== 2 ||
+    !globalPath(state, node.callee, "Object.hasOwn")
+  )
+    return;
+  const [record, key] = node.arguments;
+  if (canCarryGuard(record) && primitiveKey(state, key)) return { record, key };
+}
+
+function readsOwnDataProperty(
+  state: InheritedKeyState,
+  guard: { record: Node; key: Node },
+  node: Node,
+): boolean {
+  const read = expression(node, true);
+  if (
+    read.type !== "MemberExpression" ||
+    !read.computed ||
+    !sameStableValue(state, guard.record, read.object) ||
+    !sameStableValue(state, guard.key, read.property)
+  )
+    return false;
+  const record = stableBinding(state, guard.record);
+  const init = expression(record?.init, true);
   return (
-    declaration.id.type === "Identifier" &&
-    (!declaration.init ||
-      ["Literal", "Identifier"].includes(expression(declaration.init, true).type))
+    record?.kind === "const" &&
+    record.owner.type !== "Program" &&
+    record.node.start < guard.record.start &&
+    init?.type === "ObjectExpression" &&
+    init.properties.every(
+      (property) =>
+        property.type === "SpreadElement" || (property.kind === "init" && !property.computed),
+    ) &&
+    state.evidence
+      .references(record.node)
+      .every(
+        (reference) =>
+          reference === expression(guard.record, true) ||
+          reference === expression(read.object, true),
+      )
   );
 }
 
-function canCarryGuardPastStatement(statement: Node): boolean {
+function canCarryGuardThroughInitializer(state: InheritedKeyState, init: Node): boolean {
+  const value = expression(init, true);
+  if (value.type !== "ConditionalExpression")
+    return (
+      value.type === "Literal" || value.type === "Identifier" || !!effectFreeHasOwn(state, value)
+    );
+  const guard = effectFreeHasOwn(state, expression(value.test, true));
+  return (
+    guard !== undefined &&
+    (readsOwnDataProperty(state, guard, value.consequent) || canCarryGuard(value.consequent)) &&
+    canCarryGuard(value.alternate)
+  );
+}
+
+function canCarryGuardPastDeclarator(
+  state: InheritedKeyState,
+  declaration: NodeOf<"VariableDeclarator">,
+): boolean {
+  return (
+    declaration.id.type === "Identifier" &&
+    (!declaration.init || canCarryGuardThroughInitializer(state, declaration.init))
+  );
+}
+
+function canCarryGuardPastStatement(state: InheritedKeyState, statement: Node): boolean {
   return (
     statement.type === "EmptyStatement" ||
     (statement.type === "ExpressionStatement" && localUpdate(statement.expression)) ||
     (statement.type === "VariableDeclaration" &&
       ["const", "let"].includes(statement.kind) &&
-      statement.declarations.every(canCarryGuardPastDeclarator))
+      statement.declarations.every((declaration) =>
+        canCarryGuardPastDeclarator(state, declaration),
+      ))
   );
 }
 
@@ -225,13 +303,15 @@ function canCarryGuardPastProperty(property: Node): boolean {
   );
 }
 
-function canCarryGuardInto(parent: Node, child: Node): boolean {
+function canCarryGuardInto(state: InheritedKeyState, parent: Node, child: Node): boolean {
   switch (parent.type) {
     case "VariableDeclaration":
       return (
         parent.declarations[0] === child ||
         (["const", "let", "var"].includes(parent.kind) &&
-          safePrefix(parent.declarations, child, canCarryGuardPastDeclarator))
+          safePrefix(parent.declarations, child, (declaration) =>
+            canCarryGuardPastDeclarator(state, declaration),
+          ))
       );
     case "VariableDeclarator":
       return parent.init === child;
@@ -328,7 +408,7 @@ export function onPath(
       for (let offset = index - 1; offset >= 0; offset--) {
         const previous = body[offset];
         if (matchStatement?.(previous)) return true;
-        if (canCarryGuardPastStatement(previous)) continue;
+        if (canCarryGuardPastStatement(state, previous)) continue;
         if (
           previous.type === "IfStatement" &&
           !previous.alternate &&
@@ -346,7 +426,7 @@ export function onPath(
           continue;
         return false;
       }
-    } else if (!stableSubject && !canCarryGuardInto(parent, current)) return false;
+    } else if (!stableSubject && !canCarryGuardInto(state, parent, current)) return false;
     current = parent;
   }
   return false;
@@ -380,7 +460,9 @@ function findDeclaration(
   const index = declaration.declarations.indexOf(declarator);
   if (
     findGuards(state, init, record) &&
-    declaration.declarations.slice(index + 1).every(canCarryGuardPastDeclarator)
+    declaration.declarations
+      .slice(index + 1)
+      .every((declaration) => canCarryGuardPastDeclarator(state, declaration))
   )
     return declaration;
 }
