@@ -1,27 +1,39 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { TSSignature } from "oxc-parser";
+import { propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
+import { declarationOf } from "./list-item-state/nodes.js";
+
+type TypeDeclaration = NodeOf<"TSInterfaceDeclaration" | "TSTypeAliasDeclaration">;
+export type LocalTypes = Map<string, TypeDeclaration[]>;
 
 export function typeMembers(
-  type: AnyNode,
-  types: Map<string, AnyNode[]>,
+  type: Node | null | undefined,
+  types: LocalTypes,
   seen: Set<string>,
-): AnyNode[] | undefined {
-  if (type?.type === "TSTypeLiteral") return type.members ?? [];
+): TSSignature[] | undefined {
+  if (type?.type === "TSTypeLiteral") return type.members;
   if (type?.type === "TSIntersectionType") {
-    const members: AnyNode[] = [];
-    for (const part of type.types ?? []) {
+    const members: TSSignature[] = [];
+    for (const part of type.types) {
       const partMembers = typeMembers(part, types, seen);
       if (!partMembers) return undefined;
       members.push(...partMembers);
     }
     return members;
   }
-  if (type?.type !== "TSTypeReference" || type.typeName?.type !== "Identifier") return undefined;
-  if (type.typeArguments ?? type.typeParameters) return undefined;
-  const name = type.typeName.name as string;
+  if (type?.type !== "TSTypeReference" || type.typeName.type !== "Identifier") return undefined;
+  if (type.typeArguments) return undefined;
+  return declaredMembers(type.typeName.name, types, seen);
+}
+
+function declaredMembers(
+  name: string,
+  types: LocalTypes,
+  seen: Set<string>,
+): TSSignature[] | undefined {
   const declarations = types.get(name);
   if (!declarations || seen.has(name)) return undefined;
   seen.add(name);
-  const members: AnyNode[] = [];
+  const members: TSSignature[] = [];
   // Interfaces with the same name merge, so every declaration contributes members.
   for (const declaration of declarations) {
     if (declaration.typeParameters) return undefined;
@@ -31,17 +43,12 @@ export function typeMembers(
       members.push(...aliased);
       continue;
     }
-    members.push(...(declaration.body?.body ?? []));
-    for (const heritage of declaration.extends ?? []) {
-      const parent = typeMembers(
-        {
-          type: "TSTypeReference",
-          typeName: heritage.expression,
-          typeArguments: heritage.typeArguments,
-        },
-        types,
-        seen,
-      );
+    members.push(...declaration.body.body);
+    for (const heritage of declaration.extends) {
+      const parent =
+        heritage.expression.type === "Identifier" && !heritage.typeArguments
+          ? declaredMembers(heritage.expression.name, types, seen)
+          : undefined;
       if (!parent) return undefined;
       members.push(...parent);
     }
@@ -50,15 +57,13 @@ export function typeMembers(
 }
 
 /** Top-level interfaces and type aliases from both script blocks, or `undefined` when a name is declared ambiguously. */
-export function localTypes(statements: AnyNode[]): Map<string, AnyNode[]> | undefined {
-  const types = new Map<string, AnyNode[]>();
+export function localTypes(statements: readonly Node[]): LocalTypes | undefined {
+  const types: LocalTypes = new Map();
   for (const statement of statements) {
-    const declaration =
-      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    const declaration = declarationOf(statement);
     if (
-      !declaration?.id?.name ||
-      (declaration.type !== "TSInterfaceDeclaration" &&
-        declaration.type !== "TSTypeAliasDeclaration")
+      declaration?.type !== "TSInterfaceDeclaration" &&
+      declaration?.type !== "TSTypeAliasDeclaration"
     )
       continue;
     const existing = types.get(declaration.id.name);
@@ -77,14 +82,16 @@ export function localTypes(statements: AnyNode[]): Map<string, AnyNode[]> | unde
   return types;
 }
 
-export function literalStrings(type: AnyNode): string[] | undefined {
+export function literalStrings(type: Node | null | undefined): string[] | undefined {
   if (type?.type === "TSLiteralType") {
-    const value = type.literal?.value;
-    return typeof value === "string" ? [value] : undefined;
+    const { literal } = type;
+    return literal.type === "Literal" && typeof literal.value === "string"
+      ? [literal.value]
+      : undefined;
   }
   if (type?.type !== "TSUnionType") return undefined;
   const values: string[] = [];
-  for (const part of type.types ?? []) {
+  for (const part of type.types) {
     const literal = literalStrings(part);
     if (!literal) return undefined;
     values.push(...literal);
@@ -92,11 +99,12 @@ export function literalStrings(type: AnyNode): string[] | undefined {
   return values;
 }
 
-export function propertyKey(property: AnyNode): string | undefined {
-  if (!property || property.computed) return undefined;
-  if (property.type !== "Property" && !property.type?.startsWith("TS")) return undefined;
-  const key = property.key;
-  if (key?.type === "Identifier") return key.name;
-  if (key?.type === "Literal" && typeof key.value === "string") return key.value;
-  return undefined;
+/**
+ * The static name of an object property or a type member. Kept apart from core `propertyName`,
+ * which also names class members and computed string keys such as `{ ["a"]: 1 }`.
+ */
+export function propertyKey(property: Node | null | undefined): string | undefined {
+  if (!property || (property.type !== "Property" && !property.type.startsWith("TS")))
+    return undefined;
+  return "computed" in property && property.computed ? undefined : propertyName(property);
 }
