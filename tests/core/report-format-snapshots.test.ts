@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "pathe";
+import { basename, join, relative } from "pathe";
 import { afterAll, beforeAll, expect, test, vi } from "vite-plus/test";
 import {
   createReport,
@@ -19,13 +19,36 @@ import { writeMcpToolProject } from "../report-reader-env.ts";
 let root: string;
 let options: DoctorRunOptions;
 let result: DoctorRunResult;
+const reportRoot = "/tmp/doctor-report-snapshots-sample";
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "doctor-report-snapshots-"));
   writeMcpToolProject(root);
+  const h3 = join(root, "node_modules/h3");
+  mkdirSync(join(h3, "dist"), { recursive: true });
+  writeFileSync(
+    join(h3, "package.json"),
+    JSON.stringify({ name: "h3", version: "1.15.11", main: "dist/index.cjs" }),
+  );
+  writeFileSync(join(h3, "dist/index.cjs"), "");
   options = { root, cache: false, extends: ["auto", "mcp/strict"] };
   const run = await runViteDoctor(options);
-  result = { ...run, version: "0.0.0-test", timings: { parse: 1, rules: 2 }, phases: undefined };
+  const reportPath = (file: string) => join(reportRoot, relative(run.root, file));
+  result = {
+    ...run,
+    root: reportRoot,
+    diagnostics: run.diagnostics.map((diagnostic) => ({
+      ...diagnostic,
+      file: reportPath(diagnostic.file),
+      evidence: diagnostic.evidence?.map((item) => ({
+        ...item,
+        file: item.file ? reportPath(item.file) : undefined,
+      })),
+    })),
+    version: "0.0.0-test",
+    timings: { parse: 1, rules: 2 },
+    phases: undefined,
+  };
 });
 
 afterAll(() => {
@@ -34,7 +57,10 @@ afterAll(() => {
 });
 
 const stable = (output: string) =>
-  output.replaceAll(root, "<root>").replaceAll(basename(root), "<project>");
+  output
+    .replaceAll(root, "<root>")
+    .replaceAll(reportRoot, "<root>")
+    .replaceAll(basename(reportRoot), "<project>");
 
 function report(
   run: DoctorRunResult,
@@ -84,7 +110,7 @@ function variant(): DoctorRunResult {
 }
 
 test("text reports keep their exact output", () => {
-  const cli = { cwd: join(root, ".."), formatFlag: "text" as const };
+  const cli = { cwd: join(reportRoot, ".."), formatFlag: "text" as const };
   expect(report(result, "text", 30_000)).toMatchSnapshot();
   expect(report(result, "text", 2500, cli)).toMatchSnapshot();
   expect(report(result, "text", 6000, cli)).toMatchSnapshot();
