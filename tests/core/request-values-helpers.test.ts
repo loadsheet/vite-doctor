@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import { isNode, setParent, walk, type Node, type NodeOf } from "../../src/core/ast.ts";
 import {
-  calleeName,
+  calleePath,
   logicalRightIsSkipped,
   moduleNames,
   requestImportName,
@@ -105,7 +105,7 @@ test("staticRequestString gives nothing for other values", () => {
   expect(staticRequestString(null)).toBeUndefined();
 });
 
-test("calleeName spells identifiers, this, member chains and call receivers", () => {
+test("calleePath spells identifiers, this, member chains and call receivers", () => {
   const names = [
     "a",
     "a.b",
@@ -122,7 +122,7 @@ test("calleeName spells identifiers, this, member chains and call receivers", ()
     "(a.b).c",
     "(f()).b",
     "f(...args).b",
-  ].map((source) => calleeName(lastExpression(source)));
+  ].map((source) => calleePath(lastExpression(source)));
   expect(names).toEqual([
     "a",
     "a.b",
@@ -142,20 +142,20 @@ test("calleeName spells identifiers, this, member chains and call receivers", ()
   ]);
 });
 
-test("calleeName gives null for computed, optional and unnamed callees", () => {
+test("calleePath gives null for computed, optional and unnamed callees", () => {
   const names = ["a['b']", "a[b]", "a?.b", "a()", "1", "'a'", "a.b[c]"].map((source) =>
-    calleeName(lastExpression(source)),
+    calleePath(lastExpression(source)),
   );
   expect(names).toEqual(Array(names.length).fill(null));
-  expect(calleeName(undefined)).toBeNull();
-  expect(calleeName(null)).toBeNull();
+  expect(calleePath(undefined)).toBeNull();
+  expect(calleePath(null)).toBeNull();
 });
 
-test("calleeName names a private member and a call receiver of an optional call", () => {
+test("calleePath names a private member and a call receiver of an optional call", () => {
   const [member] = nodesOf("class C { #b = 1; m() { return this.#b } }", "MemberExpression");
-  expect(calleeName(member)).toBe("this.b");
+  expect(calleePath(member)).toBe("this.b");
   const [inner] = nodesOf("a?.b().c", "MemberExpression");
-  expect(calleeName(inner)).toBe("a.b().c");
+  expect(calleePath(inner)).toBe("a.b().c");
 });
 
 function logicalOf(source: string): NodeOf<"LogicalExpression"> {

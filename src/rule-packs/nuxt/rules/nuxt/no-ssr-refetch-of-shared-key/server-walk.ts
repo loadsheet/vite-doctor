@@ -4,10 +4,11 @@ import {
   type NodeOf,
   isFunctionNode,
   isNode,
+  patternNames,
   propertyIdentifier,
 } from "../../../../../core/ast.js";
 import { resolveLexicalBinding } from "../../../../../core/internal/request-values.js";
-import { patternNames, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
+import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { type Branches, type Composable } from "./model.js";
 import { unwrap } from "./source.js";
 import { alwaysExits } from "../composable-analysis/syntax.js";

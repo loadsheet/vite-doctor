@@ -1,6 +1,7 @@
 import {
   isFunctionNode,
   parentOf,
+  patternNames,
   TYPE_AND_PARENS,
   unwrapExpression,
   type FunctionNode,
@@ -8,7 +9,7 @@ import {
   type NodeOf,
 } from "../ast.js";
 import { nearestFunctionOrProgram } from "../rule-authoring.js";
-import { findFunctionVar, findStatementBinding, patternNames } from "./script-index.js";
+import { findFunctionVar, findStatementBinding } from "./script-index.js";
 import type { RequestValueSources } from "./request-values.js";
 
 // The lexical half of the request-value flow: which declaration a name resolves to, what a constant

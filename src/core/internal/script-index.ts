@@ -4,7 +4,7 @@ import {
   type Node,
   type NodeOf,
   type NodeType,
-  patternNames as bindingNames,
+  patternNames,
   type TypedOr,
 } from "../ast.js";
 import { walkScriptLocal } from "../rule-authoring.js";
@@ -37,15 +37,6 @@ export function scriptNodesOfType(root: unknown, ...types: string[]): Node[] {
     index.byTypes.set(key, nodes);
   }
   return nodes;
-}
-
-/**
- * Every name `patternBinds(pattern, name)` accepts, added to `names`. Unlike `patternNames` in
- * core/ast.ts, a constructor parameter property (`private x`) binds no name here.
- */
-export function patternNames(node: Node | null | undefined, names: string[] = []): string[] {
-  if (node?.type !== "TSParameterProperty") names.push(...bindingNames(node));
-  return names;
 }
 
 const functionVars = new WeakMap<object, Map<string, NodeOf<"VariableDeclarator">>>();

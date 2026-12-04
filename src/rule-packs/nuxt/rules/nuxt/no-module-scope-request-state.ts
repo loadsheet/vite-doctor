@@ -8,13 +8,13 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 import {
-  calleeName,
+  calleePath,
   holdsRequestValue,
   moduleNames,
   resolveLexicalBinding,
   staticRequestString,
 } from "../../../../core/internal/request-values.js";
-import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import {
   bindingInRange,
   blockRange,
@@ -30,6 +30,7 @@ import { isSkippedBySsrFlag } from "./execution-evidence.js";
 import { owningAppRendersOnServer } from "./file-classification.js";
 import {
   isFunctionNode,
+  patternNames,
   parentOf,
   setParent,
   unwrapExpression,
@@ -215,7 +216,7 @@ function isRequestScopedCall(
   bindingOf: BindingLookup,
   key: Node | null | undefined,
 ) {
-  const name = calleeName(unwrapExpression(node.callee, TYPE_AND_PARENS));
+  const name = calleePath(unwrapExpression(node.callee, TYPE_AND_PARENS));
   if (!name) return false;
   if (name === "fetch" || name === "$fetch") return !fetchesPublicUrl(node, bindingOf, key);
   if (REQUEST_CALLS.has(name)) return true;

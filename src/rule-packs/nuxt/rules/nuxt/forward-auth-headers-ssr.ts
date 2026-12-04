@@ -1,6 +1,6 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { getObjectPropertyValue, isFalseLiteral } from "./async-data.js";
-import { findStatementBinding, patternNames } from "../../../../core/internal/script-index.js";
+import { findStatementBinding } from "../../../../core/internal/script-index.js";
 import {
   classifyExecutionEvidence,
   createRule,
@@ -16,6 +16,7 @@ import {
   isNode,
   literalValueOf,
   parentOf,
+  patternNames,
   propertyIdentifier,
   unwrapExpression,
   walk,

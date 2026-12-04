@@ -5,12 +5,12 @@ import {
   type Node,
   type NodeOf,
   isFunctionNode,
+  patternNames,
   setParent,
   walk,
 } from "../../../../../core/ast.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../../../core/internal/sfc.js";
-import { patternNames } from "../../../../../core/internal/script-index.js";
 import { type CallNode, type Role, type SourceFile } from "./model.js";
 
 export function isConstant(

@@ -1,5 +1,7 @@
 import {
+  moduleExportName,
   parentOf,
+  patternNames,
   propertyIdentifier,
   staticString,
   TYPE_AND_PARENS,
@@ -18,7 +20,7 @@ import {
   type ProgramBinding,
 } from "./request-values-bindings.js";
 import { flows, projectionWorkSpender } from "./request-values-flow.js";
-import { findStatementBinding, patternNames } from "./script-index.js";
+import { findStatementBinding } from "./script-index.js";
 
 // Request-value flow over a Doctor script AST (nodes carry `__doctorParent`): does an expression
 // hold a value that only exists for one request? Rule Packs supply what counts as a source, such as
@@ -93,9 +95,7 @@ export function requestImportName(
       if (namespace && specifier.type === "ImportNamespaceSpecifier")
         return staticMemberName(callee) ?? null;
       if (!namespace && specifier.type === "ImportSpecifier")
-        return specifier.imported.type === "Identifier"
-          ? specifier.imported.name
-          : specifier.imported.value;
+        return moduleExportName(specifier.imported);
       return null;
     }
   }
@@ -173,15 +173,15 @@ export function moduleNames(node: Node): Set<string> {
 }
 
 /** `a`, `a.b`, `this.a`, `f().b`, or `.b` for a callee the name cannot spell. */
-export function calleeName(node: Node | null | undefined): string | null {
+export function calleePath(node: Node | null | undefined): string | null {
   if (node?.type === "Identifier") return node.name;
   if (node?.type !== "MemberExpression" || node.computed) return null;
   const { object, property } = node;
   if (object.type === "CallExpression")
-    return `${calleeName(unwrapExpression(object.callee, TYPE_AND_PARENS)) ?? ""}().${property.name}`;
+    return `${calleePath(unwrapExpression(object.callee, TYPE_AND_PARENS)) ?? ""}().${property.name}`;
   const receiver =
     object.type === "ThisExpression"
       ? "this"
-      : calleeName(unwrapExpression(object, TYPE_AND_PARENS));
+      : calleePath(unwrapExpression(object, TYPE_AND_PARENS));
   return receiver ? `${receiver}.${property.name}` : `.${property.name}`;
 }

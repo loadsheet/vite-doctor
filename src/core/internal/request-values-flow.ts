@@ -2,6 +2,7 @@ import {
   isFunctionNode,
   isNode,
   parentOf,
+  patternNames,
   propertyIdentifier,
   propertyKey,
   TYPE_AND_PARENS,
@@ -23,7 +24,7 @@ import {
 } from "./request-values-bindings.js";
 import { setupMemberWrites, memberWriteValue } from "./request-values-setup.js";
 import { logicalRightIsSkipped, staticMemberName } from "./request-values.js";
-import { patternNames, scriptNodesOfType } from "./script-index.js";
+import { scriptNodesOfType } from "./script-index.js";
 
 // The flow itself: walks an expression and asks, for each node, whether it is request data. A local
 // variable continues the walk into its initializer; a call continues into the function it names.
