@@ -1,5 +1,5 @@
 import { basename } from "pathe";
-import { AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   createModuleScope,
@@ -27,9 +27,9 @@ export const noComposableInUtils = createRule({
   create(ctx) {
     const nuxt = ctx.project.nuxt;
     if (!nuxt || !isAnalyzableScript(ctx) || nuxtSourceDirectory(ctx) !== "utils") return;
-    const setupContextSignal = createSetupContextAnalyzer(ctx);
+    const setupContextSignal = createSetupContextAnalyzer(ctx, nuxt);
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         for (const exported of exportedFunctions(node)) {
           const signal = setupContextSignal(exported.fn, node);
           if (!signal) continue;
@@ -70,7 +70,7 @@ export const noStatelessComposable = createRule({
   create(ctx) {
     if (!isAnalyzableScript(ctx) || nuxtSourceDirectory(ctx) !== "composables") return;
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         const scope = createModuleScope(ctx, node);
         for (const exported of exportedFunctions(node)) {
           if (exported.isDefault || !/^use[A-Z0-9]/.test(exported.name)) continue;
@@ -103,9 +103,9 @@ function fileExportName(path: string) {
 }
 
 function upperFirst(value: string) {
-  return value ? value[0]!.toUpperCase() + value.slice(1) : value;
+  return value ? value[0].toUpperCase() + value.slice(1) : value;
 }
 
 function lowerFirst(value: string) {
-  return value ? value[0]!.toLowerCase() + value.slice(1) : value;
+  return value ? value[0].toLowerCase() + value.slice(1) : value;
 }
