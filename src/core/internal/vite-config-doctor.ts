@@ -5,7 +5,7 @@ import { loadTypeScript } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
 import { parseScriptSync } from "./script.js";
 import { analyzeScriptProgram, type ScopeReference } from "./script-scope.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
+import { unwrapExpression, TYPE_AND_PARENS, type FunctionNode } from "../ast.js";
 
 class ViteConfigDoctorError extends Error {}
 
@@ -67,8 +67,8 @@ export function readViteConfigDoctor(
       node.arguments.length !== 1
     )
       return undefined;
-    const [definition, extra] = binding(node.callee)?.defs ?? [];
-    return definition && !extra && helpers.has(definition.node) ? node.arguments[0] : undefined;
+    const defs = binding(node.callee)?.defs ?? [];
+    return defs.length === 1 && helpers.has(defs[0].node) ? node.arguments[0] : undefined;
   };
   const configRoot =
     exported &&
@@ -110,7 +110,7 @@ export function readViteConfigDoctor(
   if (typeof literal !== "object" || literal === null || Array.isArray(literal)) {
     throw notLiteral(source, value, "must be an object");
   }
-  return { config: literal as DoctorSerializableConfig };
+  return { config: literal };
 }
 
 const viteConfigModules = new Set(["vite", "vite-plus", "vitest/config"]);
@@ -265,11 +265,10 @@ function topLevelConstValue(
   references: ReadonlyMap<unknown, ScopeReference>,
 ): Node | undefined {
   const target = references.get(identifier)?.resolved;
-  const [definition, extra] = target?.defs ?? [];
+  const definition = target?.defs.length === 1 ? target.defs[0] : undefined;
   if (
     !target ||
     !definition ||
-    extra ||
     definition.type !== "Variable" ||
     definition.parent.kind !== "const" ||
     target.references.some(
@@ -299,12 +298,7 @@ function resolveConfigRoot(
   return node && resolveConst(unwrapExpression(helperArgument(node) ?? node, TYPE_AND_PARENS));
 }
 
-function isConfigFunction(
-  node: Node,
-): node is Extract<
-  Node,
-  { type: "ArrowFunctionExpression" | "FunctionExpression" | "FunctionDeclaration" }
-> {
+function isConfigFunction(node: Node): node is FunctionNode {
   return (
     node.type === "ArrowFunctionExpression" ||
     node.type === "FunctionExpression" ||
@@ -365,7 +359,7 @@ function toLiteral(node: Node, source: string): unknown {
       return node.elements.map((element) => {
         if (!element || element.type === "SpreadElement")
           throw notLiteral(source, element ?? node, "must not contain holes or spreads");
-        return toLiteral(element as Node, source);
+        return toLiteral(element, source);
       });
     case "ObjectExpression": {
       const entries: [string, unknown][] = [];
@@ -376,13 +370,13 @@ function toLiteral(node: Node, source: string): unknown {
           !property.method &&
           !property.shorthand &&
           property.kind === "init"
-            ? propertyName(property.key as Node)
+            ? propertyName(property.key)
             : undefined;
         if (property.type !== "Property" || name === undefined)
-          throw notLiteral(source, property as Node, "must use plain keys, without spreads");
+          throw notLiteral(source, property, "must use plain keys, without spreads");
         if (name === "__proto__")
           throw notLiteral(source, property, "must not set an object prototype");
-        entries.push([name, toLiteral(property.value as Node, source)]);
+        entries.push([name, toLiteral(property.value, source)]);
       }
       return Object.fromEntries(entries);
     }

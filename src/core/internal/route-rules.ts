@@ -128,7 +128,7 @@ export function recordRouteRulesGap(
   reason: string,
 ) {
   const gaps = project.evidenceGaps ?? [];
-  if (gaps.some((gap) => gap.source === ROUTE_RULES_GAP && gap.files?.includes(file))) return;
+  if (gaps.some((gap) => gap.source === ROUTE_RULES_GAP && gap.files.includes(file))) return;
   project.evidenceGaps = [
     ...gaps,
     {
@@ -238,7 +238,7 @@ function routeSegments(path: string) {
 function routeRuleCoverage(pattern: string[], route: string[]): "full" | "partial" | "disjoint" {
   let coverage: "full" | "partial" = "full";
   for (const [index, ruleSegment] of pattern.entries()) {
-    const routeSegment = route[index];
+    const routeSegment = route.at(index);
     if (ruleSegment.startsWith("**")) return coverage;
     if (routeSegment?.startsWith("**")) return "partial";
     if (!routeSegment) return "disjoint";

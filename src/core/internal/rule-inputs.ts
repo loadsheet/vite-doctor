@@ -259,7 +259,7 @@ function createRuleFileSystem(inputs: RuleInputs, log: string[]): RuleFileSystem
         { path: base, relative: "", entries: top },
       ];
       for (let index = 0; index < queue.length; index++) {
-        const current = queue[index]!;
+        const current = queue[index];
         for (const child of current.entries) {
           const relativePath = current.relative ? `${current.relative}/${child.name}` : child.name;
           results.push(relativePath);
