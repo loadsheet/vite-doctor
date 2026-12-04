@@ -3,7 +3,6 @@ import { resolveLexicalBinding } from "../../../../core/internal/request-values.
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { nuxtSourcePath } from "./file-classification.js";
 import {
-  AnyNode,
   createRule,
   findAncestor,
   isExplicitPlugin,
@@ -13,12 +12,11 @@ import {
 } from "./shared.js";
 import {
   hasGlobalRefreshIntentionalMarker,
-  isFunctionNode,
   isInsideRouteHook,
   propertyKeyName,
   unwrapExpression,
 } from "./async-data.js";
-import { parentOf } from "../../../../core/ast.js";
+import { isFunctionNode, parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export const noGlobalRefreshWithoutJustification = createRule({
   meta: {
@@ -34,11 +32,11 @@ export const noGlobalRefreshWithoutJustification = createRule({
   },
   create(ctx) {
     const lifecycle = fileLifecycle(ctx);
-    const entrypointsByProgram = new WeakMap<object, Set<AnyNode>>();
+    const entrypointsByProgram = new WeakMap<Node, Set<Node>>();
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "refreshNuxtData")) return;
-        if ((node.arguments?.length ?? 0) > 0) return;
+        if (node.arguments.length > 0) return;
         if (hasGlobalRefreshIntentionalMarker(ctx, node)) return;
         const owner = nearestFunctionOrProgram(node);
         let highBlastRadius = isInsideRouteHook(ctx, node);
@@ -46,7 +44,7 @@ export const noGlobalRefreshWithoutJustification = createRule({
           highBlastRadius = lifecycle !== undefined;
         } else if (!highBlastRadius && owner) {
           const program = findAncestor(owner, (parent) => parent.type === "Program");
-          if (program) {
+          if (program?.type === "Program") {
             let entrypoints = entrypointsByProgram.get(program);
             if (!entrypoints) {
               entrypoints = collectEntrypoints(program, lifecycle);
@@ -93,15 +91,18 @@ function fileLifecycle(ctx: RuleContext): Lifecycle | undefined {
   }
 }
 
-function collectEntrypoints(program: AnyNode, lifecycle: Lifecycle | undefined): Set<AnyNode> {
-  const entrypoints = new Set<AnyNode>();
-  const addEntrypoint = (input: AnyNode, kind: Lifecycle) => {
+function collectEntrypoints(
+  program: NodeOf<"Program">,
+  lifecycle: Lifecycle | undefined,
+): Set<Node> {
+  const entrypoints = new Set<Node>();
+  const addEntrypoint = (input: Node | undefined, kind: Lifecycle) => {
     let value = resolveLocalValue(input);
-    const seen = new Set<AnyNode>();
+    const seen = new Set<Node>();
     while (value?.type === "CallExpression" && registrationName(value.callee) === kind) {
       if (seen.has(value)) return;
       seen.add(value);
-      value = resolveLocalValue(value.arguments[0]);
+      value = resolveLocalValue(value.arguments.at(0));
       if (kind === "defineNuxtPlugin" && value?.type === "ObjectExpression") {
         value = resolveLocalValue(effectiveSetup(value));
         break;
@@ -112,17 +113,21 @@ function collectEntrypoints(program: AnyNode, lifecycle: Lifecycle | undefined):
 
   if (lifecycle) {
     for (const statement of program.body) {
-      if (statement.exportKind === "type") continue;
       if (statement.type === "ExportDefaultDeclaration") {
         addEntrypoint(statement.declaration, lifecycle);
       }
-      if (statement.type !== "ExportNamedDeclaration" || statement.source) continue;
-      for (const specifier of statement.specifiers ?? []) {
+      if (
+        statement.type !== "ExportNamedDeclaration" ||
+        statement.exportKind === "type" ||
+        statement.source
+      )
+        continue;
+      for (const { exported, exportKind, local } of statement.specifiers) {
         if (
-          specifier.exportKind !== "type" &&
-          (specifier.exported.name ?? specifier.exported.value) === "default"
+          exportKind !== "type" &&
+          (exported.type === "Literal" ? exported.value : exported.name) === "default"
         ) {
-          addEntrypoint(specifier.local, lifecycle);
+          addEntrypoint(local, lifecycle);
         }
       }
     }
@@ -130,14 +135,14 @@ function collectEntrypoints(program: AnyNode, lifecycle: Lifecycle | undefined):
 
   for (const call of scriptNodesOfType(program, "CallExpression")) {
     if (registrationName(call.callee) === "addRouteMiddleware") {
-      const [first, second] = call.arguments;
-      addEntrypoint(second ?? first, "defineNuxtRouteMiddleware");
+      addEntrypoint(call.arguments.at(1) ?? call.arguments.at(0), "defineNuxtRouteMiddleware");
     }
   }
   return entrypoints;
 }
 
-function effectiveSetup(plugin: AnyNode): AnyNode {
+/** The plugin's `setup` value: `null` when it cannot be read, `undefined` when there is none. */
+function effectiveSetup(plugin: NodeOf<"ObjectExpression">): Node | null | undefined {
   for (const property of plugin.properties.toReversed()) {
     if (property.type === "SpreadElement") {
       const source = unwrapExpression(property.argument);
@@ -146,7 +151,6 @@ function effectiveSetup(plugin: AnyNode): AnyNode {
       if (setup !== undefined) return setup;
       continue;
     }
-    if (property.type !== "Property") return null;
     const name = propertyKeyName(property);
     if (name === null) return null;
     if (name === "setup") return property.kind === "init" ? property.value : null;
@@ -154,18 +158,20 @@ function effectiveSetup(plugin: AnyNode): AnyNode {
   return undefined;
 }
 
-function resolveLocalValue(input: AnyNode): AnyNode {
+function resolveLocalValue(input: Node | null | undefined): Node | null {
   let value = unwrapExpression(input);
-  const seen = new Set<AnyNode>();
+  const seen = new Set<Node>();
   while (value?.type === "Identifier") {
     const binding = resolveLexicalBinding(value);
     if (binding?.type === "FunctionDeclaration" || binding?.type === "FunctionExpression") {
       return binding;
     }
+    const declaration = parentOf(binding);
     if (
       binding?.type !== "VariableDeclarator" ||
       binding.id.type !== "Identifier" ||
-      parentOf(binding)?.kind !== "const" ||
+      declaration?.type !== "VariableDeclaration" ||
+      declaration.kind !== "const" ||
       seen.has(binding)
     ) {
       return null;
@@ -189,14 +195,17 @@ const NUXT_SOURCES = new Set([
   "nuxt/app",
 ]);
 
-function registrationName(input: AnyNode): string | undefined {
+function registrationName(input: Node): string | undefined {
   const callee = unwrapExpression(input);
   if (callee?.type !== "Identifier") return;
   const binding = resolveLexicalBinding(callee);
   if (!binding) return REGISTRATION_NAMES.has(callee.name) ? callee.name : undefined;
+  const declaration = parentOf(binding);
   if (
     binding.type === "ImportSpecifier" &&
-    NUXT_SOURCES.has(parentOf(binding)?.source?.value) &&
+    declaration?.type === "ImportDeclaration" &&
+    NUXT_SOURCES.has(declaration.source.value) &&
+    binding.imported.type === "Identifier" &&
     REGISTRATION_NAMES.has(binding.imported.name)
   ) {
     return binding.imported.name;
