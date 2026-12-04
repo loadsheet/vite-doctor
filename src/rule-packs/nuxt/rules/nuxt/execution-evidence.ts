@@ -1945,46 +1945,7 @@ function projectionIncludes(
         const callback =
           chain?.type === "CallExpression" ? resolveLocalValue(chain.arguments[0], parents) : null;
         if (callback?.params?.[0]) {
-          let included = false;
-          scriptNodesOfType(callback.body, "Identifier").forEach((value) => {
-            if (
-              value.type === "Identifier" &&
-              patternBinds(callback.params[0], value.name) &&
-              resolveLocalBinding(value, value.name, parents) === callback.params[0] &&
-              contributesToReturn(value, callback, parents)
-            ) {
-              const remainingPath = [...path];
-              const bindingPath = patternPath(callback.params[0], value.name);
-              if (!bindingPath) return;
-              for (const key of bindingPath) {
-                if (!remainingPath.length) break;
-                const projected = remainingPath.shift();
-                if (projected !== null && projected !== key) return;
-              }
-              let selected = value;
-              while (remainingPath.length) {
-                const member = parents.get(selected);
-                if (member?.type !== "MemberExpression" || member.object !== selected) break;
-                const key = member.computed ? member.property?.value : member.property?.name;
-                if (key === undefined) break;
-                const projected = remainingPath.shift();
-                if (projected !== null && projected !== String(key)) return;
-                selected = member;
-              }
-              if (
-                projectionIncludes(
-                  chain,
-                  variable,
-                  reference,
-                  parents,
-                  [selected, callback],
-                  remainingPath,
-                )
-              )
-                included = true;
-            }
-          });
-          return included;
+          return thenCallbackIncludes(chain, callback, path, variable, reference, parents);
         }
       }
       if (parent?.type === "CallExpression" && parent.arguments.includes(current)) {
@@ -2052,6 +2013,60 @@ function projectionIncludes(
     }
   }
   path.unshift(...bindingPrefix);
+  return bindingProjectionIncludes(path, variable, reference, parents);
+}
+
+// Whether a value the `.then(callback)` callback returns reaches `reference` through `variable`.
+function thenCallbackIncludes(
+  chain: AnyNode,
+  callback: AnyNode,
+  path: (string | null)[],
+  variable: AnyNode,
+  reference: AnyNode,
+  parents: WeakMap<AnyNode, AnyNode>,
+): boolean {
+  let included = false;
+  scriptNodesOfType(callback.body, "Identifier").forEach((value) => {
+    if (
+      value.type === "Identifier" &&
+      patternBinds(callback.params[0], value.name) &&
+      resolveLocalBinding(value, value.name, parents) === callback.params[0] &&
+      contributesToReturn(value, callback, parents)
+    ) {
+      const remainingPath = [...path];
+      const bindingPath = patternPath(callback.params[0], value.name);
+      if (!bindingPath) return;
+      for (const key of bindingPath) {
+        if (!remainingPath.length) break;
+        const projected = remainingPath.shift();
+        if (projected !== null && projected !== key) return;
+      }
+      let selected = value;
+      while (remainingPath.length) {
+        const member = parents.get(selected);
+        if (member?.type !== "MemberExpression" || member.object !== selected) break;
+        const key = member.computed ? member.property?.value : member.property?.name;
+        if (key === undefined) break;
+        const projected = remainingPath.shift();
+        if (projected !== null && projected !== String(key)) return;
+        selected = member;
+      }
+      if (
+        projectionIncludes(chain, variable, reference, parents, [selected, callback], remainingPath)
+      )
+        included = true;
+    }
+  });
+  return included;
+}
+
+// Whether the projected `path` that `variable` stores is the one `reference` reads.
+function bindingProjectionIncludes(
+  path: (string | null)[],
+  variable: AnyNode,
+  reference: AnyNode,
+  parents: WeakMap<AnyNode, AnyNode>,
+): boolean {
   let target = variable.id ?? variable.left;
   if (variable.type === "AssignmentExpression") {
     const storedPath: string[] = [];
