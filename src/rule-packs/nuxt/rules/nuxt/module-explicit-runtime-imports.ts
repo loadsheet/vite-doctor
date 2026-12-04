@@ -1,7 +1,8 @@
 import { scopeDialect, scriptScope } from "../../../../core/internal/script-scope.js";
 import { createVueScriptForParsing } from "../../../../core/internal/sfc.js";
 import type { FixEdit, RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule, walkScriptLocal } from "./shared.js";
+import type { CallExpression, ImportDeclaration, Program } from "oxc-parser";
+import { createRule, walkScriptLocal } from "./shared.js";
 import { packageModuleRuntime } from "./module-authoring.js";
 import { MODULE_RUNTIME_AUTO_IMPORTS } from "./module-runtime-auto-imports.js";
 import { diagnostics } from "../../diagnostics.js";
@@ -22,15 +23,15 @@ export const moduleExplicitRuntimeImports = createRule({
   create(ctx) {
     if (!packageModuleRuntime(ctx)) return;
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         const script = ctx.file.sfc
           ? createVueScriptForParsing(ctx.file.sfc.descriptor, ctx.file.text)
           : { text: ctx.file.text, lang: /\.[jt]sx$/.test(ctx.file.relativePath) ? "tsx" : "ts" };
         const unbound = unboundReferences(ctx, script.text, script.lang);
         if (!unbound) return;
-        const firstCalls = new Map<string, AnyNode>();
+        const firstCalls = new Map<string, CallExpression>();
         walkScriptLocal(node, (current) => {
-          if (current.type !== "CallExpression" || current.callee?.type !== "Identifier") return;
+          if (current.type !== "CallExpression" || current.callee.type !== "Identifier") return;
           const name = current.callee.name;
           if (!MODULE_RUNTIME_AUTO_IMPORTS.has(name) || !unbound.has(current.callee.start)) return;
           const previous = firstCalls.get(name);
@@ -61,17 +62,19 @@ export const moduleExplicitRuntimeImports = createRule({
   },
 });
 
-function importInsertion(program: AnyNode, text: string, names: string[]): FixEdit | null {
-  const body: AnyNode[] = program.body ?? [];
-  const imports = body.filter((statement) => statement.type === "ImportDeclaration");
-  const quote = imports.some((item) => text[item.source?.start] === '"') ? '"' : "'";
+function importInsertion(program: Program, text: string, names: string[]): FixEdit | null {
+  const body = program.body;
+  const imports = body.filter(
+    (statement): statement is ImportDeclaration => statement.type === "ImportDeclaration",
+  );
+  const quote = imports.some((item) => text[item.source.start] === '"') ? '"' : "'";
   const semicolon = imports.length
     ? imports.some((item) => text[item.end - 1] === ";")
     : body.some((statement) => text[statement.end - 1] === ";");
   const statement = `import { ${names.join(", ")} } from ${quote}#imports${quote}${semicolon ? ";" : ""}`;
   const last = imports.at(-1);
   if (last) return { range: { start: last.end, end: last.end }, text: `\n${statement}` };
-  const first = body[0];
+  const first = body.at(0);
   if (!first) return null;
   return { range: { start: first.start, end: first.start }, text: `${statement}\n` };
 }
