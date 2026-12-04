@@ -1,6 +1,8 @@
 import { splitByCase } from "../../../../core/internal/split-by-case.js";
+import type { ObjectExpression, Program } from "oxc-parser";
 import {
   FUNCTION_TYPES,
+  type TopLevelBinding,
   declaredNames,
   exportedConfigObject,
   isCallee,
@@ -11,9 +13,9 @@ import {
   unwrap,
   walkWhileLoading,
 } from "./nuxt-config-ast.js";
-import { type AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf } from "../../../../core/ast.js";
+import { isFunctionNode, parentOf, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-runtime-env-in-build-options";
 const RUNTIME_ENV_PREFIXES = ["NUXT_", "NITRO_"];
@@ -33,6 +35,7 @@ interface EnvReads {
 
 type RuntimeEnvKeys = Record<"nuxt" | "nitro", Map<string, string>>;
 type RuntimeEnvScopes = Map<string | undefined, RuntimeEnvKeys>;
+type Bindings = ReadonlyMap<string, TopLevelBinding>;
 
 export const noRuntimeEnvInBuildOptions = createRule({
   meta: {
@@ -49,7 +52,7 @@ export const noRuntimeEnvInBuildOptions = createRule({
   create(ctx) {
     if (!/(^|\/)nuxt\.config\.[cm]?[jt]s$/.test(ctx.file.relativePath)) return;
     return {
-      Program(program: AnyNode) {
+      Program(program) {
         const bindings = topLevelBindings(program);
         // A local `process` is not Node's global, so its `env` reads prove nothing.
         if (bindings.has("process") || importsLocalProcess(program)) return;
@@ -93,12 +96,12 @@ export const noRuntimeEnvInBuildOptions = createRule({
   },
 });
 
-function importsLocalProcess(program: AnyNode): boolean {
-  return (program.body ?? []).some((statement: AnyNode) => {
+function importsLocalProcess(program: Program): boolean {
+  return program.body.some((statement) => {
     if (statement.type !== "ImportDeclaration") return false;
-    const source = statement.source?.value;
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.local?.name !== "process") continue;
+    const source = statement.source.value;
+    for (const specifier of statement.specifiers) {
+      if (specifier.local.name !== "process") continue;
       if (!["process", "node:process"].includes(source)) return true;
       if (specifier.type !== "ImportDefaultSpecifier") return true;
     }
@@ -106,25 +109,22 @@ function importsLocalProcess(program: AnyNode): boolean {
   });
 }
 
-function collectRuntimeEnvScopes(
-  config: AnyNode,
-  bindings: Map<string, AnyNode>,
-): RuntimeEnvScopes {
+function collectRuntimeEnvScopes(config: ObjectExpression, bindings: Bindings): RuntimeEnvScopes {
   const scopes: RuntimeEnvScopes = new Map();
-  const collectScope = (node: AnyNode, environment: string | undefined) => {
+  const collectScope = (node: ObjectExpression | null, environment: string | undefined) => {
     const keys = scopes.get(environment) ?? { nuxt: new Map(), nitro: new Map() };
     collectRuntimeConfigKeys(node, bindings, keys, "nuxt");
     if (keys.nuxt.size || keys.nitro.size) scopes.set(environment, keys);
   };
   collectScope(config, undefined);
-  for (const property of config.properties ?? []) {
+  for (const property of config.properties) {
     if (property.type !== "Property") continue;
     const key = propertyName(property);
     if (!key || (!isDirectOverride(key) && key !== "$env")) continue;
     const value = objectExpression(property.value, bindings);
     if (!value) continue;
     if (key === "$env") {
-      for (const entry of value.properties ?? []) {
+      for (const entry of value.properties) {
         if (entry.type !== "Property") continue;
         const environment = propertyName(entry);
         if (environment) collectScope(objectExpression(entry.value, bindings), environment);
@@ -137,8 +137,8 @@ function collectRuntimeEnvScopes(
 }
 
 function collectRuntimeConfigKeys(
-  node: AnyNode,
-  bindings: Map<string, AnyNode>,
+  node: ObjectExpression | null,
+  bindings: Bindings,
   keys: RuntimeEnvKeys,
   owner: keyof RuntimeEnvKeys,
 ) {
@@ -156,18 +156,17 @@ function collectRuntimeConfigKeys(
 }
 
 function collectDeclaredKeys(
-  node: AnyNode,
+  node: ObjectExpression,
   parents: string[],
-  bindings: Map<string, AnyNode>,
+  bindings: Bindings,
   keys: Map<string, string>,
 ) {
-  for (const property of node.properties ?? []) {
+  for (const property of node.properties) {
     if (property.type === "SpreadElement") {
       const spread = objectExpression(property.argument, bindings);
       if (spread) collectDeclaredKeys(spread, parents, bindings, keys);
       continue;
     }
-    if (property.type !== "Property") continue;
     const key = propertyName(property);
     if (!key) continue;
     const path = [...parents, key];
@@ -178,17 +177,16 @@ function collectDeclaredKeys(
 }
 
 function* buildOptionValues(
-  node: AnyNode,
-  bindings: Map<string, AnyNode>,
+  node: ObjectExpression,
+  bindings: Bindings,
   parents: string[] = [],
-): Generator<{ path: string[]; value: AnyNode }> {
-  for (const property of node.properties ?? []) {
+): Generator<{ path: string[]; value: Node }> {
+  for (const property of node.properties) {
     if (property.type === "SpreadElement") {
       const spread = objectExpression(property.argument, bindings);
       if (spread) yield* buildOptionValues(spread, bindings, parents);
       continue;
     }
-    if (property.type !== "Property") continue;
     const key = propertyName(property);
     if (!key) continue;
     const path = [...parents, key];
@@ -227,21 +225,23 @@ function wranglerVarsLength(path: string[]): number {
 }
 
 function* buildOptionValue(
-  node: AnyNode,
-  bindings: Map<string, AnyNode>,
+  node: Node | null,
+  bindings: Bindings,
   path: string[],
-): Generator<{ path: string[]; value: AnyNode }> {
+): Generator<{ path: string[]; value: Node }> {
   const value = unwrap(node);
-  if (!value || FUNCTION_TYPES.has(value.type)) return;
-  const condition = value.type === "ConditionalExpression" ? unwrap(value.test) : null;
-  if (condition?.type === "Literal" && typeof condition.value === "boolean") {
-    yield* buildOptionValue(condition.value ? value.consequent : value.alternate, bindings, path);
-    return;
+  if (!node || !value || FUNCTION_TYPES.has(value.type)) return;
+  if (value.type === "ConditionalExpression") {
+    const condition = unwrap(value.test);
+    if (condition?.type === "Literal" && typeof condition.value === "boolean") {
+      yield* buildOptionValue(condition.value ? value.consequent : value.alternate, bindings, path);
+      return;
+    }
   }
   if (value.type === "ObjectExpression") {
     yield* buildOptionValues(value, bindings, path);
   } else if (value.type === "ArrayExpression") {
-    for (const element of value.elements ?? []) {
+    for (const element of value.elements) {
       if (element?.type !== "SpreadElement") yield* buildOptionValue(element, bindings, path);
       else {
         const argument = unwrap(element.argument);
@@ -256,13 +256,13 @@ function* buildOptionValue(
   }
 }
 
-function envReadsResolver(bindings: Map<string, AnyNode>) {
+function envReadsResolver(bindings: Bindings) {
   const resolved = new Map<string, EnvReads>();
   const resolving = new Set<string>();
 
-  const readsFor = (root: AnyNode): EnvReads => {
+  const readsFor = (root: Node | undefined): EnvReads => {
     const reads: EnvReads = { names: new Set(), opaque: false };
-    const shadowed = FUNCTION_TYPES.has(root?.type) ? declaredNames(root) : new Set<string>();
+    const shadowed = isFunctionNode(root) ? declaredNames(root) : new Set<string>();
     walkWhileLoading(root, (node) => {
       if (isProcessEnv(node)) {
         const name = envMemberName(parentOf(node), node);
@@ -273,7 +273,7 @@ function envReadsResolver(bindings: Map<string, AnyNode>) {
       if (node.type !== "Identifier" || !bindings.has(node.name) || isNonReference(node)) return;
       if (shadowed.has(node.name)) return;
       // A function passed as a value reads the environment when it runs, not when config loads.
-      if (FUNCTION_TYPES.has(unwrap(bindings.get(node.name))?.type) && !isCallee(node)) return;
+      if (isFunctionNode(unwrap(bindings.get(node.name))) && !isCallee(node)) return;
       const bound = bindingReads(node.name);
       for (const name of bound.names) reads.names.add(name);
       reads.opaque ||= bound.opaque;
@@ -295,22 +295,22 @@ function envReadsResolver(bindings: Map<string, AnyNode>) {
   return readsFor;
 }
 
-function isProcessEnv(node: AnyNode): boolean {
+function isProcessEnv(node: Node): boolean {
   return (
     node.type === "MemberExpression" &&
     !node.computed &&
-    node.object?.type === "Identifier" &&
+    node.object.type === "Identifier" &&
     node.object.name === "process" &&
-    node.property?.name === "env"
+    node.property.name === "env"
   );
 }
 
-function envMemberName(parent: AnyNode, env: AnyNode): string | null {
+function envMemberName(parent: Node | undefined, env: Node): string | null {
   if (parent?.type !== "MemberExpression" || parent.object !== env) return null;
-  if (!parent.computed && parent.property?.type === "Identifier") return parent.property.name;
+  if (!parent.computed && parent.property.type === "Identifier") return parent.property.name;
   const property = parent.property;
-  if (property?.type === "Literal" && typeof property.value === "string") return property.value;
-  if (property?.type === "TemplateLiteral" && property.expressions.length === 0) {
+  if (property.type === "Literal" && typeof property.value === "string") return property.value;
+  if (property.type === "TemplateLiteral" && property.expressions.length === 0) {
     return property.quasis[0]?.value.cooked ?? null;
   }
   return null;
