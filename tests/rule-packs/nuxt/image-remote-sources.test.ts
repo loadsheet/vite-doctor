@@ -120,6 +120,15 @@ const src = 'https://cdn.example.com/avatar.png'
   ).toEqual(["NUXT0006:5", "NUXT0006:7"]);
 });
 
+test("reads a plain attribute named bind as an attribute, not as v-bind", async () => {
+  expect(
+    await lines({
+      "nuxt.config.ts": ipx,
+      "app/components/Logo.vue": `<template><img bind src="https://example.com/avatar.png" alt="" /></template>`,
+    }),
+  ).toEqual([]);
+});
+
 test.each([
   "const image = { provider: 'ipx', domains: ['example.com'] }; export default defineNuxtConfig({ image })",
   "export default defineNuxtConfig({ image: { provider: 'cloudinary' } })",
