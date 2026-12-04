@@ -589,7 +589,11 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
     );
     const files = {
       "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
-      "nuxt.config.ts": "export default { extends: ['./base'], dir: { layouts: 'shells' } }",
+      "nuxt.config.mjs": `export default {
+        extends: ['./base'],
+        dir: { layouts: 'shells' },
+        hooks: { 'components:dirs': (dirs) => dirs.push(undefined) },
+      }`,
       "base/nuxt.config.ts": "export default {}",
       ".nuxtignore": "app/shells/ignored.vue",
       "app/app.vue": template("<NuxtPage />"),
@@ -651,6 +655,14 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
       ]),
     );
     expect(manifest.appRegistration?.components?.moduleInputs?.signature).toBeTruthy();
+    expect(manifest.appRegistration?.components?.directories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: join(root, "app/components"),
+          entries: ["Panel.client.vue"],
+        }),
+      ]),
+    );
     expect(manifest.pages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ file: join(root, "app/pages/users/[id].vue"), parentFile: null }),

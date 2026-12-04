@@ -82,6 +82,8 @@ export type NitroUnimport = {
   getImportMap?: () => Promise<Map<string, Import>>;
 };
 
+export type ComponentDirs = Array<ComponentsOptions["dirs"][number] | null | undefined>;
+
 export type NuxtDoctorEvidence = {
   nitroOptions?: NitroOptions;
   routeRulePageMtimes?: NuxtDoctorManifest["routeRulePageMtimes"];
@@ -100,7 +102,7 @@ export type NuxtDoctorEvidence = {
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
   prerenderRoutes?: Set<string>;
   buildManifest?: EvidenceBuildManifest;
-  componentDirs?: ComponentsOptions["dirs"];
+  componentDirs?: ComponentDirs;
   importDirs?: Array<string | { path?: string }>;
   autoImportContext?: NuxtAutoImportContext;
   autoImportEntries?: Import[];
@@ -143,10 +145,11 @@ export type DeepPartial<T, Depth extends unknown[] = []> = Depth["length"] exten
 export type NuxtManifestHost = Omit<DeepPartial<Nuxt>, "options" | "callHook"> & {
   // Method syntax keeps the parameters bivariant, so a host `callHook` typed for one payload fits.
   callHook?(name: string, payload: unknown): unknown;
-  options: Omit<DeepPartial<Nuxt["options"]>, "future" | "vue"> & {
+  options: Omit<DeepPartial<Nuxt["options"]>, "future" | "runtimeConfig" | "vue"> & {
     doctor?: DoctorConfig;
     // Hosts that predate the 4 | 5 union hand over a plain number.
     future?: { compatibilityVersion?: number };
+    runtimeConfig?: Record<string, unknown> & { app?: { baseURL?: string } };
     vue?: DeepPartial<Nuxt["options"]["vue"]> & { version?: string };
   };
 };

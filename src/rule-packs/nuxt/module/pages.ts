@@ -33,7 +33,7 @@ export function hasRootPageRouter(
   const options = router?.options ?? {};
   return (
     app?.baseURL === "/" &&
-    runtimeConfig?.app.baseURL === "/" &&
+    runtimeConfig?.app?.baseURL === "/" &&
     !experimental?.defaults?.nuxtLink?.trailingSlash &&
     !options.hashMode &&
     !Object.hasOwn(options, "history") &&

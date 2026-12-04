@@ -61,6 +61,14 @@ function fakeNuxt(root: string, register: (entries: string[]) => void) {
   };
 }
 
+test("writes a manifest when partial runtime config has no app options", async () => {
+  const root = nuxtProject();
+  const manifest = await writeManifest({
+    options: { rootDir: root, app: { baseURL: "/" }, runtimeConfig: {} },
+  });
+  expect(manifest.rootPageRouter).toBe(false);
+});
+
 async function captureStdout(run: () => Promise<number>) {
   let output = "";
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {

@@ -6,7 +6,7 @@ import {
   resolveIgnorePatterns,
   resolvePath,
 } from "nuxt/kit";
-import type { ComponentsOptions, Nuxt, NuxtApp } from "nuxt/schema";
+import type { Nuxt, NuxtApp } from "nuxt/schema";
 import { isAbsolute, relative, resolve } from "pathe";
 import { nuxtAppInputSignature } from "../../../core/internal/nuxt-app-inputs.js";
 import { nuxtIgnoreFileHash } from "../../../core/internal/nuxt-inventory.js";
@@ -14,12 +14,12 @@ import type {
   NuxtAppInventoryInputs,
   NuxtAppRegistrationDirectory,
 } from "../../../core/primitives.js";
-import type { NuxtDoctorEvidence } from "./evidence.js";
+import type { ComponentDirs, NuxtDoctorEvidence } from "./evidence.js";
 import { flattenPages } from "./pages.js";
 
 export async function appRegistration(
   nuxt: Nuxt,
-  componentDirs: ComponentsOptions["dirs"],
+  componentDirs: ComponentDirs,
 ): Promise<Pick<NuxtDoctorEvidence, "appRegistration" | "appRegistrationIgnore">> {
   // Nuxt types `apps.default` as always present, but a build without an app has none.
   const app = nuxt.apps.default as NuxtApp | undefined;
@@ -64,7 +64,7 @@ export async function appRegistration(
       ? await snapshot(
           componentDirs.flatMap((entry) => {
             const dir = typeof entry === "string" ? { path: entry } : entry;
-            if (!dir.path) return [];
+            if (!dir?.path) return [];
             return [
               {
                 path: resolve(srcDir, resolveAlias(dir.path, alias)),
