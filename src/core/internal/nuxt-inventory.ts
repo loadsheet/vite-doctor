@@ -192,7 +192,7 @@ export function createNuxtProjectInventory(
       routeGraph: Boolean(manifest?.pages?.length),
       buildManifest: Boolean(manifest?.buildManifest?.hasBuildManifest),
       prerenderRoutes: manifest?.prerenderRoutes?.length ?? 0,
-      serverRoutes: manifest?.serverHandlers?.length ?? 0,
+      serverRoutes: (manifest?.serverHandlers ?? []).length,
     },
   };
 }

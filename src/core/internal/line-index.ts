@@ -15,10 +15,10 @@ export function lineColumnAt(source: string, offset: number): { line: number; co
   let high = lineStarts.length - 1;
   while (low < high) {
     const middle = (low + high + 1) >>> 1;
-    if (lineStarts[middle]! <= position) low = middle;
+    if (lineStarts[middle] <= position) low = middle;
     else high = middle - 1;
   }
-  return { line: low + 1, column: position - lineStarts[low]! + 1 };
+  return { line: low + 1, column: position - lineStarts[low] + 1 };
 }
 
 function getLineStarts(source: string): number[] {
