@@ -33,6 +33,16 @@ export function isPropertyNamed(member: Node, name: string): boolean {
   return member.type === "Property" && propertyName(member) === name;
 }
 
+/** Whether an object member's computed key is not a literal, so it may hold any name. */
+export function hasUnknownKey(member: Node): boolean {
+  return (
+    member.type === "Property" &&
+    member.computed &&
+    member.key.type !== "Literal" &&
+    propertyName(member) === undefined
+  );
+}
+
 // Modules that import Vite also hold plain objects with hook-shaped methods, so an object only
 // counts as a plugin there when its hooks are functions and it is named or used as a plugin.
 export function isPluginObject(

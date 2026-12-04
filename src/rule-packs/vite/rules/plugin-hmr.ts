@@ -3,6 +3,7 @@ import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { undisposedResource } from "./plugin-hmr/disposal.js";
 import {
+  hasUnknownKey,
   hookFunction,
   isHook,
   isPluginObject,
@@ -33,7 +34,13 @@ export const requirePluginName = createRule({
     return {
       ObjectExpression(node) {
         if (!isPluginObject(node, origin, program) || isSpreadFragment(node)) return;
-        if (node.properties.some((property) => isPropertyNamed(property, "name"))) return;
+        // A computed key such as `[name]` may be the name, so it is no proof that one is missing.
+        if (
+          node.properties.some(
+            (property) => isPropertyNamed(property, "name") || hasUnknownKey(property),
+          )
+        )
+          return;
         ctx.report(
           diagnostics.VITE0015({
             why: "Inline Vite plugin objects should declare a stable name.",

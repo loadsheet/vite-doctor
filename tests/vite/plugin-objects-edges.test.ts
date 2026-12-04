@@ -61,7 +61,6 @@ console.log(loadEnv('', ''))`,
       "prefer-transform-filter evidence.ts:4",
       "prefer-transform-filter keys.ts:6",
       "prefer-transform-filter keys.ts:7",
-      "require-name keys.ts:3",
       "require-name keys.ts:9",
     ]
   `);
@@ -173,4 +172,17 @@ export default { plugins: [{ transform(code: string) { return code } }, { name: 
       "require-name vite.config.ts:3",
     ]
   `);
+});
+
+test("a computed key bound elsewhere is neither proof of a name nor of a transform hook", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/bound.ts": `import type { Plugin } from 'vite'
+const name = 'name'
+const transform = 'transform'
+export const a: Plugin = { [name]: 'my-plugin', load() {} }
+export const b: Plugin = { name: 'b', [transform](code: string) { return code } }
+export const c: Plugin = { [\`na\${'me'}\`]: 'c', load() {} }`,
+    }),
+  ).toMatchInlineSnapshot(`[]`);
 });
