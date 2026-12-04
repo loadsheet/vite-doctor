@@ -43,3 +43,23 @@ test("reports when an inline object binding cannot supply type", async () => {
     ["VUE0022", 5],
   ]);
 });
+
+test("names number, string and template keys of an inline object binding", async () => {
+  const { diagnostics } = await runVueSfcRuleFixture(
+    htmlButtonHasType,
+    `<template>
+  <form>
+    <button v-bind="{ 1: value }" />
+    <button v-bind="{ [1]: value }" />
+    <button v-bind="{ ['type']: value }" />
+    <button v-bind="{ [\`\${key}\`]: value }" />
+    <button v-bind="{ type }" />
+    <button v-bind="{ [type]: value }" />
+  </form>
+</template>`,
+  );
+  expect(diagnostics.map(({ code, range }) => [code, range?.line])).toEqual([
+    ["VUE0022", 3],
+    ["VUE0022", 4],
+  ]);
+});
