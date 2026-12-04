@@ -67,11 +67,14 @@ export default defineConfig({
         // import restrictions for the rule-pack directories it lists.
         files: [
           "src/core/ast.ts",
+          "src/core/file-facts.ts",
           "src/core/internal/doctor-helpers.ts",
           "src/core/internal/rule-runner.ts",
           "src/core/internal/script.ts",
           "src/core/internal/script-index.ts",
           "src/core/internal/script-scope.ts",
+          "src/core/project-info.ts",
+          "src/core/syntax-types.ts",
           "src/rule-packs/design-system/**/*.ts",
           "src/rule-packs/h3/**/*.ts",
           "src/rule-packs/mcp/**/*.ts",
