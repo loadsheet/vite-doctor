@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { patternNames, type Node } from "../../../../core/ast.js";
 import type { TemplateDirectiveNode } from "../../../../core/index.js";
 import {
   findTemplateDirective,
@@ -8,18 +8,20 @@ import {
 import { parseScriptSync } from "../../../../core/internal/script.js";
 import {
   aliasIdentifier,
-  listSourceChecks,
   stableKeyExpression,
   statefulReason,
   statefulReportOptions,
   type Stateful,
 } from "./list-item-state.js";
+import { listSourceChecks } from "./list-item-state/positional.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "vue/template/no-index-key-on-stateful-list";
 
 // For plain objects Vue passes the property key as the second alias, so only index-like names count.
+const NO_LOCALS: ReadonlySet<string> = new Set();
+
 const INDEX_LIKE_ALIAS =
   /^(?:i|j|ix|idx|index|pos|position|offset|[a-z]\w*(?:Index|Idx)|\w+_(?:index|idx))$/;
 
@@ -51,14 +53,14 @@ export const noIndexKeyOnStatefulList = createRule({
   },
   create(ctx) {
     const sources = listSourceChecks(ctx);
-    const scopes: ReadonlySet<string>[] = [new Set()];
+    const scopes: ReadonlySet<string>[] = [];
 
     return {
       template: {
         element(node, parent) {
           const vFor = findTemplateDirective(node, "for");
           const slot = findTemplateDirective(node, "slot");
-          const inherited = scopes.at(-1)!;
+          const inherited = scopes.at(-1) ?? NO_LOCALS;
           const locals = [vFor, slot].flatMap((directive) =>
             directive ? templateDirectiveBindings(directive) : [],
           );
@@ -69,7 +71,7 @@ export const noIndexKeyOnStatefulList = createRule({
           const fromScript = !inherited.has(source);
           if (sources.isUnchanging(source, fromScript)) return;
 
-          const indexAlias = indexAliasUsedByKey(vFor, key, (expression) =>
+          const indexAlias = indexAliasUsedByKey(vFor.forParseResult, key.exp, (expression) =>
             ctx.helpers.parseTemplateExpression(expression),
           );
           if (!indexAlias) return;
@@ -124,15 +126,17 @@ function whyFor(stateful: Stateful, indexAlias: string): string {
   }
 }
 
+type TemplateExpression = NonNullable<TemplateDirectiveNode["exp"]>;
+
 function indexAliasUsedByKey(
-  vFor: TemplateDirectiveNode,
-  key: TemplateDirectiveNode,
-  parse: (expression: NonNullable<TemplateDirectiveNode["exp"]>) => AnyNode,
+  forParseResult: NonNullable<TemplateDirectiveNode["forParseResult"]>,
+  keyExpression: TemplateExpression,
+  parse: (expression: TemplateExpression) => Node | null,
 ): string | null {
-  const { value, key: second, index: third } = vFor.forParseResult!;
+  const { value, key: second, index: third } = forParseResult;
   const candidates = new Set<string>();
-  const sourceContent = vFor.forParseResult!.source.content.trim();
-  const source = parse(vFor.forParseResult!.source);
+  const sourceContent = forParseResult.source.content.trim();
+  const source = parse(forParseResult.source);
   const sourceKind = classifyForSource(source, sourceContent);
   const objectSource = /^(?:record|object|map|dict)$/i.test(sourceContent);
   const thirdName = aliasIdentifier(third);
@@ -147,33 +151,33 @@ function indexAliasUsedByKey(
     candidates.add(secondName);
   if (candidates.size === 0) return null;
 
-  const expression = parse(key.exp!);
+  const expression = parse(keyExpression);
   if (!expression) return null;
   const names = new Set(templateExpressionReferences(expression).map((ref) => ref.id.name));
-  const valueNames = patternNames(value);
+  const valueNames = aliasNames(value);
   // A key that also reads the item, such as `${item.type}-${i}`, is a different trade-off.
   for (const name of valueNames) if (names.has(name)) return null;
   for (const name of candidates) if (names.has(name)) return name;
   return null;
 }
 
-function classifyForSource(source: AnyNode, content: string): "object" | "array-like" | "unknown" {
+function classifyForSource(
+  source: Node | null,
+  content: string,
+): "object" | "array-like" | "unknown" {
   if (/^(?:record|object|map|dict)$/i.test(content.trim())) return "object";
   if (source?.type === "ObjectExpression") return "object";
-  if (
-    source?.type === "ArrayExpression" ||
-    source?.type === "StringLiteral" ||
-    source?.type === "NumericLiteral" ||
-    source?.type === "Literal"
-  ) {
-    return source.type === "Literal" && typeof source.value === "object" ? "unknown" : "array-like";
-  }
+  if (source?.type === "ArrayExpression") return "array-like";
+  // `null` and regular expressions are literals too, but nothing to iterate by position.
+  if (source?.type === "Literal")
+    return typeof source.value === "object" ? "unknown" : "array-like";
   // Template-only identifiers have no binding information here. Preserve the
   // established name heuristic while recognizing the common object iteration name.
   return "unknown";
 }
 
-function patternNames(alias: TemplateDirectiveNode["exp"]): string[] {
+/** The names a `v-for` alias declares, such as `a` and `b` for `{ a, b: [b] }`. */
+function aliasNames(alias: TemplateDirectiveNode["exp"]): string[] {
   const content = alias?.content.trim();
   if (!content) return [];
   const simple = aliasIdentifier(alias);
@@ -183,23 +187,13 @@ function patternNames(alias: TemplateDirectiveNode["exp"]): string[] {
       lang: "ts",
       sourceType: "module",
     });
-    const arrow = (result.program.body[0] as AnyNode)?.expression;
-    const names: string[] = [];
-    for (const param of arrow?.params ?? []) collectNames(param, names);
-    return names;
+    const statement = result.program.body.at(0);
+    const arrow = statement?.type === "ExpressionStatement" ? statement.expression : undefined;
+    return arrow?.type === "ArrowFunctionExpression"
+      ? arrow.params.flatMap((param) => patternNames(param))
+      : [];
   } catch {
+    // A parser that cannot run names nothing, so the key is not taken to read the item.
     return [];
   }
-}
-
-function collectNames(pattern: AnyNode, names: string[]) {
-  if (!pattern) return;
-  if (pattern.type === "Identifier") names.push(pattern.name);
-  else if (pattern.type === "AssignmentPattern") collectNames(pattern.left, names);
-  else if (pattern.type === "RestElement") collectNames(pattern.argument, names);
-  else if (pattern.type === "ObjectPattern")
-    for (const property of pattern.properties ?? [])
-      collectNames(property.type === "RestElement" ? property : property.value, names);
-  else if (pattern.type === "ArrayPattern")
-    for (const element of pattern.elements ?? []) collectNames(element, names);
 }
