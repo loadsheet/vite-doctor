@@ -10,7 +10,6 @@ import {
   propertyName,
   unwrapExpression,
 } from "../../../../core/ast.js";
-import { constIdentifierBinding } from "../../../../core/internal/request-values-bindings.js";
 import { isFixturePath, isViteConfigFile } from "../shared.js";
 import { isFunctionNode, resourceBindings } from "./scope.js";
 
@@ -31,14 +30,13 @@ export function pluginSource(path: string, program: Program): PluginSource | nul
 }
 
 /**
- * The name a property's key spells: written (`name`, `'name'`, `[('name')]`), or a computed
- * identifier bound by a `const` that holds one (`const key = 'name'; ({ [key]: … })`).
+ * Kept: unlike core `propertyKey`, a computed identifier key counts as that identifier's name,
+ * whatever binds it (`[transform]`, `[name]`). Wrapped literals read as their literal.
  */
 function keyName(member: NodeOf<"Property">): string | undefined {
   if (!member.computed) return propertyName(member);
   const key = unwrapExpression(member.key, TYPE_AND_PARENS);
-  const binding = constIdentifierBinding(key);
-  return coercedPropertyKey(binding ? binding.init : key, true, TYPE_AND_PARENS);
+  return key.type === "Identifier" ? key.name : coercedPropertyKey(key, true);
 }
 
 /** Whether an object member is a property whose key is named `name`. */
@@ -114,7 +112,7 @@ function isPluginPosition(node: Node, program: Program): boolean {
       return parent.body === current && isVitePluginType(parent.returnType, program);
     if (parent.type === "Property") {
       if (current.type !== "ArrayExpression" || parent.value !== current) return false;
-      if (propertyName(parent) !== "plugins") return false;
+      if (keyName(parent) !== "plugins") return false;
       const configObject = parentOf(parent);
       return (
         configObject?.type === "ObjectExpression" && isViteConfigPosition(configObject, program)
@@ -384,10 +382,10 @@ function localFunction(
 }
 
 export function isTransformProperty(node: NodeOf<"Property">): boolean {
-  if (parentOf(node)?.type !== "ObjectPattern") return keyName(node) === "transform";
-  // A destructuring pattern reads a value and declares no hook, so only a written-out key names
-  // `transform` there, as before core key reading: not `` [`transform`] `` or a const-bound `[key]`.
-  return node.key.type !== "TemplateLiteral" && propertyName(node) === "transform";
+  // A destructuring pattern names `transform` only without a template key, as it did before core
+  // key reading; `` { [`transform`]: fn } = tools `` reads a value and declares no hook.
+  if (node.key.type === "TemplateLiteral" && parentOf(node)?.type === "ObjectPattern") return false;
+  return keyName(node) === "transform";
 }
 
 export function stripCommentsAndStrings(source: string): string {

@@ -58,6 +58,7 @@ console.log(loadEnv('', ''))`,
     }),
   ).toMatchInlineSnapshot(`
     [
+      "prefer-transform-filter evidence.ts:3",
       "prefer-transform-filter evidence.ts:4",
       "prefer-transform-filter keys.ts:6",
       "prefer-transform-filter keys.ts:7",
@@ -175,23 +176,48 @@ export default { plugins: [{ transform(code: string) { return code } }, { name: 
   `);
 });
 
-test("a computed key bound to a const string reads as that string; any other computed key proves nothing", async () => {
+test("a computed identifier key counts as the identifier's name, whatever binds it", async () => {
+  const plugins = `export const a: Plugin = { [name]: 'a', load() {} }
+export const b: Plugin = { name: 'b', [transform](code: string) { return code } }`;
   expect(
     await pluginReports({
-      "packages/kit/src/bound.ts": `import type { Plugin } from 'vite'
-const name = 'name'
-const transform = 'transform'
-export const a: Plugin = { [name]: 'my-plugin', load() {} }
-export const b: Plugin = { name: 'b', [transform](code: string) { return code } }
-export const c: Plugin = { [\`na\${'me'}\`]: 'c', load() {} }
-let late = 'name'
-export const d: Plugin = { [late]: 'd', load() {} }`,
+      "packages/kit/src/param.ts": `import type { Plugin } from 'vite'
+export function a(name: string): Plugin { return { [name]: 'a', load() {} } }
+export function b(transform: string): Plugin { return { name: 'b', [transform](code: string) { return code } } }`,
+      "packages/kit/src/let.ts": `import type { Plugin } from 'vite'
+let name = 'x'
+let transform = 'x'
+${plugins}`,
+      "packages/kit/src/import.ts": `import type { Plugin } from 'vite'
+import { name, transform } from './keys'
+${plugins}`,
+      "packages/kit/src/number.ts": `import type { Plugin } from 'vite'
+const name = 2
+const transform = 2
+${plugins}`,
+      "packages/kit/src/string.ts": `import type { Plugin } from 'vite'
+const name = 'x'
+const transform = 'x'
+${plugins}`,
     }),
   ).toMatchInlineSnapshot(`
     [
-      "prefer-transform-filter bound.ts:5",
+      "prefer-transform-filter import.ts:4",
+      "prefer-transform-filter let.ts:5",
+      "prefer-transform-filter number.ts:5",
+      "prefer-transform-filter param.ts:3",
+      "prefer-transform-filter string.ts:5",
     ]
   `);
+});
+
+test("a computed key with no static name is no proof that a plugin is nameless", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/dynamic.ts": `import type { Plugin } from 'vite'
+export const c: Plugin = { [\`na\${'me'}\`]: 'c', load() {} }`,
+    }),
+  ).toMatchInlineSnapshot(`[]`);
 });
 
 test("a wrapped literal key is a static key, so it names the plugin or leaves it nameless", async () => {
@@ -210,11 +236,23 @@ export const c: Plugin = { [('name')]: 'c', load() {} }`,
   `);
 });
 
-test("a template-literal or const-bound key in a Vite config destructure declares no transform hook", async () => {
+test("a template-literal key in a Vite config destructure declares no transform hook", async () => {
+  expect(
+    await pluginReports({
+      "vite.config.ts": "const { [`transform`]: fn } = tools\nexport default { fn }",
+    }),
+  ).toMatchInlineSnapshot(`[]`);
+});
+
+test("a computed identifier key in a Vite config destructure counts as the identifier's name", async () => {
   expect(
     await pluginReports({
       "vite.config.ts":
-        "const hookKey = 'transform'\nconst { [`transform`]: fn } = tools\nconst { [hookKey]: gn } = tools\nexport default { fn, gn }",
+        "const transform = 'x'\nconst { [transform]: fn } = tools\nexport default { fn }",
     }),
-  ).toMatchInlineSnapshot(`[]`);
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter vite.config.ts:2",
+    ]
+  `);
 });
