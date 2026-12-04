@@ -1,5 +1,15 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import type { FunctionBody, ObjectProperty } from "oxc-parser";
+import { createRule, report } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { unwrapExpression, type Node, type NodeOf, type WrapperSet } from "../../../../core/ast.js";
+
+/** Type syntax and parentheses, without `<T>x` assertions. */
+const PAYLOAD_WRAPPERS: WrapperSet = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "ParenthesizedExpression",
+]);
 
 export const noNonSerializableUseState = createRule({
   meta: {
@@ -16,10 +26,10 @@ export const noNonSerializableUseState = createRule({
   create(ctx) {
     const evidence = createNuxtRuntimeEvidence(ctx);
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "useState")) return;
         if (!evidence.isPayloadSerialized(node)) return;
-        const init = node.arguments?.[1] ?? node.arguments?.[0];
+        const init = node.arguments.at(1) ?? node.arguments.at(0);
         if (init && hasNonSerializableUseStateValue(init)) {
           report(
             ctx,
@@ -36,30 +46,24 @@ export const noNonSerializableUseState = createRule({
   },
 });
 
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    [
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-    ].includes(node?.type)
-  )
-    node = node.expression;
-  return node;
+function unwrap<T extends Node | null | undefined>(node: T) {
+  return unwrapExpression(node, PAYLOAD_WRAPPERS);
 }
 
-function hasNonSerializableUseStateValue(value: AnyNode): boolean {
+function hasNonSerializableUseStateValue(value: Node): boolean {
   const node = unwrap(value);
-  if (node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression") {
-    return node.body.type === "BlockStatement"
+  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
+    return node.body?.type === "BlockStatement"
       ? returnedValue(node.body).unsupported
       : hasUnsupportedPayloadValue(node.body);
   }
   return false;
 }
 
-function returnedValue(node: AnyNode): { unsupported: boolean; terminates: boolean } {
+function returnedValue(node: Node | null | undefined): {
+  unsupported: boolean;
+  terminates: boolean;
+} {
   const empty = { unsupported: false, terminates: false };
   if (!node) return empty;
   if (node.type === "ReturnStatement")
@@ -102,7 +106,7 @@ function returnedValue(node: AnyNode): { unsupported: boolean; terminates: boole
   return empty;
 }
 
-function mayThrowBeforeTermination(node: AnyNode): boolean {
+function mayThrowBeforeTermination(node: Node | null | undefined): boolean {
   if (!node) return false;
   if (node.type === "ReturnStatement") return mayThrowExpression(node.argument);
   if (node.type === "IfStatement") {
@@ -121,7 +125,7 @@ function mayThrowBeforeTermination(node: AnyNode): boolean {
   return true;
 }
 
-function mayThrowExpression(value: AnyNode, invokeGetters = false): boolean {
+function mayThrowExpression(value: Node | null | undefined, invokeGetters = false): boolean {
   const node = unwrap(value);
   if (!node) return false;
   if (
@@ -129,21 +133,21 @@ function mayThrowExpression(value: AnyNode, invokeGetters = false): boolean {
   )
     return false;
   if (node.type === "ObjectExpression")
-    return node.properties.some((property: AnyNode) => {
+    return node.properties.some((property) => {
       if (property.type === "SpreadElement") return mayThrowExpression(property.argument, true);
       if (invokeGetters && property.kind === "get")
-        return mayThrowBeforeTermination(property.value.body);
+        return mayThrowBeforeTermination(getterBody(property));
       return (
         (property.computed && mayThrowExpression(property.key)) ||
         (property.kind === "init" && mayThrowExpression(property.value))
       );
     });
   if (node.type === "ArrayExpression")
-    return node.elements.some((element: AnyNode) => mayThrowExpression(element));
+    return node.elements.some((element) => mayThrowExpression(element));
   return true;
 }
 
-function hasUnsupportedPayloadValue(value: AnyNode): boolean {
+function hasUnsupportedPayloadValue(value: Node | null | undefined): boolean {
   const node = unwrap(value);
   if (!node) return false;
   if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") return true;
@@ -160,22 +164,22 @@ function hasUnsupportedPayloadValue(value: AnyNode): boolean {
   if (node.type === "SpreadElement") return hasUnsupportedPayloadValue(node.argument);
   if (node.type === "ObjectExpression")
     return [...payloadProperties(node).values()].some((property) => property.unsupported);
-  if (node.type === "NewExpression" && node.callee?.type === "Identifier") {
+  if (node.type === "NewExpression" && node.callee.type === "Identifier") {
     if (node.callee.name === "WebSocket") return true;
-    if (node.callee.name === "Set") return hasUnsupportedPayloadValue(node.arguments[0]);
-    if (node.callee.name === "Map") return hasUnsupportedMapValue(node.arguments[0]);
+    if (node.callee.name === "Set") return hasUnsupportedPayloadValue(node.arguments.at(0));
+    if (node.callee.name === "Map") return hasUnsupportedMapValue(node.arguments.at(0));
   }
   return false;
 }
 
 type PayloadProperty = { unsupported: boolean; kind: string };
 
-function payloadProperties(node: AnyNode): Map<unknown, PayloadProperty> {
+function payloadProperties(node: NodeOf<"ObjectExpression">): Map<unknown, PayloadProperty> {
   const properties = new Map<unknown, PayloadProperty>();
   for (const property of node.properties) {
     if (property.type === "SpreadElement") {
       const spread = unwrap(property.argument);
-      if (spread?.type === "ObjectExpression")
+      if (spread.type === "ObjectExpression")
         for (const [key, value] of payloadProperties(spread))
           properties.set(key, { ...value, kind: "init" });
       continue;
@@ -188,31 +192,35 @@ function payloadProperties(node: AnyNode): Map<unknown, PayloadProperty> {
         property.kind === "set"
           ? false
           : property.kind === "get"
-            ? returnedValue(property.value.body).unsupported
+            ? returnedValue(getterBody(property)).unsupported
             : hasUnsupportedPayloadValue(property.value),
     });
   }
   return properties;
 }
 
-function propertyKey(property: AnyNode): unknown {
+function propertyKey(property: ObjectProperty): unknown {
   if (!property.computed && property.key.type === "Identifier") return property.key.name;
-  if (["Literal", "StringLiteral", "NumericLiteral", "BooleanLiteral"].includes(property.key.type))
-    return String(property.key.value);
+  if (property.key.type === "Literal") return String(property.key.value);
   return property;
 }
 
-function hasUnsupportedMapValue(value: AnyNode): boolean {
+/** The body of a getter, whose value is always a function expression. */
+function getterBody(property: ObjectProperty): FunctionBody | null | undefined {
+  return property.value.type === "FunctionExpression" ? property.value.body : undefined;
+}
+
+function hasUnsupportedMapValue(value: Node | null | undefined): boolean {
   const node = unwrap(value);
   if (node?.type !== "ArrayExpression") return false;
   const entries = new Map<unknown, boolean>();
   for (const element of node.elements) {
     const entry = unwrap(element);
     if (entry?.type !== "ArrayExpression") continue;
-    const key = unwrap(entry.elements[0]);
+    const key = unwrap(entry.elements.at(0));
     entries.set(
       key?.type === "Literal" ? key.value : entry,
-      hasUnsupportedPayloadValue(key) || hasUnsupportedPayloadValue(entry.elements[1]),
+      hasUnsupportedPayloadValue(key) || hasUnsupportedPayloadValue(entry.elements.at(1)),
     );
   }
   return [...entries.values()].some(Boolean);
