@@ -12,7 +12,6 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
-  type TypedOr,
 } from "../../../../core/ast.js";
 
 export const ENVIRONMENT_OVERRIDE_KEYS = new Set(["$production", "$development", "$test"]);
@@ -45,11 +44,7 @@ export function topLevelBindings(program: unknown): Map<string, TopLevelBinding>
   return bindings;
 }
 
-/** The object `export default` gives nuxt.config. Untyped `bindings` (`new Map()`) keep `any`. */
-export function exportedConfigObject<B>(
-  program: unknown,
-  bindings: ReadonlyMap<string, B>,
-): TypedOr<B, ObjectExpression | null>;
+/** The object `export default` gives nuxt.config. */
 export function exportedConfigObject(
   program: unknown,
   bindings: ReadonlyMap<string, unknown>,
@@ -84,7 +79,7 @@ function boundNode(bindings: ReadonlyMap<string, unknown>, name: string) {
   return isNode(bound) ? unwrapExpression(bound, TYPE_AND_PARENS) : undefined;
 }
 
-/** The object `node` spells, directly or through a top-level name. Untyped input keeps `any`. */
+/** The object `node` spells, directly or through a top-level name. */
 export function objectExpression(
   node: unknown,
   bindings: ReadonlyMap<string, unknown>,
