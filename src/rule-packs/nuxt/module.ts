@@ -1444,7 +1444,9 @@ function createNitroRegistrationResolver(rootDir: string) {
       const require = createRequire(nitro.packageJsonPath);
       const requireFromNodeResolve = createRequire(require.resolve("@rollup/plugin-node-resolve"));
       resolveLocal = requireFromNodeResolve("resolve").sync;
-    } catch {}
+    } catch {
+      // Nitro's node-resolve is not installed where expected: fall back to the file check below.
+    }
   }
   return (path: string): string | undefined => {
     if (!isAbsolute(path)) return;
