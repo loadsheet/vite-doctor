@@ -9,8 +9,14 @@ import {
   TemplateNodeType,
   walkTemplate,
 } from "../../../../../core/rule-authoring.js";
-import { isNode, type Node, type NodeOf, memberName } from "../../../../../core/ast.js";
-import { unwrapInstantiation } from "./values.js";
+import {
+  isNode,
+  type Node,
+  type NodeOf,
+  memberName,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
+import { VALUE_WRAPPERS } from "./values.js";
 import {
   containingFunction,
   functionBinding,
@@ -110,7 +116,7 @@ function initialTemplateValues(ctx: RuleContext) {
     if (parents.get(statement) !== root || statement.kind !== "const") continue;
     for (const binding of statement.declarations) {
       if (binding.id.type !== "Identifier") continue;
-      const init = unwrapInstantiation(binding.init);
+      const init = unwrapExpression(binding.init, VALUE_WRAPPERS);
       if (init?.type !== "CallExpression") continue;
       const name = binding.id.name;
       let value: InitialValue | undefined;
@@ -260,7 +266,7 @@ function outerExpression(state: InitialValueScan, node: Node) {
     parent && "expression" in parent && parent.expression === node;
     parent = parents.get(node)
   ) {
-    if (unwrapInstantiation(parent) === parent) break;
+    if (unwrapExpression(parent, VALUE_WRAPPERS) === parent) break;
     node = parent;
   }
   return node;
@@ -323,7 +329,7 @@ function initialValue(
   read: (name: string) => InitialValue | undefined,
   inScript = false,
 ): InitialValue | undefined {
-  const value = unwrapInstantiation(node);
+  const value = unwrapExpression(node, VALUE_WRAPPERS);
   if (value?.type === "Literal") {
     if (value.value === false) return "false";
     if (value.value === null) return "null";

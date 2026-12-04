@@ -5,9 +5,10 @@ import {
   type NodeOf,
   memberName,
   propertyKeyOrIndex,
+  unwrapExpression,
 } from "../../../../../core/ast.js";
 import { parameterContributesToReturn, resultCallbackCall } from "./callbacks.js";
-import { resolveLocalValue, unwrapInstantiation } from "./values.js";
+import { resolveLocalValue, VALUE_WRAPPERS } from "./values.js";
 import { type Parents, patternBinds, resolveLocalBinding } from "./bindings.js";
 import { constructorWrite } from "./render-flow.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
@@ -109,7 +110,7 @@ export function projectionIncludes(
         while (target.type === "MemberExpression") {
           const key = propertyKeyOrIndex(target.property, target.computed);
           instancePath.unshift(key === undefined ? null : key);
-          target = unwrapInstantiation(target.object);
+          target = unwrapExpression(target.object, VALUE_WRAPPERS);
         }
         path.unshift(...instancePath);
       }
@@ -189,7 +190,7 @@ function bindingProjectionIncludes(
       const key = propertyKeyOrIndex(target.property, target.computed);
       if (key === undefined) return false;
       storedPath.unshift(key);
-      target = unwrapInstantiation(target.object);
+      target = unwrapExpression(target.object, VALUE_WRAPPERS);
     }
     path.unshift(...storedPath);
     bindingPath = patternPath(target, name);

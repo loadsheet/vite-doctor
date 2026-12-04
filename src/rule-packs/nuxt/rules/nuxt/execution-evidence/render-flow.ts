@@ -9,6 +9,7 @@ import {
   type NodeOf,
   memberName,
   propertyKeyOrIndex,
+  unwrapExpression,
 } from "../../../../../core/ast.js";
 import {
   getRenderedReferences,
@@ -35,7 +36,7 @@ import {
   unshadowedIn,
   parameterValue,
   resolveLocalValue,
-  unwrapInstantiation,
+  VALUE_WRAPPERS,
 } from "./values.js";
 import {
   asyncResultIsConsumed,
@@ -117,9 +118,10 @@ export function constructorWrite(
       parent.right !== current
     )
       continue;
-    let target = unwrapInstantiation(parent.left);
+    let target = unwrapExpression(parent.left, VALUE_WRAPPERS);
     if (target.type !== "MemberExpression") continue;
-    while (target.type === "MemberExpression") target = unwrapInstantiation(target.object);
+    while (target.type === "MemberExpression")
+      target = unwrapExpression(target.object, VALUE_WRAPPERS);
     if (
       target.type === "ThisExpression" &&
       contributesToReturn(source, owner, parents, new Set(), parent.right)
@@ -159,8 +161,9 @@ function renderedSetupWrite(
     !contributesToReturn(source, owner, parents, new Set(), assignment.right)
   )
     return false;
-  let target = unwrapInstantiation(assignment.left);
-  while (target.type === "MemberExpression") target = unwrapInstantiation(target.object);
+  let target = unwrapExpression(assignment.left, VALUE_WRAPPERS);
+  while (target.type === "MemberExpression")
+    target = unwrapExpression(target.object, VALUE_WRAPPERS);
   if (target.type !== "Identifier") return false;
   const targetName = target.name;
   const binding = resolveLocalBinding(assignment, targetName, parents);
@@ -431,7 +434,7 @@ function instanceMethodShadowed(
     constructorMethod.value.body?.body.some(
       (statement) =>
         statement.type === "ReturnStatement" &&
-        isOneOf(unwrapInstantiation(statement.argument)?.type, [
+        isOneOf(unwrapExpression(statement.argument, VALUE_WRAPPERS)?.type, [
           "ObjectExpression",
           "ArrayExpression",
           "NewExpression",
@@ -444,11 +447,11 @@ function instanceMethodShadowed(
   const root = rootOf(instance, parents);
   return scriptNodesOfType(root, "AssignmentExpression").some((write) => {
     if (write.start >= original.start) return false;
-    const member = unwrapInstantiation(write.left);
+    const member = unwrapExpression(write.left, VALUE_WRAPPERS);
     if (member.type !== "MemberExpression") return false;
-    const prototype = unwrapInstantiation(member.object);
+    const prototype = unwrapExpression(member.object, VALUE_WRAPPERS);
     if (prototype.type !== "MemberExpression") return false;
-    const owner = unwrapInstantiation(prototype.object);
+    const owner = unwrapExpression(prototype.object, VALUE_WRAPPERS);
     return (
       memberName(member) === methodName &&
       memberName(prototype) === "prototype" &&
@@ -498,7 +501,7 @@ function matchesCallee(state: FlowToTemplate, original: Node): boolean {
   const visited = new Set<Node>();
   let captured: Node | undefined;
   while (callee) {
-    callee = unwrapInstantiation(callee);
+    callee = unwrapExpression(callee, VALUE_WRAPPERS);
     if (callee.type === "MemberExpression") {
       if (!path.length || propertyKeyOrIndex(callee.property, callee.computed) !== path.pop())
         return false;

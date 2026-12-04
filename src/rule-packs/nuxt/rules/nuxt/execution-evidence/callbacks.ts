@@ -5,13 +5,14 @@ import {
   type NodeOf,
   memberName,
   propertyKeyOrIndex,
+  unwrapExpression,
 } from "../../../../../core/ast.js";
 import {
   arrayElementCount,
   isOneOf,
   localObjectProperty,
   resolveLocalValue,
-  unwrapInstantiation,
+  VALUE_WRAPPERS,
 } from "./values.js";
 import { asyncResultIsConsumed, isInactivePath } from "./async-results.js";
 import { containingFunction, type Parents, patternBinds, resolveLocalBinding } from "./bindings.js";
@@ -106,14 +107,17 @@ function arrayIterationCall(
   parents: Parents,
 ): CallNode | null {
   const bindings = new Set<Node>();
-  let value: Node | null | undefined = unwrapInstantiation(callee.object);
+  let value: Node | null | undefined = unwrapExpression(callee.object, VALUE_WRAPPERS);
   const scope = containingFunction(call, parents) ?? rootOf(call, parents);
   while (value?.type === "Identifier") {
     const binding = resolveLocalBinding(value, value.name, parents);
     if (!binding || bindings.has(binding) || hasPriorAliasWrite(call, binding, scope, parents))
       return null;
     bindings.add(binding);
-    value = unwrapInstantiation(binding.type === "VariableDeclarator" ? binding.init : undefined);
+    value = unwrapExpression(
+      binding.type === "VariableDeclarator" ? binding.init : undefined,
+      VALUE_WRAPPERS,
+    );
   }
   if (value?.type !== "ArrayExpression") return null;
   const minimum =
@@ -198,12 +202,13 @@ function arrayLiteralCount(
       isInactivePath(write, scope, parents)
     )
       continue;
-    const target = unwrapInstantiation(
+    const target = unwrapExpression(
       write.type === "AssignmentExpression"
         ? write.left
         : write.type === "UpdateExpression"
           ? write.argument
           : write.callee,
+      VALUE_WRAPPERS,
     );
     if (target.type !== "MemberExpression" || resolveLocalValue(target.object, parents) !== value)
       continue;
@@ -265,10 +270,10 @@ function iterationMethodReplaced(
 ): boolean {
   return [...bindings].some((binding) =>
     scriptNodesOfType(scopeBody(scope), "AssignmentExpression").some((write) => {
-      const target = unwrapInstantiation(write.left);
+      const target = unwrapExpression(write.left, VALUE_WRAPPERS);
       if (write.start <= binding.start || write.start >= call.start) return false;
       if (target.type !== "MemberExpression") return false;
-      const object = unwrapInstantiation(target.object);
+      const object = unwrapExpression(target.object, VALUE_WRAPPERS);
       if (object.type !== "Identifier") return false;
       const key = propertyKeyOrIndex(target.property, target.computed);
       return (

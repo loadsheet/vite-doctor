@@ -1,5 +1,10 @@
-import { isFunctionNode, type Node, memberName } from "../../../../../core/ast.js";
-import { unwrapInstantiation } from "./values.js";
+import {
+  isFunctionNode,
+  type Node,
+  memberName,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
+import { VALUE_WRAPPERS } from "./values.js";
 import { walkScriptLocal } from "../../../../../core/rule-authoring.js";
 import { type Parents } from "./bindings.js";
 
@@ -69,7 +74,8 @@ export function outermostSameExpression(node: Node, parents: Parents): Node {
   let expression = node;
   for (
     let parent = parents.get(expression);
-    parent && unwrapInstantiation(parent) === unwrapInstantiation(expression);
+    parent &&
+    unwrapExpression(parent, VALUE_WRAPPERS) === unwrapExpression(expression, VALUE_WRAPPERS);
     parent = parents.get(expression)
   )
     expression = parent;

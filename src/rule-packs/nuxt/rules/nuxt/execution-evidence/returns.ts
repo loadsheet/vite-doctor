@@ -6,9 +6,10 @@ import {
   type Node,
   type NodeOf,
   propertyKeyOrIndex,
+  unwrapExpression,
 } from "../../../../../core/ast.js";
 import { expressionBranchIsInactive } from "./async-results.js";
-import { resolveLocalValue, unwrapInstantiation } from "./values.js";
+import { resolveLocalValue, VALUE_WRAPPERS } from "./values.js";
 import {
   alwaysReplacesCompletion,
   invocationMethod,
@@ -95,7 +96,7 @@ function computeContributesToReturn(
     ) {
       let identifier: Node = parent.type === "VariableDeclarator" ? parent.id : parent.left;
       while (identifier.type === "MemberExpression")
-        identifier = unwrapInstantiation(identifier.object);
+        identifier = unwrapExpression(identifier.object, VALUE_WRAPPERS);
       let returned = false;
       for (const reference of scriptNodesOfType(owner.body, "Identifier")) {
         if (
@@ -270,7 +271,7 @@ function computePriorAliasWrite(
       const key = propertyKeyOrIndex(target.property, target.computed);
       if (key === undefined) break;
       storedPath.unshift(key);
-      target = unwrapInstantiation(target.object);
+      target = unwrapExpression(target.object, VALUE_WRAPPERS);
     }
   }
   let reassigned = false;
@@ -335,7 +336,7 @@ function computePriorAliasWrite(
         const key = propertyKeyOrIndex(object.property, object.computed);
         if (key === undefined) break;
         writtenPath.unshift(key);
-        object = unwrapInstantiation(object.object);
+        object = unwrapExpression(object.object, VALUE_WRAPPERS);
       }
       let root: Node | null = object;
       const aliases = new Set<Node>();
@@ -355,7 +356,7 @@ function computePriorAliasWrite(
         )
           return;
         aliases.add(alias);
-        root = unwrapInstantiation(alias.init);
+        root = unwrapExpression(alias.init, VALUE_WRAPPERS);
       }
       replacesMember =
         root?.type === "Identifier" &&
@@ -412,7 +413,7 @@ export function writeDominatesReference(
     if (referenceAncestors.has(node)) return true;
     if (parent?.type === "IfStatement" || parent?.type === "ConditionalExpression") {
       if (node !== parent.test && !referenceAncestors.has(node)) {
-        let test: Node | null | undefined = unwrapInstantiation(parent.test);
+        let test: Node | null | undefined = unwrapExpression(parent.test, VALUE_WRAPPERS);
         if (invocation && test.type === "Identifier") {
           const parameterName = test;
           const index = isFunctionNode(owner)
@@ -421,7 +422,7 @@ export function writeDominatesReference(
                   parameter === resolveLocalBinding(parameterName, parameterName.name, parents),
               )
             : -1;
-          if (index >= 0) test = unwrapInstantiation(invocation.arguments.at(index));
+          if (index >= 0) test = unwrapExpression(invocation.arguments.at(index), VALUE_WRAPPERS);
         }
         if (
           test?.type !== "Literal" ||
