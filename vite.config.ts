@@ -104,6 +104,8 @@ export default defineConfig({
           "src/rule-packs/nuxt/rules/nuxt/{composable-analysis,no-ssr-refetch-of-shared-key}/*.ts",
           "src/rule-packs/nuxt/rules/nuxt/{no-unsafe-use-head-script,prefer-use-head-safe-for-untrusted-values,no-request-data-in-module-state,no-request-state-in-cached-page,no-module-scope-request-state,no-await-inside-custom-wrapper,no-private-runtime-config-in-client,no-non-serializable-use-state,no-diverging-usestate-init,prefer-use-cookie-for-initial-client-state,prefer-explicit-use-state-key-in-exported-composables}.ts",
           "src/rule-packs/nuxt/rules/nuxt/no-unsafe-use-head-script/*.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{no-unhashed-build-cache-input,no-runtime-env-in-build-options,no-per-build-value-in-cache-key,no-global-middleware-redirect-loop,navigate-to-external,no-ignored-compatibility-config,no-secret-in-public-config,no-island-disabled-plugin-dependency,module-explicit-runtime-imports,module-require-meta,module-resolve-runtime-paths,module-runtime-auto-imports}.ts",
+          "src/rule-packs/nuxt/rules/nuxt/no-unhashed-build-cache-input/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",
