@@ -186,3 +186,11 @@ export const c: Plugin = { [\`na\${'me'}\`]: 'c', load() {} }`,
     }),
   ).toMatchInlineSnapshot(`[]`);
 });
+
+test("a template-literal key in a Vite config destructure declares no transform hook", async () => {
+  expect(
+    await pluginReports({
+      "vite.config.ts": "const { [`transform`]: fn } = tools\nexport default { fn }",
+    }),
+  ).toMatchInlineSnapshot(`[]`);
+});

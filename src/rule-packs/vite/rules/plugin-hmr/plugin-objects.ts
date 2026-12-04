@@ -376,6 +376,9 @@ function localFunction(
 }
 
 export function isTransformProperty(node: NodeOf<"Property">): boolean {
+  // A destructuring pattern names `transform` only with a written-out key, as it did before core
+  // key reading; `` { [`transform`]: fn } = tools `` reads a value and declares no hook.
+  if (node.key.type === "TemplateLiteral" && parentOf(node)?.type === "ObjectPattern") return false;
   return propertyName(node) === "transform";
 }
 
