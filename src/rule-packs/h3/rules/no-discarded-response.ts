@@ -1,4 +1,10 @@
-import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  parentOf,
+  TYPE_PARENS_CHAIN_AWAIT,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import {
   canUseNativeH3,
   createRule,
@@ -10,7 +16,6 @@ import {
   nearestFunctionOrProgram,
   report,
   sourceForNode,
-  unwrapAwaited,
 } from "./shared.js";
 
 // In h3 2.0.8 these return a response and write nothing to the event. serveStatic() is left out
@@ -85,7 +90,7 @@ function isBareReturnGuard(call: NodeOf<"CallExpression">): boolean {
   let test: Node = call;
   for (
     let parent = parentOf(test);
-    parent && unwrapAwaited(parent) === call;
+    parent && unwrapExpression(parent, TYPE_PARENS_CHAIN_AWAIT) === call;
     parent = parentOf(test)
   )
     test = parent;

@@ -10,10 +10,12 @@ import type {
 import {
   TYPE_AND_PARENS,
   unwrapExpression,
+  propertyKey,
+  propertyKeyOrIndex,
   type Node,
   type NodeOf,
 } from "../../../../../core/ast.js";
-import { propertyName, memberPath } from "../../shared.js";
+import { memberPath } from "../../shared.js";
 import { visitReturnValues } from "../control-flow.js";
 import {
   type DefineEntry,
@@ -326,13 +328,12 @@ export function entriesMemberKey(
   state: EntriesState,
   node: NodeOf<"MemberExpression">,
   visited = new Set<Node>(),
-): string | null {
-  if (!node.computed) return propertyName(node.property);
+): string | undefined {
+  if (!node.computed) return propertyKey(node.property, false);
   const property = entriesResolve(state, node.property, visited);
   if (property?.type === "Literal") return String(property.value);
   if (property?.type === "TemplateLiteral" && property.expressions.length === 0)
-    return property.quasis[0].value.cooked;
-  return null;
+    return property.quasis[0].value.cooked ?? undefined;
 }
 
 /** The node `a.b` reads, when `a` and `b` resolve; `undefined` when they do not. */
@@ -343,7 +344,7 @@ function entriesResolveMember(
 ): { value: MaybeNode } | undefined {
   const object = entriesResolve(state, node.object, new Set(visited));
   const key = entriesMemberKey(state, node, new Set(visited));
-  if (key == null) return undefined;
+  if (key === undefined) return undefined;
   if (object?.type === "ObjectExpression") {
     const match = entriesReadOptions(state, object).findLast(
       (item) => item.type === "SpreadElement" || entriesKeyOf(state, item) === key,
@@ -397,13 +398,13 @@ export function entriesResolve(
 export function entriesKeyOf(
   state: EntriesState,
   property: ObjectPropertyKind | BindingProperty,
-): string | null {
-  if (property.type !== "Property") return null;
-  if (!property.computed) return propertyName(property.key);
+): string | undefined {
+  if (property.type !== "Property") return;
+  if (!property.computed) return propertyKeyOrIndex(property.key, false);
   const key = entriesResolve(state, property.key);
   if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
-    return key.quasis[0].value.cooked;
-  return key?.type === "Literal" ? propertyName(key) : null;
+    return key.quasis[0].value.cooked ?? undefined;
+  return propertyKeyOrIndex(key, true);
 }
 
 /** The properties of an object, with the properties of resolvable object spreads inlined. */

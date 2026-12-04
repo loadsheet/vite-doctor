@@ -1,6 +1,6 @@
 import { isNodeOf, type NodeOf } from "../../../../core/ast.js";
 import { merge, restore, snapshot } from "./branches.js";
-import { walk } from "./control-flow.js";
+import { interpretNode } from "./control-flow.js";
 import { inspect } from "./evaluate.js";
 import type { Completion, EvaluationFrame, InterpreterState, Path, Value } from "./state.js";
 import {
@@ -366,7 +366,7 @@ export function walkNewPromise(
   frame: EvaluationFrame,
   node: NodeOf<"NewExpression">,
 ): boolean {
-  if (!walk(state, frame, node.arguments)) return false;
+  if (!interpretNode(state, frame, node.arguments)) return false;
   const promise = opaque();
   state.pendingUserPromises.add(promise);
   const resolve = opaque();
@@ -432,7 +432,7 @@ export function walkAwait(
   frame: EvaluationFrame,
   node: NodeOf<"AwaitExpression">,
 ): boolean {
-  if (!walk(state, frame, node.argument)) return false;
+  if (!interpretNode(state, frame, node.argument)) return false;
   const awaited = identity(state, node.argument, frame.environment);
   if (!frame.asyncFunction && state.microtasks.length) drainMicrotasks(state);
   const completion = state.promiseCompletions.get(awaited);

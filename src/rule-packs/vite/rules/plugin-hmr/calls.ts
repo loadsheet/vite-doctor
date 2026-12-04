@@ -23,7 +23,7 @@ import {
   expand,
   identity,
   knownTruthyResource,
-  propertyKey,
+  memberKeyAt,
 } from "./values.js";
 
 type Call = NodeOf<"CallExpression">;
@@ -65,7 +65,7 @@ export function visit(
     node.operator === "delete" &&
     node.argument.type === "MemberExpression"
   ) {
-    const key = propertyKey(state, node.argument, frame.environment);
+    const key = memberKeyAt(state, node.argument, frame.environment);
     if (key !== undefined) {
       const object = identity(state, node.argument.object, frame.environment);
       propertiesOf(state, object).set(key, undefined);
@@ -120,7 +120,7 @@ function visitCallExpression(
   );
   const globalAlias = isGlobalObject(calleeGlobal);
   const callee = globalAlias
-    ? `window.${propertyKey(state, calleeValue) ?? propertyKey(state, node.callee)}`
+    ? `window.${memberKeyAt(state, calleeValue) ?? memberKeyAt(state, node.callee)}`
     : typeof calleeValue === "string"
       ? calleeValue
       : memberPath(node.callee);
@@ -150,7 +150,7 @@ function visitCallExpression(
   }
   const member = node.callee.type === "MemberExpression" ? node.callee : undefined;
   const method =
-    node.callee.type === "Identifier" ? node.callee.name : propertyKey(state, node.callee);
+    node.callee.type === "Identifier" ? node.callee.name : memberKeyAt(state, node.callee);
   const replacedMethod =
     member &&
     method !== undefined &&
@@ -286,7 +286,7 @@ function visitResourceCleanup(
     if (resource.kind === "listener") continue;
     const receiver = resource.method ? object : node.arguments[0];
     const matches = resource.method
-      ? propertyKey(state, node.callee) === resource.cleanup
+      ? memberKeyAt(state, node.callee) === resource.cleanup
       : [
           resource.cleanup,
           ...(["interval", "timeout"].includes(resource.kind)
@@ -345,7 +345,7 @@ function visitCallForwarding(
     settle(identity(state, node.arguments[0], frame.environment));
     return true;
   }
-  const forwarding = isNodeOf(target, "MemberExpression") ? propertyKey(state, target) : undefined;
+  const forwarding = isNodeOf(target, "MemberExpression") ? memberKeyAt(state, target) : undefined;
   if (isNodeOf(target, "MemberExpression") && (forwarding === "call" || forwarding === "apply")) {
     const args = node.arguments.map((argument) => identity(state, argument, frame.environment));
     const forwarded = args[1];
@@ -377,7 +377,7 @@ function visitMemberAssignment(
   node: NodeOf<"AssignmentExpression">,
   left: NodeOf<"MemberExpression">,
 ): boolean | typeof UNHANDLED {
-  const key = propertyKey(state, left, frame.environment);
+  const key = memberKeyAt(state, left, frame.environment);
   if (key === undefined) return UNHANDLED;
   const object = identity(state, left.object, frame.environment);
   const descriptor = effectiveProperties(state, object, frame.environment).get(key);
@@ -433,7 +433,7 @@ function visitResourceCreation(
     return typeof choice === "string"
       ? choice
       : isGlobalObject(global)
-        ? propertyKey(state, choice)
+        ? memberKeyAt(state, choice)
         : undefined;
   });
   const kinds = new Set(

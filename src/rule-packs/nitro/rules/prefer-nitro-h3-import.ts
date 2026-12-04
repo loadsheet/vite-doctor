@@ -1,3 +1,4 @@
+import { moduleExportName } from "../../../core/ast.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   declaresNitro3Host,
@@ -8,7 +9,6 @@ import {
   isPackageRuntimeSource,
   isTypeOnlyModuleReference,
   isTypeSpecifier,
-  moduleExportName,
   owningPackage,
   runtimeDeclaration,
   type ModuleReference,

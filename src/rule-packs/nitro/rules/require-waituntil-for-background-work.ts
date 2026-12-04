@@ -10,7 +10,6 @@ import {
   nitroHandlerFunctions,
   resolvedVariable,
   resolvesToImport,
-  walk,
   walkOwnBody,
 } from "./nitro-handlers.js";
 import { isServerRuntimeFile } from "./no-runtime-config-in-response.js";
@@ -23,6 +22,7 @@ import {
   TYPE_PARENS_CHAIN,
   type Node,
   type NodeOf,
+  walk,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/handler/require-waituntil-for-background-work";
@@ -110,7 +110,7 @@ function floatingPromises(scope: ScriptScope, major: number | undefined) {
     if (handler.body?.type !== "BlockStatement") continue;
     const first = handler.params.at(0);
     const event = first?.type === "Identifier" ? first : undefined;
-    walkOwnBody(scope, handler, (node) => {
+    walkOwnBody(handler, (node) => {
       if (node.type !== "ExpressionStatement") return;
       const callee = promiseCallee(scope, node.expression, event, storages, major);
       if (callee) found.push({ statement: node, callee });
@@ -122,7 +122,7 @@ function floatingPromises(scope: ScriptScope, major: number | undefined) {
 // `const storage = useStorage('data')` anywhere in the file; scope resolution picks the binding.
 function storageBindings(scope: ScriptScope) {
   const variables = new Set<ScopeVariable>();
-  walk(scope, scopeProgram(scope), (node) => {
+  walk(scopeProgram(scope), (node) => {
     if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
     for (const declarator of node.declarations) {
       if (declarator.id.type !== "Identifier" || !isStorageCall(scope, declarator.init)) continue;

@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import type { ModuleExportName, Program, VariableDeclarator } from "oxc-parser";
-import { isNodeOf, type NodeOf } from "../../../../core/ast.js";
+import type { Program, VariableDeclarator } from "oxc-parser";
+import { importedName, isNodeOf, moduleExportName, type NodeOf } from "../../../../core/ast.js";
 import { parseScript } from "../../../../core/internal/script.js";
 
 export const scriptExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -146,17 +146,14 @@ function describeModule(path: string, text: string, program: Program): ParsedMod
         if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
         module.imports.set(specifier.local.name, {
           source: statement.source.value,
-          imported:
-            specifier.type === "ImportDefaultSpecifier"
-              ? "default"
-              : exportName(specifier.imported),
+          imported: importedName(specifier),
         });
       }
     }
     if (statement.type === "ExportNamedDeclaration" && !statement.declaration) {
       for (const specifier of statement.specifiers) {
-        const exported = exportName(specifier.exported);
-        const local = exportName(specifier.local);
+        const exported = moduleExportName(specifier.exported);
+        const local = moduleExportName(specifier.local);
         if (!exported || !local) continue;
         module.exports.set(
           exported,
@@ -168,11 +165,6 @@ function describeModule(path: string, text: string, program: Program): ParsedMod
       module.starExports.push(statement.source.value);
   }
   return module;
-}
-
-/** `a` for `export { a }`, `"a-b"` for `export { x as "a-b" }`. */
-function exportName(name: ModuleExportName): string {
-  return name.type === "Literal" ? name.value : name.name;
 }
 
 export function within(root: string, file: string) {

@@ -46,7 +46,7 @@ export const app = new H3()
   .post("/b", async (event) => {
     const body = await readValidatedBody(event, schema)
     await audit(body)
-    return proxyRequest(event, "https://upstream.test")
+    return proxyRequest(event, "https://upstream.test", { 1: "unrelated", fetchOptions: { [true]: "unrelated" } })
   })
   .post("/c", async (event) => {
     const [a, b] = await Promise.all([readBody(event), event.req.json()])

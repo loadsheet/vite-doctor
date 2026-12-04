@@ -1,7 +1,7 @@
 import type { MemberExpression } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import { constInitializer, memberName, resolvesToImport } from "./nitro-handlers.js";
+import { constInitializer, resolvesToImport } from "./nitro-handlers.js";
 import {
   isServerEnvFile,
   onlyDevOrOutsideWorkerd,
@@ -15,6 +15,7 @@ import {
   TYPE_PARENS_CHAIN,
   type Node,
   isFunctionNode,
+  memberName,
 } from "../../../core/ast.js";
 
 const RUNTIME_CONFIG_MODULES = new Set([

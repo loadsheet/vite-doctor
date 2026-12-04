@@ -44,7 +44,7 @@ export function keyValue(key: Node): LiteralValue {
   return isNodeOf(key, "Literal") ? key.value : undefined;
 }
 
-export function propertyKey(
+export function memberKeyAt(
   state: InterpreterState,
   node: Value,
   environment: Environment = state.values,
@@ -148,7 +148,7 @@ function memberIdentity(
   node: NodeOf<"MemberExpression">,
   environment: Environment,
 ): Value {
-  const key = propertyKey(state, node, environment);
+  const key = memberKeyAt(state, node, environment);
   if (key === undefined) return node;
   const object = identity(state, node.object, environment);
   const stored = state.properties.get(object);

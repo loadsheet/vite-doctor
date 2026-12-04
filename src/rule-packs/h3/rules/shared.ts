@@ -6,16 +6,19 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import {
+  importedName,
   isNode,
   memberName,
+  literalValueOf,
+  propertyKey,
+  propertyName,
+  TYPE_PARENS_CHAIN,
   parentOf,
   unwrapExpression,
   type FunctionNode,
   isFunctionNode,
   type Node,
   type NodeOf,
-  type WrapperSet,
-  type WrapperType,
 } from "../../../core/ast.js";
 import { nearestFunctionOrProgram as coreNearestFunctionOrProgram } from "../../../core/rule-authoring.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
@@ -41,6 +44,12 @@ export { isNitroRouteFile, isNitroServerFile };
 
 type Definition = ScopeVariable["defs"][number];
 
+export function optionKey(node: Node): string | undefined {
+  if (node.type !== "Property") return undefined;
+  const literal = literalValueOf(node.key);
+  return literal === undefined ? propertyKey(node.key, node.computed) : String(literal);
+}
+
 export function report(
   ctx: RuleContext,
   node: Node,
@@ -61,43 +70,12 @@ export function report(
   });
 }
 
-// The wrappers h3 rules look through. Local: core's TYPE_PARENS_CHAIN also unwraps
-// TSTypeAssertion (`<T>x`), which these rules never did.
-export const H3_WRAPPERS: WrapperSet = new Set<WrapperType>([
-  "ParenthesizedExpression",
-  "TSNonNullExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "ChainExpression",
-]);
-// Local: the same wrappers plus AwaitExpression, and still no TSTypeAssertion.
-const H3_WRAPPERS_AWAITED: WrapperSet = new Set<WrapperType>([...H3_WRAPPERS, "AwaitExpression"]);
-
-export function unwrap<T extends Node | null | undefined>(node: T) {
-  return unwrapExpression(node, H3_WRAPPERS);
-}
-
-/** Like `unwrap`, and `await x` gives `x`. */
-export function unwrapAwaited<T extends Node | null | undefined>(node: T) {
-  return unwrapExpression(node, H3_WRAPPERS_AWAITED);
-}
-
 export { isFunctionNode };
 
 // Core's nearestFunctionOrProgram returns `any`; this gives its result the node types.
 export function nearestFunctionOrProgram(node: Node): FunctionNode | Program | null {
   const found: FunctionNode | Program | null = coreNearestFunctionOrProgram(node);
   return found;
-}
-
-/**
- * A property's static key: an identifier, or any literal, as in `{ 1: x }`. Local: core
- * propertyKey reads template literal keys and no number keys, which h3 rules do the other way.
- */
-export function propertyKey(property: Node | null | undefined): string | null {
-  if (property?.type !== "Property") return null;
-  if (!property.computed && property.key.type === "Identifier") return property.key.name;
-  return property.key.type === "Literal" ? String(property.key.value) : null;
 }
 
 /**
@@ -190,11 +168,11 @@ export function isH3HandlerFile(ctx: RuleContext): boolean {
  * auto-imported, a free identifier. A locally declared name never resolves.
  */
 export function h3ExportName(ctx: RuleContext, node: Node | null | undefined): string | null {
-  const expression = unwrap(node);
+  const expression = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (expression?.type === "Identifier") return resolveIdentifier(ctx, expression);
   if (expression?.type !== "MemberExpression") return null;
   const property = memberName(expression);
-  const object = unwrap(expression.object);
+  const object = unwrapExpression(expression.object, TYPE_PARENS_CHAIN);
   if (!property || object.type !== "Identifier") return null;
   if (!h3ImportBindings(ctx).namespaces.has(object.name)) return null;
   const variable = resolveVariable(ctx, object);
@@ -212,9 +190,11 @@ export function canUseNativeH3(
 ): boolean {
   const graph = ctx.project.runtimeGraph;
   if (!graph?.nuxtH3MayBeShimmed && graph?.nuxtServerAutoImports === undefined) return true;
-  const expression = unwrap(node);
+  const expression = unwrapExpression(node, TYPE_PARENS_CHAIN);
   const identifier =
-    expression?.type === "MemberExpression" ? unwrap(expression.object) : expression;
+    expression?.type === "MemberExpression"
+      ? unwrapExpression(expression.object, TYPE_PARENS_CHAIN)
+      : expression;
   if (identifier?.type !== "Identifier") return false;
   const variable = resolveVariable(ctx, identifier);
   if (!variable) return false;
@@ -275,7 +255,7 @@ export function isH3AppReceiver(
   nativeOnly = false,
   depth = 0,
 ): boolean {
-  const expression = unwrap(node);
+  const expression = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (!expression || depth > 16) return false;
   if (expression.type === "NewExpression")
     return (
@@ -285,7 +265,7 @@ export function isH3AppReceiver(
   if (expression.type === "CallExpression") {
     if (appFactories.has(h3ExportName(ctx, expression.callee) ?? ""))
       return !nativeOnly || canUseNativeH3(ctx, expression.callee);
-    const callee = unwrap(expression.callee);
+    const callee = unwrapExpression(expression.callee, TYPE_PARENS_CHAIN);
     return (
       callee.type === "MemberExpression" &&
       appChainMethods.has(memberName(callee) ?? "") &&
@@ -350,7 +330,7 @@ function isH3AppField(
   nativeOnly: boolean,
   depth: number,
 ): boolean {
-  if (unwrap(member.object).type !== "ThisExpression") return false;
+  if (unwrapExpression(member.object, TYPE_PARENS_CHAIN).type !== "ThisExpression") return false;
   const name = fieldName(member);
   if (!name) return false;
   let owner: ClassFields | undefined;
@@ -542,7 +522,7 @@ export function handlerEventParam(
  * it. A local variable that shadows the name, or another function's parameter, is not.
  */
 export function isHandlerEvent(ctx: RuleContext, node: Node | null | undefined): boolean {
-  const expression = unwrap(node);
+  const expression = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (expression?.type !== "Identifier") return false;
   const variable = resolveVariable(ctx, expression);
   const definition = soleDefinition(variable);
@@ -602,16 +582,16 @@ function collectHandlers(
   const name = h3ExportName(ctx, call.callee);
   if (name && handlerDefiners.has(name)) {
     const native = canUseNativeH3(ctx, call.callee);
-    const input = unwrap(call.arguments.at(0));
+    const input = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN);
     if (input?.type === "ObjectExpression") {
       for (const property of input.properties) {
-        if (property.type === "Property" && propertyKey(property) === "handler")
+        if (property.type === "Property" && propertyName(property) === "handler")
           add(property.value, false, native);
       }
     } else add(input, false, native);
     return;
   }
-  const callee = unwrap(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
   if (
     callee.type !== "MemberExpression" ||
     !appRouteMethods.has(memberName(callee) ?? "") ||
@@ -622,21 +602,22 @@ function collectHandlers(
   for (const argument of call.arguments) {
     add(
       argument,
-      isFunctionNode(unwrap(argument)) && (method === "get" || method === "head"),
+      isFunctionNode(unwrapExpression(argument, TYPE_PARENS_CHAIN)) &&
+        (method === "get" || method === "head"),
       canUseNativeH3Source(ctx, undefined) || isH3AppReceiver(ctx, callee.object, true),
     );
   }
 }
 
 function handlerFunctionNode(ctx: RuleContext, candidate: Node | null | undefined) {
-  const node = unwrap(candidate);
+  const node = unwrapExpression(candidate, TYPE_PARENS_CHAIN);
   if (isFunctionNode(node)) return node;
   if (node?.type !== "Identifier") return null;
   const variable = resolveVariable(ctx, node);
   const definition = soleDefinition(variable);
   // A FunctionName definition is a function declaration or a named function expression.
   if (definition?.type === "FunctionName") return scopeNode<FunctionNode>(definition.node);
-  const init = unwrap(constantInit(variable));
+  const init = unwrapExpression(constantInit(variable), TYPE_PARENS_CHAIN);
   return isFunctionNode(init) ? init : null;
 }
 
@@ -717,12 +698,4 @@ function constantInit(variable: ScopeVariable | null): Expression | null {
   if (!init) return null;
   const writes = variable.references.filter((reference) => reference.isWrite());
   return writes.length <= 1 ? scopeNode<Expression & Node>(init) : null;
-}
-
-/** The h3 export an import specifier names: `default` for a default import. */
-export function importedName(specifier: NodeOf<"ImportSpecifier" | "ImportDefaultSpecifier">) {
-  if (specifier.type === "ImportDefaultSpecifier") return "default";
-  return specifier.imported.type === "Identifier"
-    ? specifier.imported.name
-    : specifier.imported.value;
 }

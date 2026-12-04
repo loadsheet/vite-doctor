@@ -134,12 +134,6 @@ export type FunctionNode = Function | ArrowFunctionExpression;
 
 export { isFunctionNode } from "../../../core/ast.js";
 
-/** The name `import { a as b }` or `import { "a" as b }` imports. */
-export function importedName(specifier: NodeOf<"ImportSpecifier">): string {
-  const { imported } = specifier;
-  return imported.type === "Literal" ? imported.value : imported.name;
-}
-
 /**
  * `namespace A.B {}` is collected as `namespace A { namespace B {} }`, so a namespace body may
  * be another namespace here, which the oxc types do not allow.

@@ -1,5 +1,6 @@
 import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
+import { nearestFunction } from "./_errors-helpers.js";
 import { singleMethodCheck } from "./request-helpers.js";
 import {
   createRule,
@@ -11,7 +12,6 @@ import {
   isNitroServerFile,
   report,
   walkScriptLocal,
-  type FunctionNode,
 } from "./shared.js";
 
 export const preferAssertMethod = createRule({
@@ -37,7 +37,7 @@ export const preferAssertMethod = createRule({
     return {
       IfStatement(node) {
         if (!isUnconditionalGuard(node)) return;
-        if (!autoImports && !isHandlerFunction(ctx, enclosingFunction(node))) return;
+        if (!autoImports && !isHandlerFunction(ctx, nearestFunction(node))) return;
         const check = singleMethodCheck(node.test, ctx.file.text, node);
         if (
           !check?.isNegative ||
@@ -84,12 +84,6 @@ function isUnconditionalGuard(node: NodeOf<"IfStatement">): boolean {
     return isFunctionNode(parent) && parent.body === current;
   }
   return false;
-}
-
-function enclosingFunction(node: Node): FunctionNode | undefined {
-  let current = parentOf(node);
-  while (current && !isFunctionNode(current)) current = parentOf(current);
-  return current;
 }
 
 function usesNonH3GetMethod(ctx: RuleContext, node: Node): boolean {

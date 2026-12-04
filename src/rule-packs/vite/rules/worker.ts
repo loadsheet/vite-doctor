@@ -12,9 +12,8 @@ import {
   isServerSidePath,
   memberPath,
   readProjectSources,
-  staticString,
 } from "./shared.js";
-import type { Node } from "../../../core/ast.js";
+import { staticString, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 import { diagnostics } from "../../../diagnostics.js";
 
 export const requireWorkerUrlPattern = createRule({
@@ -35,7 +34,7 @@ export const requireWorkerUrlPattern = createRule({
         const first = node.arguments.at(0);
         if (isStaticNewUrlWithImportMeta(first)) return;
         if (!isStaticStringOrNewUrl(first)) return;
-        const path = staticString(first);
+        const path = staticString(first, TYPE_AND_PARENS);
         if (path && mayBePublicWorker(ctx, path)) return;
         ctx.report(
           diagnostics.VITE0021({
@@ -72,7 +71,7 @@ export const noDynamicWorkerUrl = createRule({
         const first = node.arguments.at(0);
         if (isFixturePath(ctx.file.relativePath)) return;
         if (first?.type !== "NewExpression" || !isIdentifierNamed(first.callee, "URL")) return;
-        if (staticString(first.arguments.at(0))) return;
+        if (staticString(first.arguments.at(0), TYPE_AND_PARENS)) return;
         ctx.report(
           diagnostics.VITE0019({
             why: "Dynamic worker URLs cannot be statically bundled by Vite.",
@@ -149,7 +148,7 @@ export const noNodeApiInWorker = createRule({
   },
 });
 
-type PublicWorkerLocation = { publicDir: string; base: string | null };
+type PublicWorkerLocation = { publicDir: string; base: string | undefined };
 
 const workerUrlOrigin = "http://vite.dev";
 
@@ -162,7 +161,7 @@ function mayBePublicWorker(ctx: RuleContext, url: string): boolean {
   const parsed = URL.parse(url, workerUrlOrigin);
   if (!parsed || parsed.origin !== workerUrlOrigin) return false;
   const { pathname } = parsed;
-  if (base !== null) {
+  if (base !== undefined) {
     return (
       pathname.startsWith(base) &&
       hasPublicWorkerFile(ctx, publicDir, pathname.slice(base.length - 1))
@@ -221,9 +220,9 @@ function workerPublicLocation(ctx: RuleContext): PublicWorkerLocation | false {
 
 function publicWorkerLocation(
   publicDir: string,
-  base: string | null,
+  base: string | undefined,
 ): PublicWorkerLocation | false {
-  if (base === null) return { publicDir, base };
+  if (base === undefined) return { publicDir, base };
   const pathname = base.startsWith(".") ? "/" : URL.parse(base, workerUrlOrigin)?.pathname;
   return pathname ? { publicDir, base: pathname.endsWith("/") ? pathname : `${pathname}/` } : false;
 }
@@ -238,15 +237,15 @@ function staticPublicWorkerLocation(ctx: RuleContext, root: string): PublicWorke
   const config = staticConfig(scope);
   if (!config) return false;
   const rootOption = config.has("root")
-    ? staticString(resolveConst(scope, config.get("root"), true))
+    ? staticString(resolveConst(scope, config.get("root"), true), TYPE_AND_PARENS)
     : ".";
   const publicDir = config.has("publicDir")
-    ? staticString(resolveConst(scope, config.get("publicDir"), true))
+    ? staticString(resolveConst(scope, config.get("publicDir"), true), TYPE_AND_PARENS)
     : "public";
   const base = config.has("base")
-    ? staticString(resolveConst(scope, config.get("base"), true))
+    ? staticString(resolveConst(scope, config.get("base"), true), TYPE_AND_PARENS)
     : "/";
-  return rootOption !== null && publicDir
+  return rootOption !== undefined && publicDir
     ? publicWorkerLocation(resolve(root, rootOption, publicDir), base)
     : false;
 }
@@ -262,13 +261,13 @@ function isStaticNewUrlWithImportMeta(node: Node | undefined): boolean {
   return Boolean(
     node?.type === "NewExpression" &&
     isIdentifierNamed(node.callee, "URL") &&
-    staticString(node.arguments.at(0)) &&
+    staticString(node.arguments.at(0), TYPE_AND_PARENS) &&
     memberPath(node.arguments.at(1)) === "import.meta.url",
   );
 }
 
 function isStaticStringOrNewUrl(node: Node | undefined): boolean {
-  return Boolean(staticString(node) || node?.type === "NewExpression");
+  return Boolean(staticString(node, TYPE_AND_PARENS) || node?.type === "NewExpression");
 }
 
 function isNodeModule(source: string): boolean {

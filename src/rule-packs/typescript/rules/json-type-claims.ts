@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "pathe";
 import { parseSync } from "oxc-parser";
-import type { ModuleExportName, Program, TSType } from "oxc-parser";
-import { isNode, isNodeOf, type Node, type NodeOf } from "../../../core/ast.js";
+import type { Program, TSType } from "oxc-parser";
+import { isNodeOf, moduleExportName, walk, type Node, type NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import { isRecord } from "../../../core/internal/utils.js";
 
@@ -56,8 +56,10 @@ export function createTypeScope(file: string, program: Program): TypeScope {
     imports: new Map(),
     reexports: [],
   };
-  const walk = (node: unknown, region: Node = program) => {
-    if (!isNode(node)) return;
+  const childRegions = new Map<Node, Node>();
+  walk(program, (node, parent) => {
+    const region = parent ? (childRegions.get(parent) ?? program) : program;
+    childRegions.set(node, /Function|BlockStatement|TSModuleBlock/.test(node.type) ? node : region);
     // Reflect: only some nodes have type parameters, so the node union has no such key.
     const declaration: unknown = Reflect.get(node, "typeParameters");
     if (isNodeOf(declaration, "TSTypeParameterDeclaration")) {
@@ -86,14 +88,7 @@ export function createTypeScope(file: string, program: Program): TypeScope {
         scope.blocked.push({ name, start: region.start, end: region.end });
       }
     }
-    const next = /Function|BlockStatement|TSModuleBlock/.test(node.type) ? node : region;
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "parent" || key.startsWith("__")) continue;
-      if (Array.isArray(value)) value.forEach((child) => walk(child, next));
-      else if (value && typeof value === "object") walk(value, next);
-    }
-  };
-  walk(program);
+  });
   // Declaration modules implicitly export top-level declarations unless an export
   // declaration/assignment supplies an explicit export list. Export modifiers alone
   // do not disable this TypeScript declaration-file behavior.
@@ -146,10 +141,6 @@ export function createTypeScope(file: string, program: Program): TypeScope {
   return scope;
 }
 
-function moduleExportName(name: ModuleExportName): string {
-  return name.type === "Literal" ? name.value : name.name;
-}
-
 /** The name a declaration statement declares, if it has a static one. */
 function declarationName(node: Node | null): string | undefined {
   switch (node?.type) {
@@ -181,8 +172,8 @@ class TypeResolver {
       return type.operator === "readonly" && this.isHonest(type.typeAnnotation, scope, seen);
     if (type.type === "TSUnionType") {
       return (
-        type.types.some((member) => !isNullish(member)) &&
-        type.types.every((member) => isNullish(member) || this.isHonest(member, scope, seen))
+        type.types.some((member) => !isNullishType(member)) &&
+        type.types.every((member) => isNullishType(member) || this.isHonest(member, scope, seen))
       );
     }
     if (type.type === "TSTypeReference" && !type.typeArguments?.params.length) {
@@ -393,7 +384,7 @@ class TypeResolver {
   }
 }
 
-function isNullish(type: TSType): boolean {
+function isNullishType(type: TSType): boolean {
   return type.type === "TSNullKeyword" || type.type === "TSUndefinedKeyword";
 }
 

@@ -38,7 +38,7 @@ export function objectPropertyKey(property: ObjectProperty, path: Path): unknown
 }
 
 /** The property of a member expression: the known value of a computed one, else its name. */
-export function memberKey(node: NodeOf<"MemberExpression">, path: Path): unknown {
+export function memberKeyValue(node: NodeOf<"MemberExpression">, path: Path): unknown {
   return node.computed ? knownLiteral(node.property, path) : node.property.name;
 }
 
@@ -102,7 +102,7 @@ export function isHttpErrorMember(
 ): boolean {
   if (node?.type !== "MemberExpression") return false;
   return (
-    memberKey(node, path) === name &&
+    memberKeyValue(node, path) === name &&
     isHttpErrorClass(unwrapExpression(node.object, TYPE_AND_PARENS), path)
   );
 }
@@ -155,7 +155,7 @@ export function numericStatus(
   if (typeof literal === "number") return literal;
   if (expression.type === "MemberExpression") {
     const object = resolvedObject(expression.object, path);
-    const key = memberKey(expression, path);
+    const key = memberKeyValue(expression, path);
     if (object && key !== undefined) {
       for (const property of [...object.properties].reverse()) {
         if (
@@ -226,7 +226,7 @@ export function moduleBindings(
     ) {
       const binding = resolveBinding(expression.left.object);
       const object = objects.get(binding);
-      const key = memberKey(expression.left, modulePath);
+      const key = memberKeyValue(expression.left, modulePath);
       if (object && (key === "statusCode" || key === "status")) {
         if (expression.operator === "=")
           objects.set(binding, {

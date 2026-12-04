@@ -10,8 +10,13 @@ import type {
   ObjectExpression,
   SequenceExpression,
 } from "oxc-parser";
-import { scopeNode, type FunctionNode, type NodeOf } from "../../../../../core/ast.js";
-import { looksLikeSecretName, propertyName, memberPath } from "../../shared.js";
+import {
+  scopeNode,
+  propertyKeyOrIndex,
+  type FunctionNode,
+  type NodeOf,
+} from "../../../../../core/ast.js";
+import { looksLikeSecretName, memberPath } from "../../shared.js";
 import { visitReturnValues } from "../control-flow.js";
 import {
   secretChildren,
@@ -410,11 +415,8 @@ export function secretMember(
 
 export function secretProperty(walk: SecretWalk, node: NodeOf<"Property">) {
   const list = walk.propertyLists.get(node);
-  const key =
-    node.key.type === "TemplateLiteral" && node.key.expressions.length === 0
-      ? node.key.quasis[0].value.cooked
-      : propertyName(node.key);
-  if (list && key !== null && !list.includes(key)) return;
+  const key = propertyKeyOrIndex(node.key, node.computed);
+  if (list && key !== undefined && !list.includes(key)) return;
   walk.serializationKeys.set(node.value, key ?? "");
   if (list) walk.propertyLists.set(node.value, list);
   if (node.computed) walk.nodes.push(node.key);

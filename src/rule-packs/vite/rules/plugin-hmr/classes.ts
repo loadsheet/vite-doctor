@@ -1,5 +1,5 @@
 import { isNode, isNodeOf, type NodeOf } from "../../../../core/ast.js";
-import { walk } from "./control-flow.js";
+import { interpretNode } from "./control-flow.js";
 import { evaluate, inspect } from "./evaluate.js";
 import { walkNewPromise } from "./promises.js";
 import {
@@ -17,7 +17,7 @@ import {
   effectiveProperties,
   expand,
   identity,
-  propertyKey,
+  memberKeyAt,
   sameMapKey,
 } from "./values.js";
 
@@ -65,7 +65,7 @@ function mapFor(maps: KeyedMaps, owner: Value): Map<string, Value> {
 }
 
 /** The name a class member defines, as text. A computed key must evaluate to a literal. */
-function memberKey(state: InterpreterState, member: Keyed, environment: Environment) {
+function classMemberKey(state: InterpreterState, member: Keyed, environment: Environment) {
   const key = member.key;
   let name: string | number | bigint | boolean | RegExp | null | undefined;
   if (member.computed) {
@@ -86,7 +86,7 @@ export function walkClass(state: InterpreterState, frame: EvaluationFrame, node:
       member.static &&
       (member.kind === "method" || member.kind === "get" || member.kind === "set")
     ) {
-      const key = memberKey(state, member, frame.environment);
+      const key = classMemberKey(state, member, frame.environment);
       if (key !== undefined) {
         if (member.kind === "get" || member.kind === "set")
           mapFor(member.kind === "get" ? state.classGetters : state.classSetters, node).set(
@@ -97,7 +97,7 @@ export function walkClass(state: InterpreterState, frame: EvaluationFrame, node:
       }
     }
   }
-  if (!walk(state, frame, node.superClass)) return false;
+  if (!interpretNode(state, frame, node.superClass)) return false;
   const superclass = identity(state, node.superClass, frame.environment);
   const inherits = (key: string) =>
     !mapFor(state.properties, node).has(key) &&
@@ -121,21 +121,22 @@ export function walkClass(state: InterpreterState, frame: EvaluationFrame, node:
     frame.environment.set(state.thisBinding, node);
     try {
       if (member.type === "PropertyDefinition") {
-        if (!walk(state, frame, member.value)) return false;
+        if (!interpretNode(state, frame, member.value)) return false;
         if (key !== undefined)
           mapFor(state.properties, node).set(key, identity(state, member.value, frame.environment));
         return true;
       }
-      return walk(state, frame, member);
+      return interpretNode(state, frame, member);
     } finally {
       if (hadReceiver) frame.environment.set(state.thisBinding, receiver);
       else frame.environment.delete(state.thisBinding);
     }
   };
   for (const member of node.body.body) {
-    if ("computed" in member && member.computed && !walk(state, frame, member.key)) return false;
+    if ("computed" in member && member.computed && !interpretNode(state, frame, member.key))
+      return false;
     if (member.type === "PropertyDefinition" && member.static) {
-      if (!walkStatic(member, memberKey(state, member, frame.environment))) return false;
+      if (!walkStatic(member, classMemberKey(state, member, frame.environment))) return false;
     } else if (member.type === "StaticBlock" && !walkStatic(member)) return false;
   }
   return true;
@@ -167,7 +168,7 @@ export function walkObject(
     return true;
   };
   for (const property of node.properties) {
-    if (!walk(state, frame, property)) return false;
+    if (!interpretNode(state, frame, property)) return false;
     if (property.type === "SpreadElement" && !spreadGetters(property.argument)) return false;
     if (property.type === "Property") {
       const key = definitionKey(state, property, frame.environment);
@@ -184,11 +185,11 @@ export function walkNew(
   frame: EvaluationFrame,
   node: NodeOf<"NewExpression">,
 ): boolean | typeof UNHANDLED {
-  if (!walk(state, frame, node.callee)) return false;
+  if (!interpretNode(state, frame, node.callee)) return false;
   const value = identity(state, node.callee, frame.environment);
   const target = state.callbacks.get(value) ?? value;
   if (value === "Map" && !state.resolve(node.callee)) {
-    if (!walk(state, frame, node.arguments)) return false;
+    if (!interpretNode(state, frame, node.arguments)) return false;
     const source = identity(state, node.arguments[0], frame.environment);
     if (!source || isNodeOf(source, "ArrayExpression")) {
       const entries: NodeOf<"ArrayExpression">[] = [];
@@ -221,7 +222,7 @@ export function walkNew(
     return true;
   }
   if (value === "Set" && !state.resolve(node.callee)) {
-    if (!walk(state, frame, node.arguments)) return false;
+    if (!interpretNode(state, frame, node.arguments)) return false;
     const source = identity(state, node.arguments[0], frame.environment);
     if (isNodeOf(source, "ArrayExpression")) {
       const collection = arrayExpression(
@@ -250,7 +251,7 @@ function isGlobalPromiseMember(
   environment: Environment,
   value: Value,
 ): boolean {
-  if (!isNodeOf(value, "MemberExpression") || propertyKey(state, value) !== "Promise") return false;
+  if (!isNodeOf(value, "MemberExpression") || memberKeyAt(state, value) !== "Promise") return false;
   const object = identity(state, value.object, environment);
   return typeof object === "string" && GLOBAL_OBJECTS.includes(object);
 }
@@ -261,7 +262,7 @@ function walkNewFunction(
   node: NodeOf<"NewExpression">,
   target: Constructable,
 ): boolean | typeof UNHANDLED {
-  if (!walk(state, frame, node.arguments)) return false;
+  if (!interpretNode(state, frame, node.arguments)) return false;
   const constructing = new Set<Constructable>();
   const construct = (
     constructed: Constructable,
@@ -279,7 +280,7 @@ function walkNewFunction(
       for (const field of fields) {
         if (field.type === "StaticBlock" || field.type === "TSIndexSignature" || field.static)
           continue;
-        const key = memberKey(state, field, local);
+        const key = classMemberKey(state, field, local);
         if (field.type === "PropertyDefinition") {
           if (field.value) {
             const completion = evaluate(state, field.value, local, frame.module);

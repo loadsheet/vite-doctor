@@ -20,7 +20,6 @@ import {
   readProperties,
   returnedObject,
   stateFactory,
-  walk,
   type CollectedStore,
 } from "./store-inventory.js";
 import {
@@ -28,6 +27,7 @@ import {
   scopeNode,
   unwrapExpression,
   TYPE_AND_PARENS,
+  walk,
   type Node,
 } from "../../../core/ast.js";
 
@@ -273,7 +273,7 @@ function analyzeSetupStore(
 function thisPatchKeys(scope: ScriptScope, fn: Function): string[] {
   const keys: string[] = [];
   if (!fn.body) return keys;
-  walk(scope, fn.body, (node) => {
+  walk(fn.body, (node) => {
     if (rebindsThis(node)) return false;
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);

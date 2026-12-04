@@ -1,18 +1,22 @@
-import type { Node, NodeOf } from "../../../core/ast.js";
+import {
+  importedName,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import {
   createRule,
   h3ExportName,
-  importedName,
   isH3HandlerFile,
   isNitroServerFile,
-  propertyKey,
+  optionKey,
   report,
   resolveVariable,
   scopeNode,
   soleDefinition,
   sourceForNode,
-  unwrap,
   type FunctionNode,
 } from "./shared.js";
 
@@ -86,7 +90,7 @@ export const noGuardAfterValidation = createRule({
     ]);
 
     const leadingGuard = (handler: Node | undefined): LeadingGuard | null => {
-      const fn = unwrap(handler);
+      const fn = unwrapExpression(handler, TYPE_PARENS_CHAIN);
       if (fn?.type !== "ArrowFunctionExpression" && fn?.type !== "FunctionExpression") return null;
       const event = fn.params.at(0);
       if (event?.type !== "Identifier" || fn.body?.type !== "BlockStatement") return null;
@@ -98,7 +102,7 @@ export const noGuardAfterValidation = createRule({
             ? first.declarations[0].init
             : null;
       if (expression?.type !== "AwaitExpression") return null;
-      const call = unwrap(expression.argument);
+      const call = unwrapExpression(expression.argument, TYPE_PARENS_CHAIN);
       if (
         call.type !== "CallExpression" ||
         call.callee.type !== "Identifier" ||
@@ -112,7 +116,7 @@ export const noGuardAfterValidation = createRule({
     };
 
     const validatedParts = (options: NodeOf<"ObjectExpression">, eager: Set<string>): string[] => {
-      const validate = unwrap(property(options, "validate"));
+      const validate = unwrapExpression(property(options, "validate"), TYPE_PARENS_CHAIN);
       if (validate?.type !== "ObjectExpression") return [];
       return [...eager].filter((key) => {
         const value = property(validate, key);
@@ -121,7 +125,7 @@ export const noGuardAfterValidation = createRule({
     };
 
     const nullish = (expression: Node): boolean => {
-      const value = unwrap(expression);
+      const value = unwrapExpression(expression, TYPE_PARENS_CHAIN);
       return (
         (value.type === "Literal" && value.value === null) ||
         (value.type === "Identifier" &&
@@ -132,7 +136,7 @@ export const noGuardAfterValidation = createRule({
     };
 
     const mayHaveMiddleware = (options: NodeOf<"ObjectExpression">): boolean => {
-      const middleware = unwrap(property(options, "middleware"));
+      const middleware = unwrapExpression(property(options, "middleware"), TYPE_PARENS_CHAIN);
       return (
         options.properties.some(unknownProperty) ||
         (middleware !== undefined &&
@@ -143,7 +147,7 @@ export const noGuardAfterValidation = createRule({
 
     const check = (options: NodeOf<"ObjectExpression">, parts: string[], method?: string) => {
       if (!parts.length || mayHaveMiddleware(options)) return;
-      const guard = leadingGuard(unwrap(property(options, "handler")));
+      const guard = leadingGuard(unwrapExpression(property(options, "handler"), TYPE_PARENS_CHAIN));
       if (!guard) return;
       const { handler, event, call } = guard;
       const name = guard.callee.name;
@@ -174,7 +178,7 @@ export const noGuardAfterValidation = createRule({
 
     return {
       CallExpression(node) {
-        const options = unwrap(node.arguments.at(0));
+        const options = unwrapExpression(node.arguments.at(0), TYPE_PARENS_CHAIN);
         if (options?.type !== "ObjectExpression") return;
         if (h3ExportName(ctx, node.callee) === "defineValidatedHandler") {
           check(options, validatedParts(options, h3EagerParts));
@@ -188,7 +192,7 @@ export const noGuardAfterValidation = createRule({
         }
         if (mayHaveMiddleware(options)) return;
         for (const key of endpointMethods) {
-          const operation = unwrap(property(options, key));
+          const operation = unwrapExpression(property(options, key), TYPE_PARENS_CHAIN);
           if (operation?.type !== "ObjectExpression") continue;
           check(
             operation,
@@ -205,14 +209,16 @@ function property(object: NodeOf<"ObjectExpression">, name: string): Node | unde
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const item = object.properties[index];
     if (unknownProperty(item)) return undefined;
-    if (item.type === "Property" && propertyKey(item) === name)
+    if (item.type === "Property" && optionKey(item) === name)
       return item.kind === "init" ? item.value : undefined;
   }
   return undefined;
 }
 
 function unknownProperty(property: ObjectProperty): boolean {
-  return property.type === "SpreadElement" || (property.computed && propertyKey(property) === null);
+  return (
+    property.type === "SpreadElement" || (property.computed && optionKey(property) === undefined)
+  );
 }
 
 // h3-route-tools' Nuxt module auto-imports defineEndpoint into server files.

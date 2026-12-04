@@ -1,14 +1,13 @@
-import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
-import { nearestFunction } from "./_errors-helpers.js";
 import {
-  createRule,
-  handlerFor,
-  isH3HandlerFile,
-  propertyKey,
-  report,
-  unwrapAwaited,
-  type FunctionNode,
-} from "./shared.js";
+  parentOf,
+  propertyName,
+  TYPE_PARENS_CHAIN_AWAIT,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
+import { nearestFunction } from "./_errors-helpers.js";
+import { createRule, handlerFor, isH3HandlerFile, report, type FunctionNode } from "./shared.js";
 
 const ruleId = "h3/errors/no-throw-plain-object";
 const statusKeys = new Set(["status", "statusCode"]);
@@ -38,16 +37,16 @@ export const noThrowPlainObject = createRule({
     if (!isH3HandlerFile(ctx)) return;
     return {
       ThrowStatement(node) {
-        const thrown = unwrapAwaited(node.argument);
+        const thrown = unwrapExpression(node.argument, TYPE_PARENS_CHAIN_AWAIT);
         if (thrown.type !== "ObjectExpression") return;
         const status = thrown.properties.find((property) =>
-          statusKeys.has(propertyKey(property) ?? ""),
+          statusKeys.has(propertyName(property) ?? ""),
         );
         if (status?.type !== "Property") return;
         const handler = nearestFunction(node);
         if (!handler || !handlerFor(ctx, handler)?.native) return;
         if (caughtBefore(node, handler)) return;
-        const value = unwrapAwaited(status.value);
+        const value = unwrapExpression(status.value, TYPE_PARENS_CHAIN_AWAIT);
         const code =
           value.type === "Literal" && typeof value.value === "number" ? value.value : "status";
         report(
@@ -82,7 +81,7 @@ function caughtBefore(node: Node, handler: FunctionNode): boolean {
 function onlyRethrows(clause: NodeOf<"CatchClause">): boolean {
   const [statement] = clause.body.body;
   if (clause.body.body.length !== 1 || statement.type !== "ThrowStatement") return false;
-  const thrown = unwrapAwaited(statement.argument);
+  const thrown = unwrapExpression(statement.argument, TYPE_PARENS_CHAIN_AWAIT);
   return (
     clause.param?.type === "Identifier" &&
     thrown.type === "Identifier" &&

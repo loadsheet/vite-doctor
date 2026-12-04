@@ -499,7 +499,7 @@ function listenerKey(event: string, modifiers: string[]): string {
   );
 }
 
-function capitalize(name: string): string {
+export function capitalize(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 

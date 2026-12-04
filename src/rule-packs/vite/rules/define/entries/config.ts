@@ -103,7 +103,7 @@ function entriesReadNode(state: EntriesState, node: Node): ConfigAlternative[] {
 
 function entriesReadMember(state: EntriesState, node: MemberExpression): ConfigAlternative[] {
   const key = entriesMemberKey(state, node);
-  if (key === null) return entriesEmpty();
+  if (key === undefined) return entriesEmpty();
   return entriesProjectMember(state, node, key, node.object);
 }
 
@@ -235,10 +235,10 @@ function entriesBindObjectPattern(
       continue;
     }
     const key = entriesKeyOf(state, property);
-    if (key !== null) consumed.add(key);
+    if (key !== undefined) consumed.add(key);
     else unknownConsumed = true;
     const match =
-      value?.type === "ObjectExpression"
+      key !== undefined && value?.type === "ObjectExpression"
         ? entriesReadOptions(state, value).findLast(
             (item): item is ObjectProperty =>
               item.type === "Property" && entriesKeyOf(state, item) === key,
@@ -403,7 +403,7 @@ function entriesReadDefineProperties(state: EntriesState, values: ObjectExpressi
   for (const property of entriesReadOptions(state, values)) {
     if (property.type !== "Property") continue;
     const key = entriesKeyOf(state, property);
-    if (key !== null) properties.set(key, property);
+    if (key !== undefined) properties.set(key, property);
   }
   for (const [key, property] of properties) {
     for (const value of entriesPropertyValues(state, property, values)) {

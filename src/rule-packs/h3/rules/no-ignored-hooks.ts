@@ -1,4 +1,4 @@
-import type { Node } from "../../../core/ast.js";
+import { propertyName, TYPE_PARENS_CHAIN, unwrapExpression, type Node } from "../../../core/ast.js";
 import { createRule } from "../../../core/index.js";
 import {
   appClasses,
@@ -6,9 +6,7 @@ import {
   canUseNativeH3,
   h3ExportName,
   isH3HandlerFile,
-  propertyKey,
   report,
-  unwrap,
 } from "./shared.js";
 
 const ruleId = "h3/migration/no-ignored-hooks";
@@ -61,10 +59,10 @@ export const noIgnoredHooks = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     const check = (options: Node | undefined, hooks: Record<string, [string, string]>) => {
-      const object = unwrap(options);
+      const object = unwrapExpression(options, TYPE_PARENS_CHAIN);
       if (object?.type !== "ObjectExpression") return;
       for (const property of object.properties) {
-        const key = propertyKey(property);
+        const key = propertyName(property);
         const hook = key && Object.hasOwn(hooks, key) ? hooks[key] : undefined;
         if (hook) report(ctx, property, ruleId, "error", "migration", hook[0], hook[1]);
       }

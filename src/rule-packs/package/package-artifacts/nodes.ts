@@ -71,14 +71,6 @@ export function childNodes(node: Node): Node[] {
   return children;
 }
 
-export function walk(root: Node, enter: (node: Node) => boolean | void): void {
-  treeHas(
-    root,
-    () => false,
-    (node) => enter(node) !== false,
-  );
-}
-
 /**
  * Whether `test` holds for `root` or a node below it, searched in `walk` order. `enter` returning
  * false skips the children of that node.

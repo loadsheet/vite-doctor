@@ -108,6 +108,16 @@ export default defineEventHandler(async (event) => {
   return { html: '' }
 })`,
   ],
+  [
+    "writeFile()",
+    `import { writeFile } from 'node:fs/promises'
+async function persist<T>(value: T) { await writeFile('/tmp/render.html', String(value)) }
+export default defineEventHandler(async (event) => {
+  const { name } = await readBody(event)
+  await (persist<string>)(name)
+  return { html: '' }
+})`,
+  ],
 ])("reports a POST whose handler writes with %s as a proven write", async (label, handler) => {
   expect(
     await findings({

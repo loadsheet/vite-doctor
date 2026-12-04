@@ -5,9 +5,9 @@ import {
   type TemplateAttributeNode,
   type TemplateDirectiveNode,
 } from "../../../core/index.js";
-import { isFixturePath, isServerSidePath, staticString } from "./shared.js";
+import { isFixturePath, isServerSidePath } from "./shared.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isNodeOf, parentOf, type Node } from "../../../core/ast.js";
+import { isNodeOf, parentOf, staticString, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 import { isRecord } from "../../../core/internal/utils.js";
 
 export const noPublicSrcImport = createRule({
@@ -80,7 +80,10 @@ export const noSrcAbsolutePublicUrl = createRule({
         directive(node, element) {
           if (node.name !== "bind" || !node.arg?.isStatic || !node.exp) return;
           if (!isAssetAttribute(element.tag, node.arg.content)) return;
-          const value = staticString(ctx.helpers.parseTemplateExpression(node.exp));
+          const value = staticString(
+            ctx.helpers.parseTemplateExpression(node.exp),
+            TYPE_AND_PARENS,
+          );
           if (value?.startsWith("/src/")) report(node, value);
         },
       },
@@ -137,7 +140,7 @@ export const noDynamicNewUrl = createRule({
         if (!second || !ctx.file.text.slice(second.start, second.end).endsWith("import.meta.url"))
           return;
         if (
-          staticString(first) !== null ||
+          staticString(first, TYPE_AND_PARENS) !== undefined ||
           isAssetUrlTemplate(first) ||
           isConfiguredAliasTemplate(first, ctx.project.inventory?.vite)
         )

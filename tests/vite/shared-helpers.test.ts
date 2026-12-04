@@ -1,13 +1,6 @@
 import { parseSync } from "oxc-parser";
 import { describe, expect, test } from "vite-plus/test";
-import {
-  bindsName,
-  exportName,
-  memberName,
-  memberPath,
-  propertyName,
-  staticString,
-} from "../../src/rule-packs/vite/rules/shared.ts";
+import { bindsName, memberPath } from "../../src/rule-packs/vite/rules/shared.ts";
 
 // The value of `const value = <source>;`, parsed with parentheses kept.
 function expression(source: string) {
@@ -22,42 +15,7 @@ function pattern(source: string) {
   return statement.declarations[0]!.id;
 }
 
-describe("staticString", () => {
-  test.each([
-    ['"a"', "a"],
-    ["('a')", "a"],
-    ['"a" as const', "a"],
-    ['"a" satisfies string', "a"],
-    ["<string>'a'", "a"],
-    ["(('a' as const))", "a"],
-    ["`a`", "a"],
-    ["`a${b}`", null],
-    ["1", null],
-    ["a", null],
-    ["a?.b", null],
-    ["f()", null],
-  ])("%s", (source, expected) => {
-    expect(staticString(expression(source))).toBe(expected);
-  });
-
-  test("reads no value from a missing node", () => {
-    expect(staticString(undefined)).toBe(null);
-  });
-});
-
 describe("member names", () => {
-  test.each([
-    ["a.b", "b"],
-    ['a["b"]', "b"],
-    ["a[`b`]", "b"],
-    ['a[("b" as const)]', "b"],
-    ["a?.b", null],
-    ["a[0]", null],
-    ["a[b]", null],
-  ])("memberName(%s)", (source, expected) => {
-    expect(memberName(expression(source))).toBe(expected);
-  });
-
   test.each([
     ["a.b.c", "a.b.c"],
     ['a["b"].c', "a.b.c"],
@@ -69,32 +27,6 @@ describe("member names", () => {
     ["f().c", null],
   ])("memberPath(%s)", (source, expected) => {
     expect(memberPath(expression(source))).toBe(expected);
-  });
-});
-
-describe("property and export names", () => {
-  test.each([
-    ["({ a: 1 })", "a"],
-    ['({ "a": 1 })', "a"],
-    ["({ 1: 1 })", "1"],
-    ["({ [`a`]: 1 })", null],
-  ])("propertyName(%s)", (source, expected) => {
-    const object = expression(source);
-    const unwrapped = object.type === "ParenthesizedExpression" ? object.expression : object;
-    if (unwrapped.type !== "ObjectExpression") throw new Error("expected an object");
-    const property = unwrapped.properties[0]!;
-    if (property.type !== "Property") throw new Error("expected a property");
-    expect(propertyName(property.key)).toBe(expected);
-  });
-
-  test.each([
-    ["export { a }", "a"],
-    ['export { a as "b c" }', "b c"],
-    ["export { a as default }", "default"],
-  ])("exportName(%s)", (source, expected) => {
-    const [statement] = parseSync("input.ts", `const a = 1; ${source};`).program.body.slice(1);
-    if (statement?.type !== "ExportNamedDeclaration") throw new Error("expected an export");
-    expect(exportName(statement.specifiers[0]!.exported)).toBe(expected);
   });
 });
 

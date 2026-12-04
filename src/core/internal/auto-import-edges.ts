@@ -693,7 +693,7 @@ function matchesAppTransform(
   return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
 }
 
-function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {
+export function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {
   try {
     return new RegExp(pattern.source, pattern.flags).test(file);
   } catch {

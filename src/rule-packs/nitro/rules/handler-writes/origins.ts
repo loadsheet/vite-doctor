@@ -1,5 +1,10 @@
-import type { FunctionNode, Node } from "../../../../core/ast.js";
-import { staticString, unwrap } from "./syntax.js";
+import {
+  staticString,
+  unwrapExpression,
+  type FunctionNode,
+  type Node,
+} from "../../../../core/ast.js";
+import { HANDLER_WRAPPERS } from "./syntax.js";
 
 // What a value is, as far as the handler's effects go. `data` is request input or a value the
 // handler built; methods on it change nothing outside the request. Storage, database and file
@@ -73,8 +78,8 @@ export function sqlKind(node: Node | null | undefined): StatementKind {
 }
 
 function sqlText(input: Node | null | undefined): string | undefined {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, HANDLER_WRAPPERS);
   if (node?.type === "TemplateLiteral")
     return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("?");
-  return staticString(node);
+  return staticString(node, HANDLER_WRAPPERS);
 }

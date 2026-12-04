@@ -7,7 +7,7 @@ import { envTypeProjects } from "./env-type-projects.js";
 import {
   isNode,
   patternNames,
-  staticString as coreStaticString,
+  propertyKeyOrIndex,
   unwrapExpression,
   TYPE_AND_PARENS,
   type FunctionNode,
@@ -108,32 +108,6 @@ export function isLikelySsrFile(path: string): boolean {
   return /(?:^|\/)(entry-server|server|ssr|renderer)\.[cm]?[jt]sx?$/.test(path);
 }
 
-/** Core `staticString` through types and parentheses; the vite pack's callers test for `null`. */
-export function staticString(node: Node | null | undefined): string | null {
-  return coreStaticString(node, TYPE_AND_PARENS) ?? null;
-}
-
-/**
- * The name a property key spells. Kept local: unlike core `propertyKey` it takes the key alone and
- * also names private (`#a`) and numeric (`1`) keys.
- */
-export function propertyName(node: Node | null | undefined): string | null {
-  if (!node) return null;
-  if (node.type === "Identifier" || node.type === "PrivateIdentifier") return node.name;
-  if (node.type === "Literal" && (typeof node.value === "string" || typeof node.value === "number"))
-    return String(node.value);
-  return null;
-}
-
-/**
- * The static property name of `a.b` or `a["b"]`. Kept local: unlike core `memberName` it names
- * `a.#b` and unwraps types and parentheses around a computed key.
- */
-export function memberName(node: Node): string | null {
-  if (node.type !== "MemberExpression") return null;
-  return node.computed ? staticString(node.property) : propertyName(node.property);
-}
-
 export function memberPath(input: unknown): string | null {
   if (!isNode(input)) return null;
   const node = unwrapExpression(input, TYPE_AND_PARENS);
@@ -141,18 +115,8 @@ export function memberPath(input: unknown): string | null {
   if (node.type === "MetaProperty") return `${node.meta.name}.${node.property.name}`;
   if (node.type !== "MemberExpression") return null;
   const object = memberPath(node.object);
-  const key = unwrapExpression(node.property, TYPE_AND_PARENS);
-  const property = node.computed && key.type !== "Literal" ? staticString(key) : propertyName(key);
+  const property = propertyKeyOrIndex(node.property, node.computed, TYPE_AND_PARENS);
   return object && property ? `${object}.${property}` : null;
-}
-
-/**
- * The name an identifier or string literal spells: `a` in `{ a }` and in `{ "a" as b }`, and the
- * key of `{ a: 1 }` or `{ "a": 1 }`.
- */
-export function exportName(node: Node | null | undefined): string | null {
-  if (node?.type === "Identifier") return node.name;
-  return node?.type === "Literal" && typeof node.value === "string" ? node.value : null;
 }
 
 export function isIdentifierNamed(node: Node, name: string): boolean {

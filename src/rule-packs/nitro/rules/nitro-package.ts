@@ -19,6 +19,7 @@ import { isRecord } from "../../../core/internal/utils.js";
 import {
   scopeProgram,
   memberName,
+  moduleExportName,
   propertyKey,
   propertyName,
   scopeNode,
@@ -34,7 +35,6 @@ import type {
   Expression,
   ImportDeclaration,
   ImportDeclarationSpecifier,
-  ModuleExportName,
 } from "oxc-parser";
 
 export interface PackageManifest {
@@ -511,11 +511,6 @@ function moduleExports(ctx: RuleContext, file: string, depth: number): ModuleExp
     for (const name of nested.starSources) starSources.add(name);
   }
   return { names, starSources };
-}
-
-/** The name an import or export specifier spells: `a` or `"a"`. */
-export function moduleExportName(name: ModuleExportName): string {
-  return name.type === "Literal" ? name.value : name.name;
 }
 
 // Unlike require-default-handler's copy, destructured `export const { a } = x` names are skipped.

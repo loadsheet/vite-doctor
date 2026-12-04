@@ -9,8 +9,11 @@ import type {
 import {
   scopeProgram,
   isNode,
+  memberName,
   propertyKey,
   scopeNode,
+  staticString,
+  unwrapExpression,
   type Node,
   type NodeOf,
   type FunctionNode,
@@ -63,13 +66,10 @@ import { hasServerFiles, staticServerOptions } from "./routes.js";
 import {
   describe,
   globalName,
-  importedName,
+  importedExport,
   importSource,
-  memberName,
-  staticKey,
-  staticString,
-  unwrap,
-  unwrapSync,
+  HANDLER_SYNC_WRAPPERS,
+  HANDLER_WRAPPERS,
 } from "./syntax.js";
 
 export type FileWrites =
@@ -202,7 +202,7 @@ export class HandlerWrites {
 
   /** Assigning to request data or the event is local to the request; anything else is shared. */
   private mutate(input: Node | null) {
-    const target = unwrap(input);
+    const target = unwrapExpression(input, HANDLER_WRAPPERS);
     if (target?.type === "Identifier") {
       const variable = this.variable(target);
       if (!variable || !this.isLocal(variable)) this.unknown = true;
@@ -235,7 +235,7 @@ export class HandlerWrites {
 
   private computeEffect(node: Call): Effect {
     if (node.type === "NewExpression") {
-      const callee = unwrap(node.callee);
+      const callee = unwrapExpression(node.callee, HANDLER_WRAPPERS);
       return callee.type === "Identifier" &&
         !this.variable(callee) &&
         BUILTIN_CONSTRUCTORS.has(callee.name)
@@ -247,7 +247,7 @@ export class HandlerWrites {
       if (tag.kind === "pure") return { effect: "read", origin: tag };
       return UNKNOWN_EFFECT;
     }
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, HANDLER_WRAPPERS);
     if (isFunctionNode(callee)) return localCall(callee);
     if (callee.type === "Identifier") return this.identifierCall(node, callee);
     if (callee.type === "MemberExpression") return this.memberCall(node, callee);
@@ -262,7 +262,7 @@ export class HandlerWrites {
     const def = variable.defs.at(0);
     if (def?.type === "ImportBinding") {
       const source = importSource(scopeNode(def.parent));
-      const imported = importedName(scopeNode(def.node));
+      const imported = importedExport(scopeNode(def.node));
       if (source === "ofetch" && imported && FETCHERS.has(imported)) return this.fetchCall(node);
       if (PURE_SOURCES.test(source)) return { effect: "read", origin: { kind: "pure" } };
       if (FS_SOURCES.test(source) && imported) {
@@ -308,7 +308,7 @@ export class HandlerWrites {
 
   private argumentState(input: Argument | undefined): "undefined" | "supplied" | "unknown" {
     if (!input) return "undefined";
-    const arg = unwrapSync(input);
+    const arg = unwrapExpression(input, HANDLER_SYNC_WRAPPERS);
     if (
       (arg.type === "Identifier" && arg.name === "undefined" && !this.variable(arg)) ||
       (arg.type === "UnaryExpression" && arg.operator === "void")
@@ -343,27 +343,32 @@ export class HandlerWrites {
     if (name.endsWith("Headers")) {
       if (options?.type !== "ObjectExpression") return UNKNOWN_EFFECT;
       for (const property of options.properties)
-        headers.push(property.type === "Property" ? staticKey(property) : undefined);
-    } else headers.push(staticString(options));
+        headers.push(
+          property.type === "Property"
+            ? propertyKey(property.key, property.computed, HANDLER_WRAPPERS)
+            : undefined,
+        );
+    } else headers.push(staticString(options, HANDLER_WRAPPERS));
     if (headers.some((header) => header?.toLowerCase() === "set-cookie"))
       return { effect: "write", origin: DATA, label: `${name}()` };
     return headers.includes(undefined) ? UNKNOWN_EFFECT : READ;
   }
 
   private fetchCall(node: CallExpression, name = "$fetch"): Effect {
-    const options = unwrap(node.arguments.at(1));
+    const options = unwrapExpression(node.arguments.at(1), HANDLER_WRAPPERS);
     if (options && options.type !== "ObjectExpression") return UNKNOWN_EFFECT;
     let method: string | undefined;
     for (const property of options?.properties ?? []) {
       if (property.type !== "Property" || property.computed) return UNKNOWN_EFFECT;
       if (propertyKey(property.key, false) !== "method") continue;
-      const value = staticString(property.value);
+      const value = staticString(property.value, HANDLER_WRAPPERS);
       if (value === undefined) return UNKNOWN_EFFECT;
       method = value.toUpperCase();
     }
     if (!method) {
-      const request = unwrap(node.arguments.at(0));
-      return staticString(request) !== undefined || request?.type === "TemplateLiteral"
+      const request = unwrapExpression(node.arguments.at(0), HANDLER_WRAPPERS);
+      return staticString(request, HANDLER_WRAPPERS) !== undefined ||
+        request?.type === "TemplateLiteral"
         ? READ
         : UNKNOWN_EFFECT;
     }
@@ -374,9 +379,9 @@ export class HandlerWrites {
   }
 
   private memberCall(node: CallExpression, callee: NodeOf<"MemberExpression">): Effect {
-    const property = memberName(callee);
+    const property = memberName(callee, HANDLER_WRAPPERS);
     if (property === undefined) return UNKNOWN_EFFECT;
-    const object = unwrap(callee.object);
+    const object = unwrapExpression(callee.object, HANDLER_WRAPPERS);
     if (
       object.type === "Identifier" &&
       FETCHERS.has(this.runtimeName(object) ?? "") &&
@@ -416,7 +421,7 @@ export class HandlerWrites {
   }
 
   private origin(input: Node | null | undefined): Origin {
-    const node = unwrap(input);
+    const node = unwrapExpression(input, HANDLER_WRAPPERS);
     if (!node) return UNKNOWN_ORIGIN;
     switch (node.type) {
       case "Literal":
@@ -431,7 +436,7 @@ export class HandlerWrites {
         const properties = new Map<string, Origin>();
         for (const property of node.properties) {
           if (property.type !== "Property" || property.kind !== "init") return UNKNOWN_ORIGIN;
-          const name = staticKey(property);
+          const name = propertyKey(property.key, property.computed, HANDLER_WRAPPERS);
           if (name === undefined) return UNKNOWN_ORIGIN;
           properties.set(name, property.method ? UNKNOWN_ORIGIN : this.origin(property.value));
         }
@@ -459,7 +464,7 @@ export class HandlerWrites {
   private memberOrigin(node: NodeOf<"MemberExpression">): Origin {
     const object = this.origin(node.object);
     if (object.kind === "record")
-      return object.properties?.get(memberName(node) ?? "") ?? UNKNOWN_ORIGIN;
+      return object.properties?.get(memberName(node, HANDLER_WRAPPERS) ?? "") ?? UNKNOWN_ORIGIN;
     if (
       object.kind === "event" ||
       object.kind === "storage" ||
@@ -519,7 +524,7 @@ export class HandlerWrites {
     if (!this.isLocal(variable)) {
       // Module state is shared between requests; only constant schemas and literals stay safe.
       if (def.parent.kind !== "const") return UNKNOWN_ORIGIN;
-      const init = unwrap(scopeNode(def.node.init));
+      const init = unwrapExpression(scopeNode(def.node.init), HANDLER_WRAPPERS);
       if (init?.type === "Literal") return DATA;
       const origin = this.origin(init);
       return origin.kind === "pure" ? origin : UNKNOWN_ORIGIN;
@@ -558,12 +563,12 @@ export class HandlerWrites {
     if (def.type === "FunctionName") return declaredFunction(def);
     if (def.type !== "Variable" || def.parent.kind !== "const" || def.node.id !== def.name)
       return null;
-    const init = unwrap(scopeNode(def.node.init));
+    const init = unwrapExpression(scopeNode(def.node.init), HANDLER_WRAPPERS);
     return isFunctionNode(init) ? init : null;
   }
 
   private constValue(input: Node | null | undefined): Node | null | undefined {
-    const node = unwrap(input);
+    const node = unwrapExpression(input, HANDLER_WRAPPERS);
     if (node?.type !== "Identifier") return node;
     const variable = this.variable(node);
     if (!variable) return null;
@@ -573,18 +578,18 @@ export class HandlerWrites {
       def?.type === "Variable" &&
       def.parent.kind === "const" &&
       def.node.id === def.name
-      ? unwrap(scopeNode(def.node.init))
+      ? unwrapExpression(scopeNode(def.node.init), HANDLER_WRAPPERS)
       : null;
   }
 
   private runtimeName(input: Node | undefined): string | undefined {
-    const callee = unwrap(input);
+    const callee = unwrapExpression(input, HANDLER_WRAPPERS);
     if (callee?.type !== "Identifier") return undefined;
     const variable = this.variable(callee);
     if (!variable) return this.autoImportName(callee.name, false);
     const def = variable.defs.at(0);
     if (variable.defs.length !== 1 || def?.type !== "ImportBinding") return undefined;
-    const name = importedName(scopeNode(def.node));
+    const name = importedExport(scopeNode(def.node));
     if (!name) return undefined;
     const source = importSource(scopeNode(def.parent));
     if (source === "#imports") return this.autoImportName(name, true);
@@ -657,7 +662,7 @@ function dbCall(property: string, node: CallExpression, label: string): Effect {
 
 function importOrigin(def: Extract<Definition, { type: "ImportBinding" }>): Origin {
   const source = importSource(scopeNode(def.parent));
-  const imported = importedName(scopeNode(def.node));
+  const imported = importedExport(scopeNode(def.node));
   if (PURE_SOURCES.test(source)) return { kind: "pure" };
   if (FS_SOURCES.test(source) && (imported === undefined || imported === "promises"))
     return { kind: "fs", label: def.name.name };

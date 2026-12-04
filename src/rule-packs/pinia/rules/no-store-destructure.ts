@@ -10,7 +10,7 @@ import {
   type SharedStateWrite,
 } from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
-import { declaredVariables, enclosing, isFunctionExpression } from "./shared.js";
+import { enclosing, isFunctionExpression } from "./shared.js";
 import {
   collectStores,
   findStoreCalls,
@@ -18,17 +18,18 @@ import {
   readProperties,
   storeRange,
   vueApiCall,
-  walk,
   type CollectedStore,
   type StoreCall,
   type StoreCollection,
   type StoreKey,
 } from "./store-inventory.js";
 import {
+  declaredVariables,
   propertyKeyOrIndex,
   scopeNode,
   unwrapExpression,
   TYPE_AND_PARENS,
+  walk,
   type Node,
 } from "../../../core/ast.js";
 
@@ -228,9 +229,8 @@ async function stableObjectKeys(
         recordWholeWrite(external, write);
       if (!entry.value.body) continue;
       const parents = new WeakMap<Node, Node>();
-      walk(scope, entry.value.body, (node, ancestors) => {
+      walk(entry.value.body, (node, parent) => {
         if (rebindsThis(node)) return false;
-        const parent = ancestors.at(-1);
         if (parent) parents.set(node, parent);
         if (node.type === "ThisExpression")
           recordReplacement(external, node, (child) => parents.get(child));

@@ -5,7 +5,14 @@ import { isTypeAssertion, parameterType, report } from "./shared.js";
 
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import { createTypeAliasResolver } from "./type-aliases.js";
-import { isNode, parentOf, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  isNode,
+  parentOf,
+  propertyKeyOrIndex,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-object-parameters";
 type LocalEvidence = ReturnType<typeof createLocalEvidence>;
@@ -125,10 +132,12 @@ function usedOnlyAsAnyObject(fn: FunctionLike, parameter: Node, evidence: LocalE
     }
   };
   visit(fn.body);
-  return uses.length > 0 && uses.every((use) => isAnyObjectUse(unwrap(use), binding, evidence));
+  return (
+    uses.length > 0 && uses.every((use) => isAnyObjectUse(outermostWrapper(use), binding, evidence))
+  );
 }
 
-function unwrap(node: Node): Node {
+function outermostWrapper(node: Node): Node {
   let parent = parentOf(node);
   while (parent?.type === "TSNonNullExpression" || parent?.type === "ParenthesizedExpression") {
     node = parent;
@@ -156,12 +165,17 @@ function isAnyObjectUse(
   if (parent?.type === "BinaryExpression")
     return parent.operator === "in" && parent.right === current;
   if (parent?.type === "MemberExpression" && parent.object === current) {
-    const outer = parentOf(unwrap(parent));
+    const outer = parentOf(outermostWrapper(parent));
     return (
       !mutableAlias &&
       !evidence.written(parent) &&
       !(outer?.type === "UnaryExpression" && outer.operator === "delete") &&
-      keyIsGuarded(parent, memberKey(parent), binding, evidence)
+      keyIsGuarded(
+        parent,
+        propertyKeyOrIndex(parent.property, parent.computed, TYPE_PARENS_CHAIN),
+        binding,
+        evidence,
+      )
     );
   }
   if (isTypeAssertion(parent) && parent.expression === current)
@@ -199,12 +213,6 @@ function isAnyObjectUse(
   return ["Map", "WeakMap"].includes(collection ?? "")
     ? method !== "add"
     : ["Set", "WeakSet"].includes(collection ?? "") && ["has", "delete", "add"].includes(method);
-}
-
-// Not memberName: a computed key goes through literalKey (sees through `!`, `satisfies`; numbers count).
-function memberKey(node: NodeOf<"MemberExpression">): string | undefined {
-  if (!node.computed && node.property.type === "Identifier") return node.property.name;
-  return node.computed ? literalKey(node.property) : undefined;
 }
 
 function literalKey(node: Node | null | undefined): string | undefined {
@@ -279,7 +287,7 @@ function isOpaqueAlias(binding: NodeOf<"Identifier">, evidence: LocalEvidence): 
 
   return references.every((reference) => {
     if (reference === write) return true;
-    const use = unwrap(reference);
+    const use = outermostWrapper(reference);
     const parent = parentOf(use);
     if (parent?.type === "UnaryExpression" && ["typeof", "!"].includes(parent.operator))
       return true;
@@ -290,12 +298,12 @@ function isOpaqueAlias(binding: NodeOf<"Identifier">, evidence: LocalEvidence): 
     if (
       parent?.type === "ConditionalExpression" &&
       parent.test !== use &&
-      parentOf(unwrap(parent))?.type === "ReturnStatement"
+      parentOf(outermostWrapper(parent))?.type === "ReturnStatement"
     )
       return true;
     if (isAnyObjectUse(use, binding, evidence, !!write)) return true;
     if (parent?.type !== "TSAsExpression") return false;
-    const member = parentOf(unwrap(parent));
+    const member = parentOf(outermostWrapper(parent));
     return (!write || member === assigned) && isGuardedProjection(member, binding, evidence);
   });
 }

@@ -1,18 +1,16 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import {
-  isFunction,
-  isIdentifierNamed,
-  isViteConfigFile,
-  memberName,
-  propertyName,
-  staticString,
-} from "./shared.js";
+import { isFunction, isIdentifierNamed, isViteConfigFile } from "./shared.js";
 import {
   isNode,
   parentOf,
   unwrapExpression,
   TYPE_PARENS_CHAIN_AWAIT,
+  memberName,
+  propertyName,
+  propertyKeyOrIndex,
+  staticString,
+  TYPE_AND_PARENS,
   type FunctionNode,
   type Node,
 } from "../../../core/ast.js";
@@ -65,8 +63,8 @@ export const noConfigHookArrayEcho = createRule({
         viteCode ||= viteRequire.test(stripComments(ctx.file.text));
       },
       Property(node) {
-        const hook = keyName(node);
-        if (hook === null || !(hook in configParamIndex) || node.computed) return;
+        const hook = propertyName(node, TYPE_AND_PARENS);
+        if (hook === undefined || !(hook in configParamIndex) || node.computed) return;
         if (!isPluginObject(parentOf(node), viteCode)) return;
         const fn = hookFunction(node.value);
         if (!fn) return;
@@ -153,7 +151,7 @@ function findEchoes(fn: FunctionNode, param: string): Echo[] {
     if (node?.type !== "CallExpression") return [];
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
     if (callee.type !== "MemberExpression") return [];
-    const method = memberName(callee);
+    const method = memberName(callee, TYPE_AND_PARENS);
     if (
       method === "from" &&
       isIdentifierNamed(unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT), "Array")
@@ -210,8 +208,8 @@ function findEchoes(fn: FunctionNode, param: string): Echo[] {
             visitValue(property.argument, path);
           continue;
         }
-        const key = keyName(property);
-        if (key === null || property.kind !== "init") continue;
+        const key = propertyKeyOrIndex(property.key, property.computed, TYPE_AND_PARENS);
+        if (key === undefined || property.kind !== "init") continue;
         visitValue(property.value, [...path, key]);
       }
       return;
@@ -252,11 +250,14 @@ function helperEchoesParam(helper: FunctionNode, index: number): boolean {
       const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
       if (callee.type !== "MemberExpression") return false;
       if (
-        memberName(callee) === "from" &&
+        memberName(callee, TYPE_AND_PARENS) === "from" &&
         isIdentifierNamed(unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT), "Array")
       )
         return spreadsParam(node.arguments.at(0));
-      return memberName(callee) === "concat" && [callee.object, ...node.arguments].some(isParam);
+      return (
+        memberName(callee, TYPE_AND_PARENS) === "concat" &&
+        [callee.object, ...node.arguments].some(isParam)
+      );
     }
     if (node?.type !== "ArrayExpression") return false;
     return node.elements.some(
@@ -298,15 +299,22 @@ function localFunction(from: Node, name: string): FunctionNode | undefined {
 function isPluginObject(node: Node | undefined, viteCode: boolean): boolean {
   if (node?.type !== "ObjectExpression") return false;
   const properties = node.properties;
-  const nameProperty = properties.find((property) => keyName(property) === "name");
-  const name = nameProperty?.type === "Property" ? staticString(nameProperty.value) : null;
+  const nameProperty = properties.find(
+    (property) => propertyName(property, TYPE_AND_PARENS) === "name",
+  );
+  const name =
+    nameProperty?.type === "Property"
+      ? staticString(nameProperty.value, TYPE_AND_PARENS)
+      : undefined;
   const keys = new Set(
-    properties.map((property) => keyName(property)).filter((key): key is string => key !== null),
+    properties
+      .map((property) => propertyName(property, TYPE_AND_PARENS))
+      .filter((key) => key !== undefined),
   );
   return properties.some((property) => {
-    const key = keyName(property);
+    const key = propertyName(property, TYPE_AND_PARENS);
     return (
-      key !== null &&
+      key !== undefined &&
       (pluginKeys.has(key) ||
         (viteCode && genericPluginKeys.has(key)) ||
         ((keys.has("config") || keys.has("configEnvironment")) &&
@@ -322,7 +330,9 @@ function hookFunction(input: Node): FunctionNode | undefined {
   const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
   if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") return node;
   if (node.type !== "ObjectExpression") return undefined;
-  const handler = node.properties.find((property) => keyName(property) === "handler");
+  const handler = node.properties.find(
+    (property) => propertyName(property, TYPE_AND_PARENS) === "handler",
+  );
   const value = unwrapExpression(
     handler?.type === "Property" ? handler.value : undefined,
     TYPE_PARENS_CHAIN_AWAIT,
@@ -336,17 +346,12 @@ function memberKeys(input: Node): { root: string; keys: string[] } | null {
   const keys: string[] = [];
   let node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
   while (node.type === "MemberExpression") {
-    const key = memberName(node);
-    if (key === null) return null;
+    const key = propertyKeyOrIndex(node.property, node.computed, TYPE_AND_PARENS);
+    if (key === undefined) return null;
     keys.unshift(key);
     node = unwrapExpression(node.object, TYPE_PARENS_CHAIN_AWAIT);
   }
   return node.type === "Identifier" ? { root: node.name, keys } : null;
-}
-
-function keyName(property: Node): string | null {
-  if (property.type !== "Property") return null;
-  return property.computed ? staticString(property.key) : propertyName(property.key);
 }
 
 function unwrapFallback(input: Node): Node {

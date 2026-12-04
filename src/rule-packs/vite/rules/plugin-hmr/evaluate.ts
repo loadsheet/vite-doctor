@@ -1,5 +1,5 @@
 import { isNode, isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
-import { walk } from "./control-flow.js";
+import { interpretNode } from "./control-flow.js";
 import { adoptPromise } from "./promises.js";
 import { isFunctionNode, unwrapResourceExpression, walkEvaluation } from "./scope.js";
 import type { Completion, Environment, EvaluationFrame, InterpreterState, Value } from "./state.js";
@@ -18,14 +18,14 @@ import {
   identity,
   keyValue,
   type LiteralValue,
-  propertyKey,
+  memberKeyAt,
 } from "./values.js";
 
 /** Thrown inside `bindResource` when evaluating a default value or a getter throws. */
 class AbruptBinding extends Error {}
 
 /** The value of a literal node, `undefined` for any other node. */
-function literalValue(node: Value): LiteralValue {
+function literalOfValue(node: Value): LiteralValue {
   return isNodeOf(node, "Literal") ? node.value : undefined;
 }
 
@@ -94,7 +94,7 @@ export function bindResource(
           const entries = new Map<string, Value>();
           for (const item of argument.properties) {
             if (item.type === "SpreadElement") continue;
-            const key = item.computed ? literalValue(item.key) : keyValue(item.key);
+            const key = item.computed ? literalOfValue(item.key) : keyValue(item.key);
             if (key !== undefined && !excluded.has(String(key)))
               entries.set(String(key), read(argument, String(key)));
           }
@@ -104,7 +104,7 @@ export function bindResource(
           bind(property.argument, rest);
         } else {
           const key = property.computed
-            ? literalValue(identity(state, property.key, local))
+            ? literalOfValue(identity(state, property.key, local))
             : keyValue(property.key);
           if (key === undefined) {
             unknownExclusion = true;
@@ -156,7 +156,7 @@ export function inspect(
     target = state.lexicalEnvironments.has(value) ? value : (state.callbacks.get(value) ?? value);
   }
   if (isNodeOf(target, "MemberExpression")) {
-    const method = propertyKey(state, target);
+    const method = memberKeyAt(state, target);
     if (method === "call" || method === "apply") {
       const forwarded = identity(state, args[1], environment);
       if (
@@ -202,7 +202,7 @@ export function inspect(
   if (
     isNodeOf(target, "CallExpression") &&
     isNodeOf(target.callee, "MemberExpression") &&
-    propertyKey(state, target.callee) === "bind" &&
+    memberKeyAt(state, target.callee) === "bind" &&
     !state.visited.has(target)
   ) {
     return inspectBoundCall(state, target, target.callee.object, args, environment, module);
@@ -333,7 +333,7 @@ export function evaluate(
   walkEvaluation(root, (node) => {
     if (node.type === "FunctionDeclaration" && node.id) state.callbacks.set(node.id, node);
   });
-  if (walk(state, frame, root)) {
+  if (interpretNode(state, frame, root)) {
     frame.normal = true;
     frame.returns.push(
       root.type === "BlockStatement" || root.type === "Program"

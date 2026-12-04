@@ -1,7 +1,7 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { memberPath, staticString } from "./shared.js";
-import { unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
+import { memberPath } from "./shared.js";
+import { unwrapExpression, TYPE_AND_PARENS, staticString, type Node } from "../../../core/ast.js";
 
 export const requireStaticGlobPattern = createRule({
   meta: {
@@ -49,5 +49,5 @@ export const requireStaticGlobPattern = createRule({
 });
 
 function isLiteralPattern(node: Node | undefined): boolean {
-  return staticString(node) !== null;
+  return staticString(node, TYPE_AND_PARENS) !== undefined;
 }

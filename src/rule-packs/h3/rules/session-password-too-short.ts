@@ -1,16 +1,20 @@
-import type { Node, NodeOf } from "../../../core/ast.js";
+import {
+  TYPE_PARENS_CHAIN_AWAIT,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import { staticValue } from "./_errors-helpers.js";
 import {
   createRule,
   h3ExportName,
   isH3HandlerFile,
-  propertyKey,
+  optionKey,
   report,
   resolveVariable,
   scopeNode,
   soleDefinition,
-  unwrapAwaited,
 } from "./shared.js";
 
 const ruleId = "h3/security/session-password-too-short";
@@ -42,16 +46,16 @@ export const sessionPasswordTooShort = createRule({
       CallExpression(node) {
         const name = h3ExportName(ctx, node.callee);
         if (!name || !sessionUtils.has(name)) return;
-        const argument = unwrapAwaited(node.arguments.at(1));
+        const argument = unwrapExpression(node.arguments.at(1), TYPE_PARENS_CHAIN_AWAIT);
         const alias = argument?.type === "Identifier" ? argument : undefined;
         const config = alias ? constObject(ctx, alias) : argument;
         if (config?.type !== "ObjectExpression") return;
         let password: Node | undefined;
         let cookie: Node | undefined;
         for (const property of config.properties) {
-          const key = propertyKey(property);
+          const key = optionKey(property);
           // A spread may carry its own password, and `seal` options can lower the minimum length.
-          if (property.type !== "Property" || !key || key === "seal") return;
+          if (property.type !== "Property" || key === undefined || key === "seal") return;
           if (key === "password") password = property.value;
           if (key === "cookie") cookie = property.value;
         }
@@ -88,6 +92,6 @@ function constObject(
   )
     return null;
   const init = definition.node.init;
-  const value = init && unwrapAwaited(scopeNode<Node>(init));
+  const value = init && unwrapExpression(scopeNode<Node>(init), TYPE_PARENS_CHAIN_AWAIT);
   return value?.type === "ObjectExpression" ? value : null;
 }

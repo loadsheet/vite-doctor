@@ -184,6 +184,8 @@ test.each([
 
 test.each([
   ["import { z } from 'zod'", "", "z.object({ page: z.string() }).parse(INPUT)", true],
+  ["import z from 'zod'", "", "z.object({}).parse(INPUT)", true],
+  ["import z from 'zod'", "", "z.parse(z.object({}), INPUT)", true],
   [
     "import * as z from 'zod'",
     "const filter = z.object({ page: z.string() }).strict()",
