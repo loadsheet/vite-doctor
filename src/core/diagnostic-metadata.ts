@@ -145,9 +145,10 @@ export const workspaceDiagnosticMetadata = [
   {
     code: "DOC0009",
     title: "Review repeated token sequences",
-    description: "Two or more source files contain a matching normalized token window.",
-    why: "Doctor hashes windows of 30 tokens at 10-token intervals after normalizing numeric values. A shared hash identifies a possible clone across files. This heuristic does not establish equivalent behavior or require the entire files to match.",
-    fix: "Compare the primary file with the related files. Extract shared behavior when the copies should evolve together. Keep independent implementations when their duplication is intentional and configure a scoped suppression if needed.",
+    description:
+      "Two or more source files contain a matching normalized token sequence, reported with its line range in each file.",
+    why: "Doctor hashes windows of 30 tokens at 10-token intervals after normalizing numeric values, then merges adjacent windows that match in the same files into one range. A shared hash identifies a possible clone across files. A function that the TypeScript Rule `typescript/strict/no-cloned-functions` already reports as a copy is left out, so that Diagnostic names the copy to keep. This heuristic does not establish equivalent behavior or require the entire files to match.",
+    fix: "Compare the range in the primary file with the ranges in the related files. Extract shared behavior when the copies should evolve together. Keep independent implementations when their duplication is intentional and configure a scoped suppression if needed.",
     ruleId: "workspace/duplication/exact-clone",
     severity: "info",
     category: "duplication",
@@ -155,10 +156,11 @@ export const workspaceDiagnosticMetadata = [
   },
   {
     code: "DOC0010",
-    title: "Review file-level branch complexity",
-    description: "A source file has a cyclomatic complexity score of at least 15.",
-    why: "Doctor starts the file score at one and counts branch syntax such as conditionals, loops, logical expressions, switch cases, and catch clauses. The threshold applies to the whole file, not an individual function. It is a maintenance heuristic, not a runtime performance measurement.",
-    fix: "Inspect the branches and their tests. Split independent responsibilities into smaller modules or simplify unnecessary branching while preserving behavior. Retain complex logic when it is justified, with focused tests and a scoped suppression if needed.",
+    title: "Review function branch complexity",
+    description:
+      "A function has a cyclomatic complexity score of at least 15, or the `threshold` option.",
+    why: 'Doctor starts each function\'s score at one and counts branch syntax in its body, such as conditionals, loops, logical expressions, switch cases, and catch clauses. A function nested in another counts on its own and adds nothing to the outer one. Code outside any function is not measured. The threshold is 15 unless `"workspace/health/high-cyclomatic-complexity": ["warn", { "threshold": 25 }]` raises or lowers it. It is a maintenance heuristic, not a runtime performance measurement.',
+    fix: "Inspect the branches of the function and their tests. Split independent responsibilities into smaller functions or simplify unnecessary branching while preserving behavior. Retain complex logic when it is justified, with focused tests and a scoped suppression if needed.",
     ruleId: "workspace/health/high-cyclomatic-complexity",
     severity: "warn",
     category: "health",
