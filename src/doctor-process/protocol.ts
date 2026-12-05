@@ -98,6 +98,7 @@ const BOOLEAN_OPTIONS = new Set([
   "fix",
   "unsafe-fix",
   "update-baseline",
+  "prune-baseline",
   "strict",
   "server",
   "no-server",

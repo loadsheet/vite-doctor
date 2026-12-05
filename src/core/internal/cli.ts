@@ -11,6 +11,7 @@ export function applyDoctorOptions(
   if (flags.profile) options.profile = true;
   if (flags.newOnly) options.newOnly = true;
   if (flags.updateBaseline) options.updateBaseline = true;
+  if (flags.pruneBaseline) options.pruneBaseline = true;
   const allowRaise = stringOrUndefined(flags.allowRaise);
   if (allowRaise !== undefined) options.allowRaise = commaList(allowRaise);
   if (flags.cache) options.cache = true;

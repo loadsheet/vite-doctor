@@ -48,6 +48,12 @@ export interface DoctorRunOptions {
    * any other code writes nothing and fails.
    */
   allowRaise?: string[];
+  /**
+   * Remove the baseline entries this run proves resolved and add nothing. Needs `baseline` and a
+   * complete run: it cannot combine with `changed`, `since`, `affectedFiles`, `rules`, `analyses`,
+   * a `severity` above info, or `updateBaseline`.
+   */
+  pruneBaseline?: boolean;
   newOnly?: boolean;
   severity?: "error" | "warn" | "info";
   rules?: string;
