@@ -80,7 +80,7 @@ function workspace(files: string[]) {
     (JSON.parse(read(name)).diagnostics as Array<{ file: string }>).map((entry) => entry.file);
   return {
     root,
-    put: (name: string) => put(name, "export const value = true;\n"),
+    put: (name: string, text = "export const value = true;\n") => put(name, text),
     remove: (name: string) => rmSync(join(root, name)),
     run,
     read,
@@ -228,43 +228,64 @@ test("a workspace recognizes a baseline first written from a package", async () 
   expect(result.summary.baseline).toEqual({ recorded: 1, resolved: 0, added: 1 });
 });
 
-test("workspace and package-local runs agree on custom comment fingerprints", async () => {
-  const live = "packages/a/src/live.ts";
-  const gone = "packages/a/src/gone.ts";
-  const { root, remove, entries } = workspace([live, gone]);
-  const baseline = "packages/a/baseline.json";
-  writeFileSync(join(root, live), "// same note\n// same note\nexport const a = 1;\n");
-  writeFileSync(join(root, gone), "// gone note\nexport const b = 1;\n");
-  const config: DoctorRunOptions["config"] = {
-    extends: [],
-    rules: { "typescript/strict/no-comments": "warn" },
-  };
-  const run = (options: DoctorRunOptions) =>
-    runViteDoctor({
-      root,
-      framework: "vite",
-      cache: false,
-      baseline: "baseline.json",
-      config,
-      ...options,
-    });
-  const local = { root: join(root, "packages/a") };
+test.each(["ordinary source", "Nuxt module source"])(
+  "workspace and package-local runs agree on comment fingerprints for %s",
+  async (sourceKind) => {
+    const live = "packages/a/src/live.ts";
+    const gone = "packages/a/src/gone.ts";
+    const { root, put, remove, entries } = workspace([]);
+    const baseline = "packages/a/baseline.json";
+    put(live, "// same note\n// same note\nexport const a = 1;\n");
+    put(gone, "// gone note\nexport const b = 1;\n");
+    if (sourceKind === "Nuxt module source") {
+      put("packages/b/package.json", JSON.stringify({ name: "b", dependencies: { nuxt: "^4" } }));
+      put("packages/b/nuxt.config.ts", "export default {};\n");
+      put(
+        "packages/b/.nuxt/doctor.manifest.json",
+        JSON.stringify({
+          moduleSources: [{ module: "widget", root: join(root, "packages/a/src") }],
+        }),
+      );
+    }
+    const config: DoctorRunOptions["config"] = {
+      extends: [],
+      rules: { "typescript/strict/no-comments": "warn" },
+    };
+    const run = (options: DoctorRunOptions) =>
+      runViteDoctor({
+        root,
+        cache: false,
+        baseline: "baseline.json",
+        config,
+        ...options,
+      });
+    const local = { root: join(root, "packages/a") };
 
-  await run({ updateBaseline: true });
-  const filtered = await run({ ...local, newOnly: true });
-  expect(filtered.summary.baseline).toEqual({ recorded: 3, resolved: 0, added: 0 });
-  expect(filtered.diagnostics).toEqual([]);
-  expect(filtered.suppressedDiagnostics?.map(({ code }) => code)).toEqual([
-    "TS0017",
-    "TS0017",
-    "TS0017",
-  ]);
+    await run({ updateBaseline: true });
+    const filtered = await run({ ...local, newOnly: true });
+    expect(filtered.summary.baseline).toEqual({ recorded: 3, resolved: 0, added: 0 });
+    expect(filtered.diagnostics).toEqual([]);
+    expect(filtered.suppressedDiagnostics?.map(({ code }) => code)).toEqual([
+      "TS0017",
+      "TS0017",
+      "TS0017",
+    ]);
 
-  remove(gone);
-  const pruned = await run({ ...local, pruneBaseline: true });
-  expect(pruned.summary.baseline).toEqual({ recorded: 3, resolved: 1, added: 0 });
-  expect(entries(baseline)).toEqual([live, live]);
-});
+    remove(gone);
+    const pruned = await run({ ...local, pruneBaseline: true });
+    expect(pruned.summary.baseline).toEqual({ recorded: 3, resolved: 1, added: 0 });
+    expect(entries(baseline)).toEqual([live, live]);
+
+    await run({ ...local, updateBaseline: true });
+    expect(entries(baseline)).toEqual(["src/live.ts", "src/live.ts"]);
+    const workspaceFiltered = await run({ newOnly: true });
+    expect(workspaceFiltered.diagnostics).toEqual([]);
+    expect(
+      workspaceFiltered.suppressedDiagnostics?.filter(({ code }) => code === "TS0017"),
+    ).toHaveLength(2);
+    expect(workspaceFiltered.summary.baseline).toMatchObject({ resolved: 0, added: 0 });
+  },
+);
 
 test("colliding relative baseline destinations are rejected before writes", async () => {
   const { root, run } = workspace(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);

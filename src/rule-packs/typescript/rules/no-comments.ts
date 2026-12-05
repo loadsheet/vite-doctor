@@ -6,7 +6,6 @@ import {
 } from "../../../core/index.js";
 import { invalidRuleOptions } from "../../../core/internal-diagnostic-handles.js";
 import { containsInlineSuppression } from "../../../core/internal/suppression-syntax.js";
-import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   dropJsxTextChanges,
@@ -104,9 +103,7 @@ export const noComments = createRule({
         }),
         {
           range: ctx.range(start, end),
-          ...(ctx.file.sourceKind === "module"
-            ? { fingerprint: sha256(`${ruleId}\0${ctx.file.relativePath}\0${anchor}`) }
-            : { fingerprintAnchor: anchor }),
+          fingerprintAnchor: anchor,
           fix: edit ? { kind: "unsafe", message: deleteMessage, edits: [edit] } : undefined,
         },
       );

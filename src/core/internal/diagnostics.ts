@@ -35,7 +35,6 @@ import {
 import {
   analyzesTestFiles,
   fileRuleConfig,
-  ruleInScope,
   topLevelRuleConfig,
   type ScanSession,
 } from "./scan-session.js";
@@ -203,19 +202,18 @@ function resolvedBaselineEntries(
     const rule = rules.get(ruleId);
     if (!rule || coverage.partial.has(ruleId) || !topLevelRuleConfig(session, ruleId).enabled)
       return false;
-    const executesOnFile = (rule.meta.execution ?? "file") === "file";
-    const crossFile = !executesOnFile || rule.meta.reportScope === "project";
+    const crossFile =
+      (rule.meta.execution ?? "file") !== "file" || rule.meta.reportScope === "project";
     const path = resolve(projectRoot, file);
-    if (crossFile && (!coversProjectInputs || !ruleInScope(session, ruleId, path))) return false;
     if (
       (projectRoot !== root && !isPathInside(root, path)) ||
       coverage.unproven.has(relative(root, path)) ||
       !fileRuleConfig(session, ruleId, path).enabled
     )
       return false;
+    if (crossFile) return coversProjectInputs;
     const handle = session.handlesByPath.get(path);
     if (handle && isTestFileHandle(handle) && !analyzesTestFiles(rule)) return false;
-    if (!executesOnFile) return true;
     return handle ? hasRuleSourceCoverage(rule, handle) : !existsSync(path);
   });
 }

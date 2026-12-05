@@ -202,10 +202,18 @@ async function selectAllFiles(
   const selected = await selectProjectFiles(walk, include, exclude, memo);
   const ignored = gitIgnoreMatcher(await ignoredPaths);
   let hasGitIgnoredSources = false;
+  const recordIgnoredSource = (file: string) => {
+    if (hasGitIgnoredSources || htmlOnly) return;
+    try {
+      hasGitIgnoredSources = authored(file);
+    } catch {
+      hasGitIgnoredSources = true;
+    }
+  };
   for (const file of selected) {
     if (htmlOnly && !file.endsWith(".html")) continue;
     if (ignored(relative(root, file))) {
-      if (!hasGitIgnoredSources && !htmlOnly && authored(file)) hasGitIgnoredSources = true;
+      recordIgnoredSource(file);
       continue;
     }
     if (authored(file)) files.set(file, createAppFileEntry(root, file));

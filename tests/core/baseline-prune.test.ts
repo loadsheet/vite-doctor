@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "pathe";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { FINGERPRINT_SCHEME } from "../../src/core/diagnostic-constants.ts";
 import { allDiagnostics, runDoctor } from "../../src/core/index.ts";
 import type { DoctorRunOptions } from "../../src/core/config.ts";
@@ -10,7 +10,13 @@ import { createRule, defineDoctorExtension, defineRulePack } from "../../src/ext
 
 const roots: string[] = [];
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, openSync: vi.fn(fs.openSync) };
+});
+
 afterEach(() => {
+  vi.mocked(openSync).mockReset();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -33,7 +39,8 @@ function markerRule(id: string, marker: string, reportScope: "file" | "project")
             ruleId: id,
             severity: "warn",
             category: "correctness",
-            file: ctx.file.path,
+            file:
+              reportScope === "project" ? join(ctx.project.root, "package.json") : ctx.file.path,
           });
         },
       };
@@ -83,6 +90,9 @@ test("--prune-baseline drops resolved entries, keeps the rest, and adds nothing"
   const { write, remove, run, baseline } = project(["src/bad1.ts", "src/bad2.ts", "src/proj.ts"]);
   await run({ updateBaseline: true });
   expect(JSON.parse(baseline()).diagnostics).toHaveLength(3);
+  expect(JSON.parse(baseline()).diagnostics).toContainEqual(
+    expect.objectContaining({ ruleId: "test/prune-project", file: "package.json" }),
+  );
 
   remove("src/bad1.ts");
   remove("src/proj.ts");
@@ -135,19 +145,32 @@ test("prune preserves project-scoped entries when another input may have been sk
   expect(baseline()).toBe(recorded);
 });
 
-test("prune preserves project-scoped entries when Git ignores an authored source", async () => {
-  const { root, remove, run, baseline } = project(["src/proj.ts", "src/other.ts"]);
-  execFileSync("git", ["init", "-q"], { cwd: root, stdio: "ignore" });
-  await run({ updateBaseline: true });
-  const recorded = baseline();
-  remove("src/proj.ts");
-  writeFileSync(join(root, ".gitignore"), "src/other.ts\n");
+test.each([false, true])(
+  "prune preserves project entries with an ignored input (unreadable: %s)",
+  async (unreadable) => {
+    const { root, remove, run, baseline } = project(["src/proj.ts", "src/other.ts"]);
+    execFileSync("git", ["init", "-q"], { cwd: root, stdio: "ignore" });
+    await run({ updateBaseline: true });
+    const recorded = baseline();
+    remove("src/proj.ts");
+    writeFileSync(join(root, ".gitignore"), "src/other.ts\n");
+    if (unreadable) {
+      const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+        if (path === join(root, "src/other.ts")) {
+          throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+        }
+        return actualFs.openSync(path, flags, mode);
+      });
+      await expect(run({ baseline: undefined })).resolves.toBeDefined();
+    }
 
-  const result = await run({ pruneBaseline: true });
+    const result = await run({ pruneBaseline: true });
 
-  expect(result.summary.baseline?.resolved).toBe(0);
-  expect(baseline()).toBe(recorded);
-});
+    expect(result.summary.baseline?.resolved).toBe(0);
+    expect(baseline()).toBe(recorded);
+  },
+);
 
 test.each([
   ["changed", { changed: true }, "--changed"],
