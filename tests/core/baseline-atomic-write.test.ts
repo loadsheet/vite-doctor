@@ -16,14 +16,12 @@ import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { allDiagnostics, runDoctor } from "../../src/core/index.ts";
 import { createRule, defineDoctorExtension, defineRulePack } from "../../src/extension.ts";
-import {
-  writeBaseline,
-  type BaselineWriteHooks,
-} from "../../src/core/internal/diagnostic-policy.ts";
+import { writeBaseline, type BaselineWriteHooks } from "../../src/core/internal/baseline.ts";
 
 function findings(root: string, name: string, fingerprint: string) {
   return [
     {
+      code: "DOC9999",
       ruleId: "test/baseline",
       file: join(root, name),
       fingerprint,
@@ -133,11 +131,11 @@ test("atomic updates create and refresh baseline contents", () => {
     const baseline = "baseline.json";
     writeBaseline(root, baseline, []);
     const file = join(root, baseline);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 2, diagnostics: [] });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 3, diagnostics: [] });
 
     writeBaseline(root, baseline, findings(root, "src/new.ts", "new"));
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
-      version: 2,
+      version: 3,
       diagnostics: [{ fingerprint: "new", file: "src/new.ts" }],
     });
   } finally {
@@ -178,7 +176,7 @@ test("public runDoctor updates and consumes a baseline", async () => {
     expect(second.diagnostics).toEqual([]);
     expect(second.suppressedDiagnostics).toHaveLength(1);
     expect(JSON.parse(readFileSync(join(root, options.baseline), "utf8"))).toMatchObject({
-      version: 2,
+      version: 3,
       diagnostics: [{ fingerprint: first.diagnostics[0]!.fingerprint }],
     });
   } finally {
@@ -222,7 +220,7 @@ test.skipIf(process.platform === "win32")(
       expect(lstatSync(join(root, "first.json")).isSymbolicLink()).toBe(true);
       expect(lstatSync(join(root, "second.json")).isSymbolicLink()).toBe(true);
       expect(JSON.parse(readFileSync(join(root, "actual.json"), "utf8"))).toMatchObject({
-        version: 2,
+        version: 3,
         diagnostics: [],
       });
     } finally {
@@ -244,7 +242,7 @@ test.skipIf(process.platform === "win32")(
 
       expect(lstatSync(join(root, "logical/baseline.json")).isSymbolicLink()).toBe(true);
       expect(JSON.parse(readFileSync(join(root, "physical/target.json"), "utf8"))).toMatchObject({
-        version: 2,
+        version: 3,
         diagnostics: [],
       });
     } finally {

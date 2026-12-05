@@ -198,7 +198,7 @@ test("--new-only proves a baseline entry resolved in a test file only for a Rule
       "src/app.ts": "export const app = 1;\n",
       "src/foo.test.ts": "export {};\n",
       "baseline.json": JSON.stringify({
-        version: 2,
+        version: 3,
         fingerprintScheme: FINGERPRINT_SCHEME,
         diagnostics: [entry(withTests.meta.id), entry(sourceOnly.meta.id)],
       }),

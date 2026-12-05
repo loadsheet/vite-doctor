@@ -87,7 +87,7 @@ test("agent rerun retains baseline suppression and a literal baseline path", asy
   writeFileSync(
     join(root, baseline),
     JSON.stringify({
-      version: 2,
+      version: 3,
       fingerprintScheme: FINGERPRINT_SCHEME,
       diagnostics: fingerprints,
     }),

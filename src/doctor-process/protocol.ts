@@ -85,6 +85,7 @@ const VALUE_OPTIONS = new Set([
   "extends",
   "since",
   "baseline",
+  "allow-raise",
   "format",
   "max-chars",
 ]);

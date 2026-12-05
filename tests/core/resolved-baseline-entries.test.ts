@@ -21,7 +21,7 @@ async function recordedFinding() {
 
 function baselineJson(entries: object[]) {
   return JSON.stringify({
-    version: 2,
+    version: 3,
     fingerprintScheme: FINGERPRINT_SCHEME,
     diagnostics: entries,
   });
@@ -267,7 +267,7 @@ test("a baseline from another fingerprint scheme reports DOC0032 instead", async
     files: {
       "src/main.ts": fixed,
       "baseline.json": JSON.stringify({
-        version: 2,
+        version: 3,
         fingerprintScheme: FINGERPRINT_SCHEME - 1,
         diagnostics: [{ ruleId, file: "src/removed.ts", fingerprint: "gone" }],
       }),

@@ -448,7 +448,7 @@ test("warns when a baseline predates the Design System rename", async () => {
     files: {
       "src/Box.tsx": 'export const Box = () => <div className="p-[13px]" />',
       "baseline.json": JSON.stringify({
-        version: 2,
+        version: 3,
         fingerprintScheme: 3,
         diagnostics: [{ fingerprint: "a".repeat(64) }],
       }),
