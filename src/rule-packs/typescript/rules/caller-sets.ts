@@ -364,7 +364,12 @@ export function eachClosedFunction(
   ctx: RuleContext,
   program: NodeOf<"Program">,
   wanted: (fn: FunctionNode) => boolean,
-  visit: (fn: FunctionNode, set: ClosedCallerSet, sets: CallerSets) => void,
+  visit: (
+    fn: FunctionNode,
+    set: ClosedCallerSet,
+    sets: CallerSets,
+    evidence: LocalEvidence,
+  ) => void,
 ): void {
   if (ctx.file.isVueSfc) return;
   const candidates: FunctionNode[] = [];
@@ -376,6 +381,6 @@ export function eachClosedFunction(
   const sets = createCallerSets(program, evidence, { trustTypes: () => strictNullChecks(ctx) });
   for (const fn of candidates) {
     const set = sets.of(fn);
-    if (set.closed) visit(fn, set, sets);
+    if (set.closed) visit(fn, set, sets, evidence);
   }
 }

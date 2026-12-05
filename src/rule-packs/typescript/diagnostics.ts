@@ -22,6 +22,7 @@ export const typescriptDiagnosticEntries = [
   { code: "TS0017", ruleId: "typescript/strict/no-comments" },
   { code: "TS0025", ruleId: "typescript/evidence/no-dead-parameter-default" },
   { code: "TS0026", ruleId: "typescript/evidence/no-unpassed-parameter" },
+  { code: "TS0027", ruleId: "typescript/evidence/no-caller-proven-guard" },
 ] as const;
 
 const typescriptDiagnosticRegistry = defineDoctorDiagnostics(typescriptDiagnosticEntries);
