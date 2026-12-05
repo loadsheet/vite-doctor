@@ -21,7 +21,7 @@ import {
   ruleCoverage,
 } from "./diagnostics.js";
 import { lineColumnAt } from "./line-index.js";
-import type { ScanSession } from "./scan-session.js";
+import { hasFileRuleReplacement, ruleInScope, type ScanSession } from "./scan-session.js";
 import { owningWorkspacePackage } from "./workspace-packages.js";
 import { readFileSyncIfExists } from "./utils.js";
 
@@ -249,6 +249,9 @@ export function reportUnusedConfigSuppressions(session: ScanSession): void {
   const workspaceRoots = new Set(workspacePackages.map((item) => item.root));
   const coversWorkspace = (scope: ReadonlySet<string> | undefined): boolean =>
     !scope || [...workspaceRoots].every((root) => scope.has(root));
+  const replacedRules = session.enabledRules.filter((rule) =>
+    session.ruleReplacements.has(rule.meta.id),
+  );
   const unused = unusedConfigSuppressionEntries(root, session.config, session.diagnostics).filter(
     ({ suppression }) => {
       if (suppression.ruleId ? !ran.has(suppression.ruleId) : !unscoped) return false;
@@ -257,6 +260,35 @@ export function reportUnusedConfigSuppressions(session: ScanSession): void {
       // A broad suppression is inconclusive when its Rule only ran in part of the workspace.
       if (!suppression.file && !coversWorkspace(scope)) return false;
       const pattern = suppression.file;
+      const missingCoverage = replacedRules.some(({ meta }) => {
+        if (
+          suppression.ruleId
+            ? suppression.ruleId !== meta.id
+            : !canMatchBroadConfigSuppression(meta.id)
+        )
+          return false;
+        const reportsAcrossFiles =
+          (meta.execution ?? "file") !== "file" || meta.reportScope === "project";
+        if (reportsAcrossFiles && (!pattern || matchesSuppressionFile("", pattern))) return true;
+        const replacementApplies = (file: string) =>
+          ruleInScope(session, meta.id, file) && hasFileRuleReplacement(session, meta.id, file);
+        for (const file of analyzed) {
+          if (
+            (!pattern || matchesSuppressionFile(file, pattern)) &&
+            replacementApplies(resolve(root, file))
+          )
+            return true;
+        }
+        return (
+          meta.includeTestFiles &&
+          session.testFiles.some(
+            ({ path }) =>
+              (!pattern || matchesSuppressionFile(relative(root, path), pattern)) &&
+              replacementApplies(path),
+          )
+        );
+      });
+      if (missingCoverage) return false;
       if (!pattern) return unproven.size === 0;
       // The source inventory may omit files matched by a glob (for example excluded,
       // ignored, or otherwise unavailable files). Without a complete target set we

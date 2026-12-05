@@ -166,6 +166,20 @@ export function selectRules(
   };
 }
 
+export function collectRuleReplacements(rules: readonly DoctorRule[]): Map<string, string[]> {
+  const selectedIds = new Set(rules.map((rule) => rule.meta.id));
+  const replacements = new Map<string, string[]>();
+  for (const rule of rules) {
+    for (const target of rule.meta.supersedes ?? []) {
+      if (target === rule.meta.id || !selectedIds.has(target)) continue;
+      const by = replacements.get(target) ?? [];
+      by.push(rule.meta.id);
+      replacements.set(target, by);
+    }
+  }
+  return replacements;
+}
+
 export function resolveRulePackActivations(
   packs: readonly RulePack[],
   project: ProjectInfo,
