@@ -40,7 +40,7 @@ watchEffect(async () => {
 
 test.each([
   "balance.total = await load(); console.log(balance.userBalance)",
-  "console.log(balance.userBalance); await load(); console.log(balance.userBalance)",
+  "if (ready) console.log(balance.userBalance); await load(); console.log(balance.userBalance)",
   "await load(); console.log(balance.userBalance); balance.userBalance = 1n",
   "const result = await load(); if (result !== null) balance.total = result; console.log(balance.total)",
   "await load(); { const balance = reactive({ total: 0n }); balance.total = 1n }; console.log(balance.total)",
@@ -55,6 +55,17 @@ watchEffect(async () => { ${body} })
 </script>`,
   );
   expect(result.diagnostics).toHaveLength(1);
+});
+
+test("VUE0018 skips a read the effect already tracked before the await", async () => {
+  const result = await runVueSfcRuleFixture(
+    noAsyncWatchEffectAfterAwaitRead,
+    `<script setup>
+const balance = reactive({ userBalance: 0n, total: 0n })
+watchEffect(async () => { console.log(balance.userBalance); await load(); console.log(balance.userBalance) })
+</script>`,
+  );
+  expect(result.diagnostics).toEqual([]);
 });
 
 test("ventic/ventic app/pages/settings.vue:60 treats an awaited timer as after the flush", async () => {
