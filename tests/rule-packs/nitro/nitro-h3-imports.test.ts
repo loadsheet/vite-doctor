@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { runProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
+import {
+  createRule,
+  defineDoctorDiagnostics,
+  defineDoctorExtension,
+  defineRulePack,
+} from "../../../src/extension.ts";
 import { runViteDoctor } from "../../../src/doctor.ts";
 import {
   declareNitroDependency,
@@ -69,7 +75,67 @@ const blob = {
   peerDependencies: { nitro: "catalog:nitro-compat" },
 };
 
+const hubDiagnostics = defineDoctorDiagnostics([
+  { code: "ACME0001", ruleId: "acme/prefer-acme-h3" },
+]);
+
+function acmeExtension(supersedes?: string[]) {
+  const rule = createRule({
+    meta: {
+      id: "acme/prefer-acme-h3",
+      title: "Import H3 through acme/server",
+      category: "h3",
+      severity: "warn",
+      ...(supersedes ? { supersedes } : {}),
+    },
+    create(ctx) {
+      return {
+        ImportDeclaration(node) {
+          if (node.source.value !== "h3") return;
+          ctx.report(
+            hubDiagnostics.diagnostics.ACME0001({
+              why: "acme/server wraps h3.",
+              fix: 'Import from "acme/server".',
+            }),
+            { range: ctx.range(node) },
+          );
+        },
+      };
+    },
+  });
+  return defineDoctorExtension({
+    name: "acme",
+    rulePacks: [
+      defineRulePack({
+        name: "acme",
+        version: "1.0.0",
+        rules: [rule],
+        diagnostics: hubDiagnostics,
+        presets: { recommended: [rule.meta.id] },
+      }),
+    ],
+  });
+}
+
 describe("nitro/h3/prefer-nitro-h3", () => {
+  test.each([
+    [undefined, ["acme/prefer-acme-h3", "nitro/h3/prefer-nitro-h3"]],
+    [["nitro/h3/prefer-nitro-h3"], ["acme/prefer-acme-h3"]],
+  ])("an extension rule that supersedes %j leaves %j", async (supersedes, expected) => {
+    const result = await runProjectFixture({
+      rules: [preferNitroH3Import],
+      extensions: [acmeExtension(supersedes)],
+      framework: "nuxt",
+      dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+      files: {
+        ...installedNitro(),
+        "server/api/x.ts":
+          'import { defineEventHandler } from "h3"\nexport default defineEventHandler(() => "x")',
+      },
+    });
+    expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId).sort()).toEqual(expected);
+  });
+
   test("does not automatically migrate legacy APIs even when their names exist", async () => {
     const result = await runRuleFixture({
       rule: preferNitroH3Import,

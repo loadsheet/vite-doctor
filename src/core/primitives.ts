@@ -199,6 +199,11 @@ export interface RuleMeta {
   fixable?: FixSafety | false;
   docsUrl?: string;
   diagnosticCodes?: string[];
+  /**
+   * Ids of Rules from other Rule Packs that this Rule replaces. When this Rule runs, Doctor does
+   * not run them, so one problem gets one Diagnostic. Unknown ids are ignored.
+   */
+  supersedes?: string[];
   version?: string;
   requiresContext?: Array<"manifest" | "cross-file" | "template" | "script">;
   frameworkVersions?: {

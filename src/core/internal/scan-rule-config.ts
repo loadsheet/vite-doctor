@@ -128,8 +128,8 @@ export function selectRules(
     );
   const viewRoots = workspaceViewRoots(project);
   if (!viewRoots.length) {
-    const rules = candidates.filter(
-      (rule) => evaluateRuleApplicability(rule, project).state === "active",
+    const rules = dropSuperseded(
+      candidates.filter((rule) => evaluateRuleApplicability(rule, project).state === "active"),
     );
     return {
       rules,
@@ -157,13 +157,19 @@ export function selectRules(
     if (scope || included.length < roots.length)
       selected.scopes.set(rule.meta.id, new Set(included));
   }
+  const kept = dropSuperseded(rules);
   return {
-    rules,
+    rules: kept,
     coversConfiguredPresets,
     scopes: selected.scopes,
     packs: selected.packs,
-    overrideOnly: overrideOnly(rules),
+    overrideOnly: overrideOnly(kept),
   };
+}
+
+function dropSuperseded(rules: DoctorRule[]): DoctorRule[] {
+  const superseded = new Set(rules.flatMap((rule) => rule.meta.supersedes ?? []));
+  return superseded.size ? rules.filter((rule) => !superseded.has(rule.meta.id)) : rules;
 }
 
 export function resolveRulePackActivations(
