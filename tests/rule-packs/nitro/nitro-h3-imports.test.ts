@@ -79,7 +79,7 @@ const hubDiagnostics = defineDoctorDiagnostics([
   { code: "ACME0001", ruleId: "acme/prefer-acme-h3" },
 ]);
 
-function acmeExtension(supersedes?: string[]) {
+function acmeExtension(supersedes?: string[], activation?: { packages: string[] }) {
   const rule = createRule({
     meta: {
       id: "acme/prefer-acme-h3",
@@ -111,6 +111,7 @@ function acmeExtension(supersedes?: string[]) {
         version: "1.0.0",
         rules: [rule],
         diagnostics: hubDiagnostics,
+        ...(activation ? { activation } : {}),
         presets: { recommended: [rule.meta.id] },
       }),
     ],
@@ -118,6 +119,40 @@ function acmeExtension(supersedes?: string[]) {
 }
 
 describe("nitro/h3/prefer-nitro-h3", () => {
+  test("a superseding rule replaces the built-in rule only in the packages where it runs", async () => {
+    const source = 'import { createError } from "h3"\nexport const e = () => createError({})';
+    const result = await runProjectFixture({
+      rules: [preferNitroH3Import],
+      extensions: [acmeExtension(["nitro/h3/prefer-nitro-h3"], { packages: ["acme"] })],
+      framework: "nitro",
+      dependencies: { nitro: "3.0.261103-rc" },
+      files: workspace(
+        {
+          "packages/hub": {
+            ...blob,
+            name: "@acme/hub",
+            dependencies: { h3: "^2.0.8", acme: "1.0.0" },
+          },
+          "packages/plain": { ...blob, name: "@acme/plain" },
+        },
+        {
+          ...installedNitro("packages/hub"),
+          ...installedNitro("packages/plain"),
+          "packages/hub/src/e.ts": source,
+          "packages/plain/src/e.ts": source,
+        },
+      ),
+    });
+    expect(
+      result.diagnostics
+        .map((diagnostic) => [diagnostic.ruleId, diagnostic.file.replace(/^.*packages\//, "")])
+        .sort(),
+    ).toEqual([
+      ["acme/prefer-acme-h3", "hub/src/e.ts"],
+      ["nitro/h3/prefer-nitro-h3", "plain/src/e.ts"],
+    ]);
+  });
+
   test.each([
     [undefined, ["acme/prefer-acme-h3", "nitro/h3/prefer-nitro-h3"]],
     [["nitro/h3/prefer-nitro-h3"], ["acme/prefer-acme-h3"]],
