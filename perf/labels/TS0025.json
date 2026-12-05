@@ -1,0 +1,50 @@
+{
+  "code": "TS0025",
+  "rule": "typescript/evidence/no-dead-parameter-default",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/agent-layers.ts",
+      "line": 467,
+      "note": "memo and active both defaults: all six calls to clonePresetOption pass them, including its recursive call"
+    },
+    {
+      "corpus": "glosslint",
+      "file": "src/tools.ts",
+      "line": 335,
+      "note": "diglotMatch has one call, which passes sourceLocale, a parameter with its own default"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/core/internal/doctor-helpers/nuxt-hooks.ts",
+      "line": 270,
+      "note": "all five calls to isNuxtAppValue pass a depth, a literal or depth + 1"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/blob/src/config.ts",
+      "line": 282,
+      "note": "resolveMinioStore has one call, which passes env typed Record<string, string | undefined>"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "doctor",
+      "file": "src/core/internal/auto-import-edges.ts",
+      "line": 428,
+      "note": "one call to addEdge stops before possible, so its default runs"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/capabilities/transcribe.ts",
+      "line": 211,
+      "note": "audioExtensionFor is exported, so callers outside the file may omit mediaType"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/blob/src/config.ts",
+      "line": 281,
+      "note": "the call passes store, a BlobStoreConfig narrowed by a switch; no proof that config is defined"
+    }
+  ]
+}

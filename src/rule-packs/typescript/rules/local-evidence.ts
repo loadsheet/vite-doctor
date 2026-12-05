@@ -41,6 +41,8 @@ type EvidenceState = {
   /** Every assignment, update and delete target, in source order. */
   writes: Node[];
   identifiers: NodeOf<"Identifier">[];
+  /** Built on the first `references` call: every reference, grouped by its declaration. */
+  referenceIndex?: Map<Node, NodeOf<"Identifier">[]>;
   /** The exported members of each namespace scope. */
   namespaces: WeakMap<Scope, Map<string, Scope>>;
   root: Scope;
@@ -342,24 +344,35 @@ function markWrite(state: EvidenceState, input: MaybeNode) {
 }
 
 function references(state: EvidenceState, declaration: MaybeNode): NodeOf<"Identifier">[] {
-  return state.identifiers.filter((identifier) => {
-    if (identifier === declaration) return false;
-    const parent = state.parents.get(identifier);
-    if (
-      (parent?.type === "MemberExpression" && parent.property === identifier && !parent.computed) ||
-      ((parent?.type === "Property" ||
-        parent?.type === "MethodDefinition" ||
-        parent?.type === "PropertyDefinition") &&
-        parent.key === identifier &&
-        !parent.computed &&
-        !(parent.type === "Property" && parent.shorthand)) ||
-      (parent?.type === "ExportSpecifier" &&
-        parent.exported === identifier &&
-        parent.local !== identifier)
-    )
-      return false;
-    return binding(state, identifier)?.node === declaration;
-  });
+  if (!state.referenceIndex) {
+    const index = new Map<Node, NodeOf<"Identifier">[]>();
+    for (const identifier of state.identifiers) {
+      if (!isReferencePosition(state, identifier)) continue;
+      const target = binding(state, identifier)?.node;
+      if (!target || target === identifier) continue;
+      const found = index.get(target);
+      if (found) found.push(identifier);
+      else index.set(target, [identifier]);
+    }
+    state.referenceIndex = index;
+  }
+  return declaration ? (state.referenceIndex.get(declaration) ?? []) : [];
+}
+
+function isReferencePosition(state: EvidenceState, identifier: NodeOf<"Identifier">): boolean {
+  const parent = state.parents.get(identifier);
+  return !(
+    (parent?.type === "MemberExpression" && parent.property === identifier && !parent.computed) ||
+    ((parent?.type === "Property" ||
+      parent?.type === "MethodDefinition" ||
+      parent?.type === "PropertyDefinition") &&
+      parent.key === identifier &&
+      !parent.computed &&
+      !(parent.type === "Property" && parent.shorthand)) ||
+    (parent?.type === "ExportSpecifier" &&
+      parent.exported === identifier &&
+      parent.local !== identifier)
+  );
 }
 
 function globalType(state: EvidenceState, node: MaybeNode, name: string): boolean {

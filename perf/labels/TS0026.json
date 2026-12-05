@@ -1,0 +1,44 @@
+{
+  "code": "TS0026",
+  "rule": "typescript/evidence/no-unpassed-parameter",
+  "positives": [
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/nuxt/rules/nuxt-ui.ts",
+      "line": 208,
+      "note": "visit is a const arrow whose three calls all pass only root"
+    },
+    {
+      "corpus": "loadsheet",
+      "file": "packages/core/src/text.ts",
+      "line": 246,
+      "note": "uses has one call with no arguments, so byModel and byUser always take their defaults"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/blob/src/deployment-env.ts",
+      "line": 10,
+      "note": "no call to entry passes secret, so it is always true"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/internal/mcp-tool-capability.ts",
+      "line": 173,
+      "note": "the recursive call passes seen"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/blob/src/drivers/fs.ts",
+      "line": 496,
+      "note": "the recursive call passes dir and dirKey"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/core/internal/auto-import-edges.ts",
+      "line": 428,
+      "note": "the second call passes possible"
+    }
+  ]
+}

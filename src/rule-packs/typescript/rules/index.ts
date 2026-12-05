@@ -9,6 +9,7 @@ export { noCrossRealmBuiltinInstanceof } from "./no-cross-realm-builtin-instance
 export { noCrossRealmPrototypeIdentity } from "./no-cross-realm-prototype-identity.js";
 export { noCrossRealmWebInstanceof } from "./no-cross-realm-web-instanceof.js";
 export { noInheritedKeyLookup } from "./no-inherited-key-lookup.js";
+export { noDeadParameterDefault, noUnpassedParameter } from "./no-dead-parameter-default.js";
 export { noObjectParameters } from "./no-object-parameters.js";
 export { noUnknownTypeAliases } from "./no-unknown-type-aliases.js";
 export { noUnvalidatedDeserialization } from "./no-unvalidated-deserialization.js";
@@ -22,6 +23,7 @@ import { noCrossRealmBuiltinInstanceof } from "./no-cross-realm-builtin-instance
 import { noCrossRealmPrototypeIdentity } from "./no-cross-realm-prototype-identity.js";
 import { noCrossRealmWebInstanceof } from "./no-cross-realm-web-instanceof.js";
 import { noInheritedKeyLookup } from "./no-inherited-key-lookup.js";
+import { noDeadParameterDefault, noUnpassedParameter } from "./no-dead-parameter-default.js";
 import { noObjectParameters } from "./no-object-parameters.js";
 import { noUnknownTypeAliases } from "./no-unknown-type-aliases.js";
 import { noUnvalidatedDeserialization } from "./no-unvalidated-deserialization.js";
@@ -47,6 +49,8 @@ const strictRules = [
   noInheritedKeyLookup,
   noObjectParameters,
   noUnknownTypeAliases,
+  noDeadParameterDefault,
+  noUnpassedParameter,
   requireSafetyCommentForTypeAssertion,
 ];
 
