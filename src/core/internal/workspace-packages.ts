@@ -107,7 +107,7 @@ export function runtimeGraphPackage(
 
 /** Longest workspace package root that contains `relativePath`, or `.` for the workspace root. */
 export function owningWorkspacePackage(
-  packages: readonly WorkspacePackage[],
+  packages: readonly Pick<WorkspacePackage, "root">[],
   relativePath: string,
 ): string {
   let owner = ".";

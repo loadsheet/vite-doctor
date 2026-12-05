@@ -29,21 +29,26 @@ export function compareWithSavedReport(
   if (!isRecord(saved) || saved.reportVersion !== 4 || !Array.isArray(saved.diagnostics)) {
     throw new Error(`${file} is not a vite-doctor JSON report (--format json).`);
   }
+  const comparableDiagnostics =
+    typeof saved.diagnosticSelection === "string" && result.diagnosticSelection !== undefined;
   const differences = [
     ...differ("preset", presetOf(saved.extends), presetOf(result.extends)),
     ...differ("scope", scopeOf(saved.scope), scopeOf(result.scope)),
     ...differ("evidence", evidenceOf(saved), evidenceOf(result)),
   ];
+  if (comparableDiagnostics && saved.diagnosticSelection !== result.diagnosticSelection)
+    differences.push("Diagnostic selection differs (check Rule selection, severity, and filters)");
   if (differences.length)
     throw new Error(`Cannot compare with ${file}: ${differences.join("; ")}.`);
 
-  const packages = projectWorkspacePackages(result.project);
-  const packageOf = (path: unknown) =>
-    typeof path === "string" ? owningWorkspacePackage(packages, path) : ".";
-  const counts = (diagnostics: ReadonlyArray<{ code: string; path: unknown }>) => {
+  const counts = (
+    diagnostics: ReadonlyArray<{ code: string; path: unknown }>,
+    packages: readonly { root: string }[],
+  ) => {
     const byKey = new Map<string, number>();
     for (const { code, path } of diagnostics) {
-      const key = `${code}\0${packageOf(path)}`;
+      const owner = typeof path === "string" ? owningWorkspacePackage(packages, path) : ".";
+      const key = `${code}\0${owner}`;
       byKey.set(key, (byKey.get(key) ?? 0) + 1);
     }
     return byKey;
@@ -53,12 +58,18 @@ export function compareWithSavedReport(
       code: diagnostic.code,
       path: diagnostic.file && relative(result.root, diagnostic.file),
     })),
+    projectWorkspacePackages(result.project),
   );
   const previous = counts(
-    saved.diagnostics.filter(isRecord).map((diagnostic) => ({
-      code: String(diagnostic.code),
-      path: isRecord(diagnostic.location) ? diagnostic.location.path : undefined,
-    })),
+    comparableDiagnostics
+      ? saved.diagnostics.filter(isRecord).map((diagnostic) => ({
+          code: String(diagnostic.code),
+          path: isRecord(diagnostic.location) ? diagnostic.location.path : undefined,
+        }))
+      : [],
+    (Array.isArray(saved.workspacePackages) ? saved.workspacePackages : []).flatMap((pkg) =>
+      isRecord(pkg) && typeof pkg.root === "string" ? [{ root: pkg.root }] : [],
+    ),
   );
 
   const rows: ComparisonRow[] = [...new Set([...current.keys(), ...previous.keys()])]
@@ -70,20 +81,21 @@ export function compareWithSavedReport(
         name,
         package: root,
         value: current.get(key) ?? 0,
-        previous: previous.get(key) ?? 0,
+        previous: comparableDiagnostics ? (previous.get(key) ?? 0) : null,
         threshold: null,
       };
     });
 
   const savedMetrics = isRecord(saved.metrics) ? savedPackageMetrics(saved.metrics) : undefined;
-  for (const pkg of result.metrics?.packages ?? []) {
+  const currentMetrics = new Map(result.metrics?.packages.map((pkg) => [pkg.root, pkg]));
+  for (const root of new Set([...currentMetrics.keys(), ...(savedMetrics?.keys() ?? [])])) {
     for (const name of METRIC_NAMES) {
       rows.push({
         kind: "metric",
         name,
-        package: pkg.root,
-        value: pkg[name].value,
-        previous: savedMetrics?.get(pkg.root)?.get(name) ?? null,
+        package: root,
+        value: currentMetrics.get(root)?.[name].value ?? null,
+        previous: savedMetrics?.get(root)?.get(name) ?? null,
         threshold: null,
       });
     }
@@ -95,7 +107,7 @@ export function compareWithSavedReport(
     rows,
     warnings: {
       value: result.summary.warn,
-      previous: typeof savedWarnings === "number" ? savedWarnings : null,
+      previous: comparableDiagnostics && typeof savedWarnings === "number" ? savedWarnings : null,
       threshold: maxWarnings ?? null,
     },
   };

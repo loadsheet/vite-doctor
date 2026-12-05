@@ -30,6 +30,7 @@ export interface DiagnosticPolicyInput {
 export interface DiagnosticPolicyResult {
   diagnostics: Diagnostic[];
   suppressedDiagnostics: Diagnostic[];
+  baselineSelection?: string;
   /** Set when `newOnly` filters through a baseline written with another fingerprint scheme. */
   staleBaseline?: StaleBaseline;
   /** Set when `newOnly` filters through a baseline written with the current fingerprint scheme. */
@@ -50,6 +51,7 @@ export interface StaleBaseline {
 }
 
 interface Baseline extends StaleBaseline {
+  selection: string;
   fingerprints: Set<string>;
   entries: BaselineEntry[];
 }
@@ -169,6 +171,7 @@ export function applyDiagnosticPolicy(
   return {
     diagnostics: nextDiagnostics,
     suppressedDiagnostics: suppressed,
+    baselineSelection: input.options.newOnly ? baseline?.selection : undefined,
     staleBaseline: stale
       ? {
           file: baseline.file,
@@ -304,6 +307,7 @@ function readBaseline(root: string, baseline?: string): Baseline | undefined {
   }
   return {
     file,
+    selection: sha256(JSON.stringify([relative(root, file), source])),
     fingerprints: new Set(recorded.keys()),
     entries: [...recorded.values()],
     fingerprintScheme,

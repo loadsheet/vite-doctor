@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "pathe";
 import { afterEach, expect, test } from "vite-plus/test";
-import { createJsonReport } from "../../src/core/index.ts";
+import { createAgentReport, createJsonReport, createTextReport } from "../../src/core/index.ts";
 import { compareWithSavedReport } from "../../src/core/reports/compare.ts";
 import { runViteDoctor } from "../../src/doctor.ts";
 
@@ -80,4 +80,94 @@ test("a saved report from another preset, scope or evidence is refused with the 
   expect(() => compareWithSavedReport(result, { nope: true }, "old.json", undefined)).toThrow(
     "old.json is not a vite-doctor JSON report",
   );
+});
+
+test("removed packages keep their saved Diagnostic ownership and metric values", async () => {
+  const root = workspace({ "src/a.ts": cast, "packages/app/src/a.ts": cast });
+  const options = { root, cache: false, extends: "strict" as const };
+  const saved = JSON.parse(createJsonReport(await runViteDoctor(options)));
+  rmSync(join(root, "packages/app"), { recursive: true });
+
+  const result = await runViteDoctor(options);
+  const { rows } = compareWithSavedReport(result, saved, "before.json", undefined);
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "code",
+        name: "TS0008",
+        package: ".",
+        previous: 2,
+        value: 2,
+      }),
+      expect.objectContaining({
+        kind: "code",
+        name: "TS0008",
+        package: "packages/app",
+        previous: 2,
+        value: 0,
+      }),
+      expect.objectContaining({
+        kind: "metric",
+        name: "assertions",
+        package: "packages/app",
+        previous: 2,
+        value: null,
+      }),
+    ]),
+  );
+});
+
+test("reports without Diagnostic selection compare metrics but not Diagnostic counts", async () => {
+  const root = workspace({ "src/a.ts": cast });
+  const result = await runViteDoctor({ root, cache: false, extends: "strict" });
+  const saved = JSON.parse(createJsonReport(result));
+  delete saved.diagnosticSelection;
+
+  const comparison = compareWithSavedReport(result, saved, "old.json", undefined);
+  expect(comparison.warnings.previous).toBeNull();
+  expect(comparison.rows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "code", name: "TS0008", previous: null, value: 2 }),
+      expect.objectContaining({ kind: "metric", name: "assertions", previous: 2, value: 2 }),
+    ]),
+  );
+});
+
+test("comparison detail yields to Diagnostics under the Report Budget", async () => {
+  const root = workspace({ "src/a.ts": cast });
+  const result = await runViteDoctor({ root, cache: false, extends: "strict" });
+  const comparison = compareWithSavedReport(
+    result,
+    JSON.parse(createJsonReport(result)),
+    "before.json",
+    undefined,
+  );
+  const row = {
+    kind: "metric" as const,
+    name: "assertions",
+    previous: 2,
+    value: 3,
+    threshold: null,
+  };
+  comparison.rows = Array.from({ length: 250 }, (_, index) => ({
+    ...row,
+    package: `packages/app-${index}`,
+  }));
+  result.comparison = comparison;
+  const context = { runOptions: { maxChars: 8000 } };
+  const text = createTextReport(result, context);
+  expect(text.length).toBeLessThanOrEqual(8000);
+  expect(text).toContain("TS0008");
+  expect(text).toContain("250 comparison rows hidden");
+  const agent = createAgentReport(result, context);
+  expect(agent.length).toBeLessThanOrEqual(8000);
+  expect(JSON.parse(agent).groups).toContainEqual(expect.objectContaining({ code: "TS0008" }));
+  expect(JSON.parse(agent).comparison).toMatchObject({
+    rowsHidden: 250,
+    warnings: comparison.warnings,
+  });
+  const full = { runOptions: { maxChars: Infinity } };
+  expect(createTextReport(result, full)).toContain("assertions in packages/app-249");
+  expect(JSON.parse(createAgentReport(result, full)).comparison.rows).toEqual(comparison.rows);
+  expect(JSON.parse(createJsonReport(result)).comparison.rows).toEqual(comparison.rows);
 });

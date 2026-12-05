@@ -46,7 +46,7 @@ type ScopedReportLocations = {
   [scopedReportLocations]?: readonly { file: string; range: SourceRange }[];
 };
 
-export async function applyPolicyFilters(session: ScanSession): Promise<void> {
+export async function applyPolicyFilters(session: ScanSession): Promise<string | undefined> {
   session.diagnostics = settleDiagnosticIdentity(session.diagnostics);
   reportUnusedInlineSuppressions(session);
   reportUnusedConfigSuppressions(session);
@@ -60,6 +60,7 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   if (result.staleBaseline) reportStaleBaseline(session, result.staleBaseline);
   if (result.baseline)
     reportResolvedBaselineEntries(session, result.baseline, beforeOverlapSelection);
+  return result.baselineSelection;
 }
 
 const moduleStateReplacements = new Map([

@@ -14,6 +14,7 @@ export function createJsonReport(result: DoctorRunResult): string {
       root: result.root,
       scope: result.scope,
       summary: result.summary,
+      diagnosticSelection: result.diagnosticSelection,
       diagnostics: result.diagnostics.map((diagnostic) => serializeDiagnostic(result, diagnostic)),
       suppressedDiagnostics: result.suppressedDiagnostics?.map((diagnostic) =>
         serializeDiagnostic(result, diagnostic),

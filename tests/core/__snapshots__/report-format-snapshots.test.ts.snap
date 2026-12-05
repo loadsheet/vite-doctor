@@ -49,6 +49,7 @@ exports[`json and sarif reports keep their exact output 1`] = `
     "info": 0,
     "fixable": 0
   },
+  "diagnosticSelection": "b8543100b5e507085667cbc9fd298d7c2237970c0bee43cd8c87fb1391384e98",
   "diagnostics": [
     {
       "fingerprint": "49a6fe644985106f1ae6c5f3e3a324c512f4bcb68907f0339f936f485d96f638",
@@ -510,6 +511,7 @@ exports[`json and sarif reports keep their exact output 2`] = `
     "info": 0,
     "fixable": 0
   },
+  "diagnosticSelection": "b8543100b5e507085667cbc9fd298d7c2237970c0bee43cd8c87fb1391384e98",
   "diagnostics": [
     {
       "fingerprint": "49a6fe644985106f1ae6c5f3e3a324c512f4bcb68907f0339f936f485d96f638",

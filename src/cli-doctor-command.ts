@@ -179,6 +179,10 @@ export function addDoctorRunCommand(
       const compareFile = stringOrUndefined(options.compare);
       if (compareFile && format === "sarif")
         throw new Error("--compare applies to text, json, and agent reports.");
+      if (compareFile && (runOptions.fix || runOptions.unsafeFix || runOptions.updateBaseline))
+        throw new Error(
+          "--compare cannot be combined with --fix, --unsafe-fix, or --update-baseline.",
+        );
       const compare = compareFile
         ? readSavedReport(resolve(cwd, compareFile), compareFile)
         : undefined;

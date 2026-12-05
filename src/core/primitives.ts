@@ -590,6 +590,8 @@ export interface DoctorRunResult {
   version: string;
   reportVersion?: 4;
   extends?: DoctorSerializableConfig["extends"];
+  /** Digest of the Rule selection and filters that determine which Diagnostics are counted. */
+  diagnosticSelection?: string;
   /** The workspace root's own framework. `workspacePackages` lists each package's framework. */
   framework: DoctorFramework;
   root: string;
