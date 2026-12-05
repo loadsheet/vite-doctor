@@ -50,6 +50,7 @@ import { owningWorkspacePackage } from "./workspace-packages.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
 import { projectWorkspacePackages } from "./applicability.js";
 import {
+  collectRuleReplacements,
   resolvedConfig,
   resolveRuleConfigs,
   resolveRuleOverrides,
@@ -108,6 +109,7 @@ export interface ScanSession {
   enabledRules: DoctorRule[];
   coversConfiguredPresets: boolean;
   ruleScopes: Map<string, ReadonlySet<string>>;
+  ruleReplacements: ReadonlyMap<string, readonly string[]>;
   workspaceActivations: WorkspacePackageActivation[];
   rulePacks: RulePackActivation[];
   evidenceSources: EvidenceSourceRun[];
@@ -219,6 +221,7 @@ export async function createScanSession(options: DoctorRunOptions): Promise<Scan
   const helpers = createHelpers();
   const handlesByPath = new Map<string, SourceFileHandle>();
   const context = contextKey(project, config, options);
+  const ruleReplacements = collectRuleReplacements(selection.rules);
   const ruleInputs = new RuleInputs(
     root,
     (path) => handlesByPath.get(path)?.text,
@@ -243,12 +246,13 @@ export async function createScanSession(options: DoctorRunOptions): Promise<Scan
     suppressedDiagnostics: [],
     cache,
     contextKey: context,
-    ruleKeys: ruleKeys(registry, selection.rules, context),
+    ruleKeys: ruleKeys(registry, selection.rules, context, ruleReplacements),
     ruleInputs,
     helpers,
     enabledRules: selection.rules,
     coversConfiguredPresets: selection.coversConfiguredPresets,
     ruleScopes: selection.scopes,
+    ruleReplacements,
     workspaceActivations: workspacePackageActivations(project, activations),
     rulePacks: registry.packs
       .map((pack) => ({
@@ -523,6 +527,29 @@ export function fileRuleConfig(
   ruleId: string,
   file: string,
 ): ResolvedRuleConfig {
+  const config = configuredFileRule(session, ruleId, file);
+  if (config.enabled && hasFileRuleReplacement(session, ruleId, file))
+    return { ...config, enabled: false };
+  return config;
+}
+
+export function hasFileRuleReplacement(
+  session: ScanSession,
+  ruleId: string,
+  file: string,
+): boolean {
+  return (
+    session.ruleReplacements
+      .get(ruleId)
+      ?.some((replacement) => configuredFileRule(session, replacement, file).enabled) ?? false
+  );
+}
+
+function configuredFileRule(
+  session: ScanSession,
+  ruleId: string,
+  file: string,
+): ResolvedRuleConfig {
   if (!ruleInScope(session, ruleId, file)) return RULE_OFF;
   let config = resolvedConfig(session.ruleConfigs, ruleId);
   if (!session.ruleOverrides.length) return config;
@@ -601,6 +628,7 @@ export function ruleKeys(
   registry: RuleRegistry,
   rules: readonly DoctorRule[],
   context: string,
+  replacements: ScanSession["ruleReplacements"],
 ): Map<DoctorRule, string> {
   const packs = new Map<DoctorRule, RulePack>();
   for (const pack of registry.packs) for (const rule of pack.rules) packs.set(rule, pack);
@@ -616,6 +644,7 @@ export function ruleKeys(
             pack?.name ?? "",
             pack?.version ?? "",
             rule.create.toString(),
+            ...(replacements.get(rule.meta.id) ?? []),
           ].join("\0"),
         ).slice(0, 32),
       ];
