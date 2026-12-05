@@ -19,6 +19,8 @@ test.each([
   "const count = ref(0); watchEffect(async () => { do { console.log(count.value) } while (await load(), false) })",
   "const count = ref(0); watchEffect(async () => { switch (mode) { case 1: await load(); break; case 2: console.log(count.value) } })",
   "const count = ref(0); watchEffect(async () => { switch (mode) { case 1: if (enabled) { await load(); break }; case 2: console.log(count.value) } })",
+  "const count = ref(0); watchEffect(async () => { switch (mode) { case 'cached': log(count.value); await load(); render(count.value); break; case await select(): break } })",
+  "const count = ref(0); watchEffect(async () => { switch (mode) { case 1: await load(); case count.value: break } })",
   "const count = ref(0); watchEffect(async () => { false && await load(); console.log(count.value) })",
   "const count = ref(0); watchEffect(async () => { true || await load(); console.log(count.value) })",
   "const count = ref(0); watchEffect(async () => { if (false) await load(); console.log(count.value) })",
@@ -93,6 +95,9 @@ test.each([
   "const count = ref(0); watchEffect(async () => { for (const item of items) { if (skip(item)) { await load(); continue }; log(count.value); await load(); render(count.value); break } })",
   "const count = ref(0); watchEffect(async () => { do { if (skip) { await load(); continue }; log(count.value); await load(); render(count.value) } while (enabled) })",
   "const count = ref(0); watchEffect(async () => { switch (mode) { default: { log(count.value); await load(); render(count.value); break } case await select(): break } })",
+  "const count = ref(0); watchEffect(async () => { switch (mode) { case await select(): break; case 'cached': { log(count.value); await load(); render(count.value); break } } })",
+  "const count = ref(0); watchEffect(async () => { switch (mode) { case 1: await load(); case 2: { log(count.value); await load(); render(count.value); break } } })",
+  "const count = ref(0); watchEffect(async () => { switch (mode) { case await select(): break; case count.value: break } })",
 ])("reports a reactive dependency read after suspension: %s", async (script) => {
   const result = await runVueSfcRuleFixture(
     noAsyncWatchEffectAfterAwaitRead,

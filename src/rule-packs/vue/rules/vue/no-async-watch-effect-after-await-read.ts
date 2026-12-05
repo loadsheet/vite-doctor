@@ -400,15 +400,27 @@ function scanForEach(
 
 function scanSwitch(state: ScanState, node: NodeOf<"SwitchStatement">, after: boolean): ReadState {
   const discriminant = scan(state, node.discriminant, after, node);
-  const selectionAfter =
-    discriminant.after ||
-    (state.collectingSuspension && node.cases.some(({ test }) => scan(state, test).after));
+  let selectionAfter = discriminant.after;
+  let found = discriminant.found;
+  const selectorPrefixes = node.cases.map((branch) => {
+    const test = scan(state, branch.test, selectionAfter, branch);
+    selectionAfter = test.after;
+    found ||= test.found;
+    return selectionAfter;
+  });
   let fallthrough = false;
   let afterSwitch = selectionAfter;
-  let found = discriminant.found;
   let continueAfter = new Map<string | null, boolean>();
-  for (const branch of node.cases) {
-    const selected = scan(state, branch, selectionAfter || fallthrough, node);
+  for (const [index, branch] of node.cases.entries()) {
+    const selected: ReadState = {
+      after: fallthrough || (branch.test ? selectorPrefixes[index] : selectionAfter),
+      found: false,
+      continues: true,
+    };
+    for (const statement of branch.consequent) {
+      if (!selected.continues) break;
+      absorb(selected, scan(state, statement, selected.after, branch));
+    }
     found ||= selected.found;
     afterSwitch ||= selected.breakAfter ?? false;
     continueAfter = mergeContinuations(continueAfter, selected.continueAfter);
@@ -562,8 +574,11 @@ function readBefore(state: ScanState, read: Node): boolean {
       tracked = true;
     if (current.type === "LogicalExpression" && child === current.right && reads(current.left))
       tracked = true;
-    if (current.type === "BlockStatement") {
-      for (const statement of current.body) {
+    if (
+      current.type === "BlockStatement" ||
+      (current.type === "SwitchCase" && child !== current.test)
+    ) {
+      for (const statement of current.type === "SwitchCase" ? current.consequent : current.body) {
         if (statement === child) break;
         if (reads(statement)) {
           tracked = true;
