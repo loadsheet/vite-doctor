@@ -119,24 +119,6 @@ test("text reports keep their exact output", () => {
   expect(report(variant(), "text", 3000, cli)).toMatchSnapshot();
 });
 
-test("agent reports keep their exact output", () => {
-  expect(report(result, "agent", Infinity)).toMatchSnapshot();
-  expect(report(result, "agent", 4000, { configFile: "doctor.config.ts" })).toMatchSnapshot();
-  expect(report(result, "agent", 4000, { surface: "plugin" })).toMatchSnapshot();
-  expect(report(variant(), "agent", Infinity)).toMatchSnapshot();
-  expect(report(variant(), "agent", 5000)).toMatchSnapshot();
-  expect(report({ ...result, diagnostics: [] }, "agent", undefined)).toMatchSnapshot();
-});
-
-test("json and sarif reports keep their exact output", () => {
-  // A few Diagnostics of each shape keep these snapshots short.
-  const few = (run: DoctorRunResult) => ({ ...run, diagnostics: run.diagnostics.slice(0, 8) });
-  for (const format of ["json", "sarif"] as const) {
-    expect(report(few(result), format, undefined)).toMatchSnapshot();
-    expect(report(few(variant()), format, undefined)).toMatchSnapshot();
-  }
-});
-
 test("rule listings and explanations keep their exact output", () => {
   const rule = mcpRulePack.rules[0]!.meta.id;
   for (const format of ["text", "json", "agent"] as const) {

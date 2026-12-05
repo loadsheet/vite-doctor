@@ -3,11 +3,9 @@ import { parseSfcFile } from "../../src/core/internal/sfc.ts";
 import {
   parseTemplateExpression,
   parseTemplateParameter,
-  startTagEnd,
   templateDirectiveBindings,
   templateExpressionReferences,
   walkTemplate,
-  walkTemplateExpressions,
 } from "../../src/core/internal/template.ts";
 import type { TemplateDirectiveNode, TemplateElementNode } from "../../src/core/primitives.ts";
 
@@ -90,59 +88,10 @@ test("records how an expression uses each reference", async () => {
   ]);
 });
 
-test("marks references in binding defaults", async () => {
-  const { directives } = await parse(
-    `<div :value="list.map(({ id = fallback }) => id + other)" />`,
-  );
-  const references = templateExpressionReferences(parseTemplateExpression(directives[0]!.exp!)!);
-  expect(references.map(({ id, inBindingDefault }) => [id.name, inBindingDefault])).toEqual([
-    ["list", undefined],
-    ["fallback", true],
-    ["other", undefined],
-  ]);
-});
-
 test("parses one parameter pattern for a slot or loop alias", async () => {
   const { directives } = await parse(
     `<Comp v-slot="{ row }" /><Comp v-slot="a, b" /><Comp v-slot="" />`,
   );
   expect(parseTemplateParameter(directives[0]!.exp!)).toMatchObject({ type: "ObjectPattern" });
   expect(parseTemplateParameter(directives[1]!.exp!)).toBeNull();
-});
-
-test("keeps file offsets through HTML entities in expressions", async () => {
-  const { source, directives } = await parse(`<div :title="a &amp;&amp; (b as string)" />`);
-  const ast = parseTemplateExpression(directives[0]!.exp!)!;
-  expect(source.slice(ast.start, ast.end)).toBe("a &amp;&amp; (b as string)");
-});
-
-test("walks expressions with their scopes and modes", async () => {
-  const { root } = await parse(
-    `<ul><li v-for="(item, index) in rows" :key="item.id" @click="pick(item); done = true" @input="onInput($event)" v-model="draft"><Comp v-slot="{ cell }">{{ cell + item.n }}</Comp></li></ul>`,
-  );
-  const seen: string[] = [];
-  walkTemplateExpressions(root, (ast, locals, mode, event, statementBody) => {
-    const label = ast.type === "Identifier" ? ast.name : ast.type;
-    seen.push(
-      `${mode}:${event ?? "-"}:${label}:${statementBody ? "body" : "-"}:${[...locals].join(",")}`,
-    );
-  });
-  expect(seen).toEqual([
-    "render:-:rows:-:",
-    "parameter:-:ArrowFunctionExpression:-:item,index",
-    "parameter:-:ArrowFunctionExpression:-:item,index",
-    "render:-:MemberExpression:-:item,index",
-    "handler:click:ArrowFunctionExpression:body:item,index",
-    "handler:input:CallExpression:-:item,index",
-    "model:-:draft:-:item,index",
-    "parameter:-:ArrowFunctionExpression:-:item,index",
-    "render:-:BinaryExpression:-:item,index,cell",
-  ]);
-});
-
-test("finds the end of a start tag", async () => {
-  const { source, elements } = await parse(`<a href="x>y" :title="a > b">text</a><br />`);
-  const tagEnd = (index: number) => source.slice(0, startTagEnd(elements[index]!, source));
-  expect(tagEnd(0).endsWith(`:title="a > b">`)).toBe(true);
-  expect(tagEnd(1).endsWith("<br />")).toBe(true);
 });

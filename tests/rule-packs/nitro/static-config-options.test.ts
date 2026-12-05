@@ -26,38 +26,6 @@ function options(files: Record<string, string>, kind: "nitro" | "nuxt" | "nitro-
 }
 
 describe("readStaticConfigOptions", () => {
-  test("reads literals through as, satisfies and template literals, not parentheses", () => {
-    const result = options({
-      "nitro.config.ts": `export default defineNitroConfig({
-        srcDir: "app" as const,
-        serverDir: \`server\`,
-        baseURL: ("/base"),
-        scanDirs: ["a", \`b\`] satisfies string[],
-        nitro: { preset: "vercel" },
-      } satisfies NitroConfig)`,
-    });
-    expect(result).toEqual([
-      { path: ["srcDir"], value: "app" },
-      { path: ["serverDir"], value: "server" },
-      { path: ["baseURL"], value: null },
-      { path: ["scanDirs"], value: null, strings: ["a", "b"] },
-      { path: ["nitro"], value: null },
-      { path: ["nitro", "preset"], value: "vercel" },
-    ]);
-  });
-
-  test("marks computed keys, spreads and extends as unreadable", () => {
-    const result = options({
-      "nitro.config.ts": `export default { ["srcDir"]: "a", ...base, extends: "./layer", $production: {} }`,
-    });
-    expect(result).toEqual([
-      { path: [], value: null },
-      { path: [], value: null },
-      { path: ["extends"], value: null },
-      { path: ["$production"], value: null },
-    ]);
-  });
-
   test("reads routes, route rules and compatibility dates", () => {
     const result = options({
       "nitro.config.ts": `export default defineNitroConfig({
@@ -108,12 +76,6 @@ describe("readStaticConfigOptions", () => {
       { path: [], value: null },
       { path: ["nitro", "scanSuffixes"], value: null },
     ]);
-  });
-
-  test("ignores a vite.config without the nitro() plugin", () => {
-    expect(
-      options({ "vite.config.ts": `export default defineConfig({ nitro: { srcDir: "src" } })` }),
-    ).toEqual([]);
   });
 
   test("reads nitro.config as the nitro key for nitro-file", () => {

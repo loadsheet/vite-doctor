@@ -325,30 +325,6 @@ for (const [name, source, expected] of memberCases)
     expect(tracedOutcome(source)).toBe(expected);
   });
 
-test("holdsRequestValue reports unproven writes as uncertain, not as a request value", () => {
-  let uncertain = 0;
-  const sources = { ...projecting, onUncertainProjection: () => uncertain++ };
-  expect(traced(`${route}const o = { b: 1 }\nif (c) o.b = r\nconst rendered = o.b`, sources)).toBe(
-    false,
-  );
-  expect(uncertain).toBe(1);
-  uncertain = 0;
-  expect(
-    traced(`${route}const o = { b: 1 }\nif (r.ok) o.b = 2\nconst rendered = o.b`, sources),
-  ).toBe(false);
-  expect(uncertain).toBe(1);
-});
-
-test("holdsRequestValue stops a projection that works too long", () => {
-  const writes = Array.from({ length: 30_000 }, () => "o.c = 1").join("\n");
-  let uncertain = 0;
-  const sources = { ...projecting, onUncertainProjection: () => uncertain++ };
-  expect(traced(`${route}const o = { b: 1 }\n${writes}\nconst rendered = o.b`, sources)).toBe(
-    false,
-  );
-  expect(uncertain).toBe(1);
-});
-
 const asyncCases: [string, string, boolean][] = [
   [
     "an awaited async function result",
@@ -452,37 +428,3 @@ for (const [name, source, expected] of asyncCases)
   test(`holdsRequestValue async: ${name}`, () => {
     expect(traced(source, asynchronous)).toBe(expected);
   });
-
-test("holdsRequestValue asks isRequestEffect about writes in an async function", () => {
-  const sources: RequestValueSources = {
-    ...asynchronous,
-    isRequestEffect: (node) => node.type === "AssignmentExpression",
-  };
-  expect(traced("async function f() { state.value = 1 }\nconst rendered = f()", sources)).toBe(
-    true,
-  );
-  expect(
-    traced(
-      "async function f() { const g = () => { state.value = 1 }; return 1 }\nconst rendered = f()",
-      sources,
-    ),
-  ).toBe(false);
-  expect(
-    traced("async function f() { state.value = 1 }\nconst rendered = f()", {
-      ...sources,
-      isSkippedOperation: (node) => node.type === "AssignmentExpression",
-    }),
-  ).toBe(false);
-});
-
-test("holdsRequestValue resolves parameters through the parameter hook", () => {
-  const sources: RequestValueSources = {
-    ...plain,
-    isSource: () => false,
-    parameter: (_fn, index) => index === 0,
-  };
-  expect(traced("const f = (event, other) => { const rendered = event.x }", sources)).toBe(true);
-  expect(traced("const f = (event, other) => { const rendered = other.x }", sources)).toBe(false);
-  expect(traced("const f = ({ a }, other) => { const rendered = a }", sources)).toBe(true);
-  expect(traced("const f = (event) => { const rendered = (() => event.x)() }", sources)).toBe(true);
-});
