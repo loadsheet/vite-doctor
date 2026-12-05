@@ -13,12 +13,8 @@ import { unresolvedRuntimeInventory } from "./runtime-packages.js";
 import type { GraphSummary } from "./cache-store.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 import { defaultConfigDiagnosticMetadata } from "../diagnostic-metadata.js";
-import {
-  applyDiagnosticPolicy,
-  settleDiagnosticIdentity,
-  type BaselineEntry,
-  type StaleBaseline,
-} from "./diagnostic-policy.js";
+import type { BaselineEntry, StaleBaseline } from "./baseline.js";
+import { applyDiagnosticPolicy, settleDiagnosticIdentity } from "./diagnostic-policy.js";
 import { hasRuleSourceCoverage, isTestFileHandle } from "./facts.js";
 import { collectExternalGitChanges } from "./git-change-ranges.js";
 import { isPathInside } from "./fix-application.js";

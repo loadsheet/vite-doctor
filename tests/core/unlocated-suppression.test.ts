@@ -80,7 +80,7 @@ test("baseline suppression still applies to a manifest diagnostic without a sour
     files: {
       ...files,
       "baseline.json": JSON.stringify({
-        version: 2,
+        version: 3,
         fingerprintScheme: FINGERPRINT_SCHEME,
         diagnostics: [{ fingerprint: initial.diagnostics[0]!.fingerprint }],
       }),

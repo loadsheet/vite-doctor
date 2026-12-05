@@ -1,9 +1,14 @@
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "pathe";
+import { readFileSync } from "node:fs";
+import { relative, resolve } from "pathe";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
 import type { Diagnostic } from "../primitives.js";
-import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
-import { writeFileAtomic, type AtomicWriteOptions } from "./atomic-write.js";
+import {
+  readBaseline,
+  refuseBaselineGrowth,
+  writeBaseline,
+  type BaselineEntry,
+  type StaleBaseline,
+} from "./baseline.js";
 import { lineColumnAt } from "./line-index.js";
 import { loadVueCompilerSfc } from "./lazy-parsers.js";
 import { walkAstFacts } from "./facts.js";
@@ -16,8 +21,7 @@ import {
   templateAstFromDescriptor,
   walkTemplate,
 } from "./template.js";
-import { errorCode, isRecord, sha256 } from "./utils.js";
-import { viteDoctorVersion } from "../../version.js";
+import { isRecord, sha256 } from "./utils.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 
 export interface DiagnosticPolicyInput {
@@ -35,26 +39,6 @@ export interface DiagnosticPolicyResult {
   /** Set when `newOnly` filters through a baseline written with the current fingerprint scheme. */
   baseline?: { file: string; entries: BaselineEntry[] };
 }
-
-export interface BaselineEntry {
-  fingerprint: string;
-  ruleId?: string;
-  /** As recorded, usually relative to the project root. */
-  file?: string;
-}
-
-export interface StaleBaseline {
-  file: string;
-  fingerprintScheme?: number;
-  doctorVersion?: string;
-}
-
-interface Baseline extends StaleBaseline {
-  fingerprints: Set<string>;
-  entries: BaselineEntry[];
-}
-
-export type BaselineWriteHooks = NonNullable<AtomicWriteOptions["fs"]>;
 
 export interface InlineSuppression {
   /** Zero-based line of the directive. */
@@ -140,7 +124,9 @@ export function applyDiagnosticPolicy(
 ): DiagnosticPolicyResult {
   const suppressed: Diagnostic[] = [];
   const inline = new InlineSuppressionIndex();
-  const baseline = readBaseline(input.root, input.options.baseline);
+  const baseline = readBaseline(input.root, input.options.baseline, {
+    replaceLegacy: input.options.updateBaseline,
+  });
   const fingerprints = baseline?.fingerprints ?? new Set<string>();
   const eligible = input.diagnostics.filter((diagnostic) => {
     const suppression = findSuppression(input.root, input.config, diagnostic, inline);
@@ -150,8 +136,11 @@ export function applyDiagnosticPolicy(
   });
   const selected = selectOverlappingDiagnostics?.(eligible) ?? eligible;
 
-  if (input.options.updateBaseline && input.options.baseline)
-    writeBaseline(input.root, input.options.baseline, [...selected, ...suppressed]);
+  if (input.options.updateBaseline && input.options.baseline) {
+    const recorded = [...selected, ...suppressed];
+    refuseBaselineGrowth(input.root, baseline, recorded, input.options.allowRaise);
+    writeBaseline(input.root, input.options.baseline, recorded);
+  }
 
   const nextDiagnostics = input.options.newOnly
     ? selected.filter((diagnostic) => {
@@ -225,148 +214,6 @@ export function settleDiagnosticIdentity(diagnostics: Diagnostic[]): Diagnostic[
     }
   }
   return unique;
-}
-
-function readBaseline(root: string, baseline?: string): Baseline | undefined {
-  if (!baseline) return undefined;
-  const file = resolve(root, baseline);
-  const invalid = (reason: string) => doctorInternalDiagnostics.DOC0025({ file, reason });
-  let source: string;
-  try {
-    source = readFileSync(file, "utf8");
-  } catch (error) {
-    const code = errorCode(error);
-    if (code === "ENOENT") return undefined;
-    throw invalid(`Cannot read the file${code ? ` (${code})` : ""}.`);
-  }
-  let json: unknown;
-  try {
-    json = JSON.parse(source);
-  } catch {
-    throw invalid("The file is not valid JSON.");
-  }
-  let entries: unknown[];
-  let fingerprintScheme: number | undefined;
-  let doctorVersion: string | undefined;
-  let report = false;
-  if (Array.isArray(json)) entries = json;
-  else if (json && typeof json === "object" && "diagnostics" in json) {
-    const scheme = "fingerprintScheme" in json ? json.fingerprintScheme : undefined;
-    if (scheme !== undefined && typeof scheme !== "number")
-      throw invalid('Expected "fingerprintScheme" to be a number.');
-    fingerprintScheme = scheme;
-    if ("reportVersion" in json) {
-      if (json.reportVersion !== 3 && json.reportVersion !== 4)
-        throw invalid("Expected Doctor JSON report version 3 or 4.");
-      report = true;
-      if ("version" in json && typeof json.version === "string") doctorVersion = json.version;
-    } else if ("version" in json && json.version === 2) {
-      if (scheme === undefined) throw invalid('Baseline version 2 requires "fingerprintScheme".');
-      if ("doctorVersion" in json && typeof json.doctorVersion === "string")
-        doctorVersion = json.doctorVersion;
-    } else if ("version" in json && json.version !== 1)
-      throw invalid("Expected baseline version 1 or 2.");
-    if (!Array.isArray(json.diagnostics)) throw invalid('Expected a "diagnostics" array.');
-    const suppressedEntries =
-      "suppressedDiagnostics" in json ? json.suppressedDiagnostics : undefined;
-    if (suppressedEntries !== undefined && !Array.isArray(suppressedEntries))
-      throw invalid('Expected a "suppressedDiagnostics" array.');
-    entries = [...json.diagnostics, ...(suppressedEntries ?? [])];
-  } else throw invalid('Expected an array or an object containing a "diagnostics" array.');
-
-  const recorded = new Map<string, BaselineEntry>();
-  for (const [index, entry] of entries.entries()) {
-    const object = isRecord(entry) ? entry : {};
-    const fingerprint = "fingerprint" in object ? object.fingerprint : entry;
-    if (typeof fingerprint !== "string" || !fingerprint.length)
-      throw invalid(`Entry ${index + 1} must contain a non-empty string fingerprint.`);
-    if (recorded.has(fingerprint)) continue;
-    const location = object.location;
-    const reportPath =
-      report && location && typeof location === "object" && "path" in location
-        ? location.path
-        : undefined;
-    recorded.set(fingerprint, {
-      fingerprint,
-      ruleId:
-        typeof object.ruleId === "string"
-          ? object.ruleId
-          : report && typeof object.rule === "string"
-            ? object.rule
-            : undefined,
-      file:
-        typeof object.file === "string"
-          ? object.file
-          : typeof reportPath === "string"
-            ? reportPath
-            : undefined,
-    });
-  }
-  return {
-    file,
-    fingerprints: new Set(recorded.keys()),
-    entries: [...recorded.values()],
-    fingerprintScheme,
-    doctorVersion,
-  };
-}
-
-export function writeBaseline(
-  root: string,
-  baseline: string,
-  diagnostics: Diagnostic[],
-  hooks: BaselineWriteHooks = {},
-): void {
-  const file = resolve(root, baseline);
-  mkdirSync(dirname(file), { recursive: true });
-  const target = baselineTarget(file);
-  const text = `${JSON.stringify(
-    {
-      version: 2,
-      fingerprintScheme: FINGERPRINT_SCHEME,
-      doctorVersion: viteDoctorVersion,
-      diagnostics: diagnostics
-        .map((diagnostic) => ({
-          ruleId: diagnostic.ruleId,
-          file: relative(root, diagnostic.file),
-          fingerprint: diagnostic.fingerprint,
-        }))
-        .sort((a, b) =>
-          `${a.ruleId}:${a.file}:${a.fingerprint}`.localeCompare(
-            `${b.ruleId}:${b.file}:${b.fingerprint}`,
-          ),
-        ),
-    },
-    null,
-    2,
-  )}\n`;
-  writeFileAtomic(target.path, text, {
-    mode: target.mode === undefined ? undefined : target.mode & 0o7777,
-    fs: hooks,
-  });
-}
-
-function baselineTarget(file: string): { path: string; mode?: number } {
-  let target = file;
-  const visited = new Set<string>();
-  for (;;) {
-    let entry;
-    try {
-      entry = lstatSync(target);
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return { path: target };
-      throw error;
-    }
-    if (!entry.isSymbolicLink()) return { path: target, mode: entry.mode };
-    if (visited.has(target))
-      throw Object.assign(new Error(`Baseline path contains a symlink loop: ${file}`), {
-        code: "ELOOP",
-      });
-    visited.add(target);
-    const link = readlinkSync(target);
-    if (isAbsolute(link)) target = link;
-    else target = resolve(realpathSync(dirname(target)), link);
-  }
 }
 
 type ConfigSuppression = NonNullable<DoctorConfig["suppressions"]>[number];

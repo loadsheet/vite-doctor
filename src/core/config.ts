@@ -43,6 +43,11 @@ export interface DoctorRunOptions {
   maxChars?: number;
   baseline?: string;
   updateBaseline?: boolean;
+  /**
+   * Diagnostic Codes `updateBaseline` may add to an existing baseline. An update that would add
+   * any other code writes nothing and fails.
+   */
+  allowRaise?: string[];
   newOnly?: boolean;
   severity?: "error" | "warn" | "info";
   rules?: string;

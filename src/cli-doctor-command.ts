@@ -136,6 +136,10 @@ export function addDoctorRunCommand(
     .option("--since <ref>", "Report diagnostics on lines changed since a Git ref.")
     .option("--baseline <file>", "Diagnostic baseline file.")
     .option("--update-baseline", "Write current Diagnostic fingerprints to the baseline file.")
+    .option(
+      "--allow-raise <codes>",
+      "Comma-separated Diagnostic Codes --update-baseline may add to an existing baseline.",
+    )
     .option("--format <format>", "Output: text, json, sarif, or agent.")
     .option(
       "--max-chars <count>",

@@ -52,9 +52,9 @@ test.each([
   ["scalar document", "42"],
   ["missing diagnostics", "{}"],
   ["non-array diagnostics", '{"diagnostics":{}}'],
-  ["unsupported version", '{"version":3,"diagnostics":[]}'],
-  ["version 2 without a fingerprint scheme", '{"version":2,"diagnostics":[]}'],
-  ["non-numeric fingerprint scheme", '{"version":2,"fingerprintScheme":"2","diagnostics":[]}'],
+  ["unsupported version", '{"version":4,"diagnostics":[]}'],
+  ["version 3 without a fingerprint scheme", '{"version":3,"diagnostics":[]}'],
+  ["non-numeric fingerprint scheme", '{"version":3,"fingerprintScheme":"2","diagnostics":[]}'],
   ["string version", '{"version":"1","diagnostics":[]}'],
   ["unsupported report version", '{"version":"0.0.12","reportVersion":5,"diagnostics":[]}'],
   ["string report version", '{"version":"0.0.12","reportVersion":"3","diagnostics":[]}'],
@@ -95,7 +95,7 @@ test.each(["strings", "objects", "unversioned", "versioned"])(
           ? entries
           : format === "unversioned"
             ? { diagnostics: entries }
-            : { version: 1, diagnostics: entries };
+            : { version: 3, fingerprintScheme: FINGERPRINT_SCHEME, diagnostics: entries };
     writeFileSync(baseline, JSON.stringify(value));
     const result = applyDiagnosticPolicy(input);
     expect(result.diagnostics).toEqual([]);
@@ -124,7 +124,7 @@ test("Doctor JSON reports remain usable as baselines and can be updated", () => 
   expect(readFileSync(baseline, "utf8")).toBe(report);
   applyDiagnosticPolicy({ ...input, options: { ...input.options, updateBaseline: true } });
   expect(JSON.parse(readFileSync(baseline, "utf8"))).toMatchObject({
-    version: 2,
+    version: 3,
     fingerprintScheme: FINGERPRINT_SCHEME,
   });
   expect(applyDiagnosticPolicy(input).diagnostics).toEqual([]);
@@ -155,13 +155,13 @@ test("a missing baseline can still be initialized and used on the next run", () 
   expect(applyDiagnosticPolicy(input).diagnostics).toEqual([diagnostic]);
   applyDiagnosticPolicy({ ...input, options: { ...input.options, updateBaseline: true } });
   expect(JSON.parse(readFileSync(baseline, "utf8"))).toMatchObject({
-    version: 2,
+    version: 3,
     fingerprintScheme: FINGERPRINT_SCHEME,
   });
   expect(applyDiagnosticPolicy(input).diagnostics).toEqual([]);
 });
 
-test.each(["[]", '{"version":1,"diagnostics":[]}'])(
+test.each(["[]", '{"diagnostics":[]}'])(
   "an empty valid baseline keeps current findings: %s",
   (contents) => {
     const { input, diagnostic } = fixture(contents);
@@ -209,16 +209,12 @@ test.each(["json", "agent", "sarif"])(
 );
 
 test.each([
-  [
-    "a version 1 baseline",
-    (fingerprint: string) => ({ version: 1, diagnostics: [{ fingerprint }] }),
-  ],
   ["an unversioned baseline", (fingerprint: string) => ({ diagnostics: [{ fingerprint }] })],
   ["a fingerprint array", (fingerprint: string) => [fingerprint]],
   [
     "an older fingerprint scheme",
     (fingerprint: string) => ({
-      version: 2,
+      version: 3,
       fingerprintScheme: FINGERPRINT_SCHEME - 1,
       doctorVersion: "0.0.12",
       diagnostics: [{ fingerprint }],
@@ -245,7 +241,7 @@ test("baselines record the fingerprint scheme and Doctor version that wrote them
   const { baseline, input } = fixture();
   applyDiagnosticPolicy({ ...input, options: { ...input.options, updateBaseline: true } });
   expect(JSON.parse(readFileSync(baseline, "utf8"))).toMatchObject({
-    version: 2,
+    version: 3,
     fingerprintScheme: FINGERPRINT_SCHEME,
     doctorVersion: viteDoctorVersion,
   });
@@ -267,7 +263,7 @@ test("a current JSON report is not reported as a stale baseline", () => {
 
 test("updating a stale baseline does not report it as stale", () => {
   const { baseline, diagnostic, input } = fixture();
-  writeFileSync(baseline, JSON.stringify({ version: 1, diagnostics: [diagnostic] }));
+  writeFileSync(baseline, JSON.stringify({ diagnostics: [diagnostic] }));
   const result = applyDiagnosticPolicy({
     ...input,
     options: { ...input.options, updateBaseline: true },
@@ -296,7 +292,6 @@ async function runWithStaleBaseline(
     files: {
       ...files,
       [baseline]: JSON.stringify({
-        version: 1,
         diagnostics: [{ fingerprint: finding!.fingerprint }],
       }),
     },

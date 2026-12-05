@@ -164,6 +164,14 @@ export function validateReportBudget(
 export function validateCliRunOptions(options: DoctorRunOptions): void {
   if (options.updateBaseline && !options.baseline)
     throw new Error("--update-baseline requires --baseline <file>.");
+  if (options.allowRaise) {
+    if (!options.updateBaseline) throw new Error("--allow-raise requires --update-baseline.");
+    const invalid = options.allowRaise.find((code) => !/^[A-Z]+\d{4}$/.test(code));
+    if (invalid !== undefined || !options.allowRaise.length)
+      throw new Error(
+        `--allow-raise takes Diagnostic Codes such as TS0023, not ${JSON.stringify(invalid ?? "")}.`,
+      );
+  }
   if (options.framework && !frameworks.has(options.framework)) {
     throw new Error(
       `Unknown framework ${JSON.stringify(options.framework)}. Expected ${[...frameworks].join(", ")}.`,

@@ -972,7 +972,7 @@ test("baseline recovery keeps the full Rule coverage that produced DOC0039", asy
         (_, index) => `export const { MODE: mode${index} } = import.meta.env;`,
       ).join("\n"),
       "baseline.json": JSON.stringify({
-        version: 2,
+        version: 3,
         fingerprintScheme: FINGERPRINT_SCHEME,
         diagnostics: Array.from({ length: 15 }, (_, index) => ({
           ruleId: "vite/env/no-client-secret-pattern",
@@ -2360,8 +2360,14 @@ test("CLI can record and refresh a baseline while retaining new-only findings", 
       expect(first.diagnostics.map((item: { code: string }) => item.code)).toEqual(["VITE0009"]);
       const readBaseline = () => JSON.parse(readFileSync(join(root, baseline), "utf8"));
       expect(readBaseline()).toMatchObject({
-        version: 2,
-        diagnostics: [{ fingerprint: first.diagnostics[0].fingerprint, file: "src/known.ts" }],
+        version: 3,
+        diagnostics: [
+          {
+            code: "VITE0009",
+            fingerprint: first.diagnostics[0].fingerprint,
+            file: "src/known.ts",
+          },
+        ],
       });
 
       const known = await runCli([...args, "--new-only"], root);
@@ -2372,7 +2378,22 @@ test("CLI can record and refresh a baseline while retaining new-only findings", 
         join(root, "src/new.ts"),
         "export const token = import.meta.env.VITE_API_SECRET",
       );
-      const added = await runCli([...args, "--new-only", "--update-baseline"], root);
+      const recorded = readFileSync(join(root, baseline), "utf8");
+      const refused = await runCli([...args, "--new-only", "--update-baseline"], root);
+      expect(refused.code).toBe(2);
+      expect(JSON.parse(refused.output).error.message).toContain("--allow-raise VITE0009");
+      expect(readFileSync(join(root, baseline), "utf8")).toBe(recorded);
+      const otherCode = await runCli(
+        [...args, "--new-only", "--update-baseline", "--allow-raise", "TS0023"],
+        root,
+      );
+      expect(otherCode.code).toBe(2);
+      expect(readFileSync(join(root, baseline), "utf8")).toBe(recorded);
+
+      const added = await runCli(
+        [...args, "--new-only", "--update-baseline", "--allow-raise", "VITE0009"],
+        root,
+      );
       expect(added.code).toBe(1);
       expect(JSON.parse(added.output).diagnostics).toHaveLength(1);
       expect(JSON.parse(added.output).suppressedDiagnostics).toHaveLength(1);
