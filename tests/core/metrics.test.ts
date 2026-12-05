@@ -65,13 +65,13 @@ test("the JSON report counts each package's types, casts and catches with the ru
     name: "@workspace/app",
     files: 1,
     any: { value: 2, scope: "all", coverage: "complete" },
-    anyAliasUses: { value: 1 },
     assertions: { value: 3 },
     nonNull: { value: 1 },
     constantCatches: { value: 1 },
     cloneCopies: { value: 0 },
     longestFunction: { value: 7, at: { path: "packages/app/src/typed.ts", line: 6, name: "read" } },
   });
+  expect(app).not.toHaveProperty("anyAliasUses");
 });
 
 test("a function defined with the same body in two files counts as one clone copy", async () => {
@@ -79,7 +79,7 @@ test("a function defined with the same body in two files counts as one clone cop
   const root = workspace({
     "packages/app/package.json": JSON.stringify({ name: "@workspace/app" }),
     "packages/app/src/one.ts": body,
-    "packages/app/src/two.ts": body,
+    "packages/app/src/two.ts": "export function renamed(a: number) { /* copy */ return a+1 }",
   });
   const report = JSON.parse(createJsonReport(await runViteDoctor({ root, cache: false })));
   const app = report.metrics.packages.find(
@@ -87,6 +87,106 @@ test("a function defined with the same body in two files counts as one clone cop
   );
 
   expect(app.cloneCopies.value).toBe(1);
+});
+
+test("clone groups distinguish literal contents and require matching bodies in different files", async () => {
+  const root = workspace({
+    "src/one.ts": `export function literal() { return "a b" }
+function first() { function local() { return 1 } }
+function second() { function local() { return 1 } }`,
+    "src/two.ts": `export function literal() { return "a  b" }
+function local() { return 2 }`,
+  });
+  const result = await runViteDoctor({ root, cache: false });
+
+  expect(result.metrics?.packages[0].cloneCopies.value).toBe(0);
+});
+
+test("scoped metrics retain parser coverage beyond scoped Diagnostic evidence", async () => {
+  const root = workspace({
+    "packages/a/package.json": JSON.stringify({ name: "a" }),
+    "packages/a/broken.ts": "export const broken = ;",
+    "packages/b/package.json": JSON.stringify({ name: "b" }),
+    "packages/b/ok.ts": "export const ok: any = 1;",
+  });
+  const options = { root, affectedFiles: ["packages/b/ok.ts"], cache: true };
+  const cold = await runViteDoctor(options);
+  const warm = await runViteDoctor(options);
+
+  expect(cold.project.evidenceGaps ?? []).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ source: "script-parser" })]),
+  );
+  expect(cold.metrics?.packages).toMatchObject([
+    { root: "packages/a", any: { coverage: "partial", scope: "affected" } },
+    {
+      root: "packages/b",
+      any: { value: 1, coverage: "complete" },
+      cloneCopies: { value: 0, coverage: "partial" },
+    },
+  ]);
+  expect(warm.metrics).toEqual(cold.metrics);
+});
+
+test("module mock coverage distinguishes unselected tests, partial coverage and a measured zero", async () => {
+  const root = workspace({
+    "packages/a/package.json": JSON.stringify({ name: "a" }),
+    "packages/a/selected.test.ts": 'vi.mock("a");',
+    "packages/a/skipped.test.ts": 'vitest.mock("skipped");',
+    "packages/b/package.json": JSON.stringify({ name: "b" }),
+    "packages/b/src.ts": "export {};",
+    "packages/b/skipped.test.ts": 'vi.mock("b");',
+    "packages/c/package.json": JSON.stringify({ name: "c" }),
+    "packages/c/selected.test.ts": "export {};",
+    "packages/d/package.json": JSON.stringify({ name: "d" }),
+    "packages/d/selected.test.ts": 'vitest.mock("d");',
+    "packages/d/broken.test.ts": "export const broken = ;",
+  });
+  const rule = "typescript/strict/no-comments";
+  const result = await runViteDoctor({
+    root,
+    cache: false,
+    config: {
+      rules: { [rule]: "warn" },
+      overrides: [{ files: ["**/skipped.test.ts"], rules: { [rule]: "off" } }],
+    },
+  });
+
+  expect(result.metrics?.packages).toMatchObject([
+    { root: "packages/a", moduleMocks: { value: 1, coverage: "partial" } },
+    { root: "packages/b", moduleMocks: { value: null, coverage: "none" } },
+    { root: "packages/c", moduleMocks: { value: 0, coverage: "complete" } },
+    { root: "packages/d", moduleMocks: { value: 1, coverage: "partial" } },
+  ]);
+});
+
+test("Nuxt module sources keep their display path but count in their owning package", async () => {
+  const root = workspace({
+    "package.json": JSON.stringify({ name: "workspace", dependencies: { nuxt: "^4.1.0" } }),
+    "nuxt.config.ts": "export default {};",
+    "packages/a/package.json": JSON.stringify({ name: "a" }),
+    "packages/a/modules/widget/index.ts": "export function widget(): any { return 1; }",
+    "packages/b/package.json": JSON.stringify({ name: "b" }),
+    "packages/b/src.ts": "export function copy(): any { return 1; }",
+  });
+  mkdirSync(join(root, ".nuxt"));
+  writeFileSync(
+    join(root, ".nuxt/doctor.manifest.json"),
+    JSON.stringify({
+      moduleSources: [{ module: "widget", root: join(root, "packages/a/modules/widget") }],
+    }),
+  );
+  const result = await runViteDoctor({ root, cache: false });
+
+  expect(result.metrics?.packages).toMatchObject([
+    { root: ".", any: { value: 0 } },
+    {
+      root: "packages/a",
+      any: { value: 1 },
+      cloneCopies: { value: 0 },
+      longestFunction: { at: { path: "widget:index.ts" } },
+    },
+    { root: "packages/b", any: { value: 1 }, cloneCopies: { value: 1 } },
+  ]);
 });
 
 test("a warm cache reports the same counts as a cold run", async () => {

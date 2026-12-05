@@ -420,11 +420,6 @@ exports[`json and sarif reports keep their exact output 1`] = `
           "scope": "all",
           "coverage": "complete"
         },
-        "anyAliasUses": {
-          "value": 0,
-          "scope": "all",
-          "coverage": "complete"
-        },
         "assertions": {
           "value": 0,
           "scope": "all",
@@ -914,11 +909,6 @@ exports[`json and sarif reports keep their exact output 2`] = `
         "name": "app",
         "files": 30,
         "any": {
-          "value": 0,
-          "scope": "all",
-          "coverage": "complete"
-        },
-        "anyAliasUses": {
           "value": 0,
           "scope": "all",
           "coverage": "complete"

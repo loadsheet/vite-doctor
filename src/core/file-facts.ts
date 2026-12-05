@@ -50,13 +50,9 @@ export interface FileMetrics {
   assertions?: number;
   nonNull?: number;
   constantCatches?: number;
-  /** Names of the `type X = any` aliases the file declares. */
-  anyAliases?: string[];
-  /** Uses of each bare type name, so alias uses are counted across files. */
-  typeRefs?: Record<string, number>;
   longestFunction?: { lines: number; line: number; name: string };
-  /** Named function definitions with the hash of their normalized body, for clone copies. */
-  definitions?: Array<[name: string, hash: string]>;
+  /** Body hashes of named function definitions, for clone copies. */
+  bodyHashes?: string[];
 }
 
 export interface FileFacts {

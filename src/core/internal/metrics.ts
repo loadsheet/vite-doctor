@@ -1,3 +1,4 @@
+import { relative } from "pathe";
 import type {
   DoctorMetrics,
   FileMetrics,
@@ -6,12 +7,11 @@ import type {
   PackageMetrics,
 } from "../primitives.js";
 import { projectWorkspacePackages } from "./applicability.js";
-import { loadSourceFile, sourceFacts } from "./facts.js";
+import { loadSourceFile, sourceFacts, sourceHasParserGap } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
 import { owningWorkspacePackage } from "./workspace-packages.js";
 
 const MODULE_MOCK_CALLS: ReadonlySet<string> = new Set(["vi.mock", "vitest.mock"]);
-const PARSER_GAP_SOURCES: ReadonlySet<string> = new Set(["script-parser", "vue-sfc-parser"]);
 
 interface PackageTally {
   root: string;
@@ -22,11 +22,10 @@ interface PackageTally {
   assertions: number;
   nonNull: number;
   constantCatches: number;
-  anyAliasUses: number;
   cloneCopies: number;
   moduleMocks: number;
   testFiles: number;
-  unparsedTests: number;
+  incompleteTests: number;
   longest?: FileMetrics["longestFunction"] & { path: string };
 }
 
@@ -39,14 +38,9 @@ export async function collectMetrics(
   scope: Metric["scope"],
 ): Promise<DoctorMetrics> {
   const workspacePackages = projectWorkspacePackages(session.project);
-  const unparsedFiles = new Set(
-    (session.project.evidenceGaps ?? [])
-      .filter((gap) => PARSER_GAP_SOURCES.has(gap.source))
-      .flatMap((gap) => gap.files),
-  );
   const tallies = new Map<string, PackageTally>();
-  const tallyOf = (relativePath: string) => {
-    const root = owningWorkspacePackage(workspacePackages, relativePath);
+  const tallyOf = (path: string) => {
+    const root = owningWorkspacePackage(workspacePackages, relative(session.root, path));
     let tally = tallies.get(root);
     if (!tally) {
       tally = {
@@ -58,61 +52,54 @@ export async function collectMetrics(
         assertions: 0,
         nonNull: 0,
         constantCatches: 0,
-        anyAliasUses: 0,
         cloneCopies: 0,
         moduleMocks: 0,
         testFiles: 0,
-        unparsedTests: 0,
+        incompleteTests: 0,
       };
       tallies.set(root, tally);
     }
     return tally;
   };
 
-  const aliasNames = new Set<string>();
-  const definitionsByName = new Map<string, Array<{ hash: string; file: string }>>();
+  const definitionsByBody = new Map<string, string[]>();
+  let projectHasParserGap = false;
   const sources = await sourceFacts(session);
   for (const facts of sources) {
-    const tally = tallyOf(facts.relativePath);
+    const tally = tallyOf(facts.path);
     tally.files++;
-    if (unparsedFiles.has(facts.path)) tally.unparsed++;
+    const handle = session.handlesByPath.get(facts.path);
+    if (handle && sourceHasParserGap(handle)) {
+      tally.unparsed++;
+      projectHasParserGap = true;
+    }
     const metrics = facts.metrics;
     if (!metrics) continue;
     tally.any += metrics.any ?? 0;
     tally.assertions += metrics.assertions ?? 0;
     tally.nonNull += metrics.nonNull ?? 0;
     tally.constantCatches += metrics.constantCatches ?? 0;
-    for (const name of metrics.anyAliases ?? []) aliasNames.add(name);
     const longest = metrics.longestFunction;
     if (longest && longest.lines > (tally.longest?.lines ?? 0))
       tally.longest = { ...longest, path: facts.relativePath };
-    for (const [name, hash] of metrics.definitions ?? []) {
-      const definitions = definitionsByName.get(name) ?? [];
-      definitions.push({ hash, file: facts.relativePath });
-      definitionsByName.set(name, definitions);
+    for (const hash of metrics.bodyHashes ?? []) {
+      const definitions = definitionsByBody.get(hash) ?? [];
+      definitions.push(facts.path);
+      definitionsByBody.set(hash, definitions);
     }
   }
-  if (aliasNames.size) {
-    for (const facts of sources) {
-      const tally = tallyOf(facts.relativePath);
-      for (const [name, uses] of Object.entries(facts.metrics?.typeRefs ?? {}))
-        if (aliasNames.has(name)) tally.anyAliasUses += uses;
-    }
-  }
-  for (const definitions of definitionsByName.values()) {
-    if (new Set(definitions.map((definition) => definition.file)).size < 2) continue;
-    const seen = new Set<string>();
-    for (const { hash, file } of definitions.sort((a, b) => a.file.localeCompare(b.file))) {
-      if (seen.has(hash)) tallyOf(file).cloneCopies++;
-      seen.add(hash);
-    }
+  for (const definitions of definitionsByBody.values()) {
+    if (!definitions.some((path) => path !== definitions[0])) continue;
+    definitions.sort((left, right) => left.localeCompare(right));
+    for (const path of definitions.slice(1)) tallyOf(path).cloneCopies++;
   }
 
+  for (const file of session.unselectedTestFiles) tallyOf(file.path).incompleteTests++;
   for (const handle of session.testHandles) {
     if (!handle.facts) await loadSourceFile(handle);
-    const tally = tallyOf(handle.relativePath);
+    const tally = tallyOf(handle.path);
     tally.testFiles++;
-    if (unparsedFiles.has(handle.path)) tally.unparsedTests++;
+    if (sourceHasParserGap(handle)) tally.incompleteTests++;
     tally.moduleMocks += (handle.facts?.calls ?? []).filter((call) =>
       MODULE_MOCK_CALLS.has(call.name),
     ).length;
@@ -120,14 +107,14 @@ export async function collectMetrics(
 
   const packages = [...tallies.values()]
     .sort((a, b) => (a.root === "." ? -1 : b.root === "." ? 1 : a.root.localeCompare(b.root)))
-    .map((tally) => packageMetrics(tally, scope, session.testHandles.length > 0));
+    .map((tally) => packageMetrics(tally, scope, projectHasParserGap));
   return { packages };
 }
 
 function packageMetrics(
   tally: PackageTally,
   scope: Metric["scope"],
-  analyzedTests: boolean,
+  projectHasParserGap: boolean,
 ): PackageMetrics {
   const coverage: MetricCoverage = tally.unparsed ? "partial" : "complete";
   const metric = (value: number, covered: MetricCoverage = coverage): Metric => ({
@@ -135,19 +122,18 @@ function packageMetrics(
     scope,
     coverage: covered,
   });
-  const moduleMocks: Metric = analyzedTests
-    ? metric(tally.moduleMocks, tally.unparsedTests ? "partial" : "complete")
+  const moduleMocks: Metric = tally.testFiles
+    ? metric(tally.moduleMocks, tally.incompleteTests ? "partial" : "complete")
     : { value: null, scope, coverage: "none" };
   return {
     root: tally.root,
     ...(tally.name && { name: tally.name }),
     files: tally.files,
     any: metric(tally.any),
-    anyAliasUses: metric(tally.anyAliasUses),
     assertions: metric(tally.assertions),
     nonNull: metric(tally.nonNull),
     constantCatches: metric(tally.constantCatches),
-    cloneCopies: metric(tally.cloneCopies),
+    cloneCopies: metric(tally.cloneCopies, projectHasParserGap ? "partial" : "complete"),
     moduleMocks,
     longestFunction: {
       ...metric(tally.longest?.lines ?? 0),

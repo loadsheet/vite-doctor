@@ -50,6 +50,7 @@ interface SourceState {
   cachedFacts?: () => Omit<FileFacts, "fileId"> | undefined;
   /** Undefined until a file that a scoped run deferred is parsed. */
   shape?: number;
+  cachedGaps?: readonly EvidenceGap[];
   fileId: number;
 }
 
@@ -112,6 +113,7 @@ async function prepareSourceFile(
       entry: file,
       text: content.text,
       shape: cached.shape,
+      cachedGaps: cached.gaps,
       cachedFacts: () => cached.facts(),
       fileId,
     });
@@ -215,6 +217,14 @@ function matchesRuleSource(
 export function sourceShape(handle: SourceFileHandle): number | undefined {
   const state = sourceStates.get(handle);
   return state ? state.shape : 0;
+}
+
+export function sourceHasParserGap(handle: SourceFileHandle): boolean {
+  const state = sourceStates.get(handle);
+  const gaps = state?.parsed?.gaps ?? state?.cachedGaps;
+  return (
+    gaps?.some((gap) => gap.source === "script-parser" || gap.source === "vue-sfc-parser") ?? false
+  );
 }
 
 /** File Facts for every source file, computing the ones the cache could not provide. */

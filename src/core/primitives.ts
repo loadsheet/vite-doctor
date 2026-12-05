@@ -550,7 +550,6 @@ export interface PackageMetrics {
   /** Source files the package's counts read. */
   files: number;
   any: Metric;
-  anyAliasUses: Metric;
   assertions: Metric;
   nonNull: Metric;
   constantCatches: Metric;

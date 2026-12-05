@@ -55,23 +55,12 @@ function fileMetrics(value: unknown): boolean {
     [value.any, value.assertions, value.nonNull, value.constantCatches].every(
       (count) => count === undefined || integer(count),
     ) &&
-    (value.anyAliases === undefined || isStringArray(value.anyAliases)) &&
-    (value.typeRefs === undefined ||
-      (isRecord(value.typeRefs) && Object.values(value.typeRefs).every((uses) => integer(uses)))) &&
     (longest === undefined ||
       (isRecord(longest) &&
         integer(longest.lines) &&
         integer(longest.line, 1) &&
         typeof longest.name === "string")) &&
-    (value.definitions === undefined ||
-      (Array.isArray(value.definitions) &&
-        value.definitions.every(
-          (item) =>
-            Array.isArray(item) &&
-            item.length === 2 &&
-            typeof item[0] === "string" &&
-            typeof item[1] === "string",
-        )))
+    (value.bodyHashes === undefined || isStringArray(value.bodyHashes))
   );
 }
 

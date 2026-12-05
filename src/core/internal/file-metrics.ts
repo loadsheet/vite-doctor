@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
-import { isFunctionNode, patternNames, walk, type FunctionNode, type Node } from "../ast.js";
+import { isFunctionNode, isNode, walk, type FunctionNode, type Node } from "../ast.js";
 import type { FileMetrics } from "../primitives.js";
 import type { ScriptProgram } from "../syntax-types.js";
 import { lineColumnAt } from "./line-index.js";
-import { escapeRegExp } from "./utils.js";
+import { sha256 } from "./utils.js";
 
 /**
  * Counts one file's script. `any` counts every `any` type keyword, assertions count `as` and
@@ -15,22 +14,13 @@ export function collectFileMetrics(program: ScriptProgram, text: string): FileMe
   let assertions = 0;
   let nonNull = 0;
   let constantCatches = 0;
-  const anyAliases: string[] = [];
-  const typeRefs = new Map<string, number>();
-  const definitions: Array<[string, string]> = [];
+  const bodyHashes: string[] = [];
   let longestFunction: FileMetrics["longestFunction"];
 
   walk(program, (node, parent) => {
     switch (node.type) {
       case "TSAnyKeyword":
         any++;
-        break;
-      case "TSTypeAliasDeclaration":
-        if (node.typeAnnotation.type === "TSAnyKeyword") anyAliases.push(node.id.name);
-        break;
-      case "TSTypeReference":
-        if (node.typeName.type === "Identifier")
-          typeRefs.set(node.typeName.name, (typeRefs.get(node.typeName.name) ?? 0) + 1);
         break;
       case "TSAsExpression":
         if (
@@ -62,8 +52,7 @@ export function collectFileMetrics(program: ScriptProgram, text: string): FileMe
     const lines = lineColumnAt(text, node.end).line - startLine + 1;
     if (!longestFunction || lines > longestFunction.lines)
       longestFunction = { lines, line: startLine, name: functionName(node, parent) };
-    const definedAs = definitionName(node, parent);
-    if (definedAs) definitions.push([definedAs, bodyHash(node, definedAs, text, program)]);
+    if (isNamedDefinition(node, parent)) bodyHashes.push(bodyHash(node.body));
   });
 
   return {
@@ -71,10 +60,8 @@ export function collectFileMetrics(program: ScriptProgram, text: string): FileMe
     ...(assertions && { assertions }),
     ...(nonNull && { nonNull }),
     ...(constantCatches && { constantCatches }),
-    ...(anyAliases.length && { anyAliases }),
-    ...(typeRefs.size && { typeRefs: Object.fromEntries(typeRefs) }),
     ...(longestFunction && { longestFunction }),
-    ...(definitions.length && { definitions }),
+    ...(bodyHashes.length && { bodyHashes }),
   };
 }
 
@@ -106,11 +93,11 @@ function isConstant(node: Node): boolean {
   }
 }
 
-function definitionName(node: FunctionNode, parent: Node | undefined): string | undefined {
-  if (node.type === "FunctionDeclaration" && node.id) return node.id.name;
-  if (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier")
-    return parent.id.name;
-  return undefined;
+function isNamedDefinition(node: FunctionNode, parent: Node | undefined): boolean {
+  return (
+    (node.type === "FunctionDeclaration" && node.id !== null) ||
+    (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier")
+  );
 }
 
 function functionName(node: FunctionNode, parent: Node | undefined): string {
@@ -138,30 +125,35 @@ function keyName(key: Node): string {
   return "<computed>";
 }
 
-/**
- * Hashes a function without its comments, whitespace, parameter names and own name, so a copy
- * under another name and with renamed parameters hashes the same.
- */
-function bodyHash(node: FunctionNode, name: string, text: string, program: ScriptProgram): string {
-  let body = "";
-  let cursor = node.start;
-  for (const comment of program.comments) {
-    if (comment.end <= node.start || comment.start >= node.end) continue;
-    body += text.slice(cursor, comment.start);
-    cursor = comment.end;
+function bodyHash(body: Node): string {
+  const parts: string[] = [];
+  const pending: unknown[] = [body];
+  while (pending.length) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      parts.push(`array:${value.length};`);
+      for (let index = value.length - 1; index >= 0; index--) pending.push(value[index]);
+    } else if (value && typeof value === "object") {
+      const entries = Object.entries(value);
+      const fields = isNode(value)
+        ? entries.filter(
+            ([key]) => key !== "start" && key !== "end" && key !== "loc" && key !== "range",
+          )
+        : entries;
+      parts.push(`object:${fields.length};`);
+      for (let index = fields.length - 1; index >= 0; index--) {
+        const [key, child] = fields[index];
+        pending.push(child, key);
+      }
+    } else {
+      const literal = typeof value === "bigint" ? String(value) : value;
+      parts.push(
+        typeof value,
+        ":",
+        literal === undefined ? "undefined" : JSON.stringify(literal),
+        ";",
+      );
+    }
   }
-  body += text.slice(cursor, node.end);
-  const renames = new Map(
-    node.params.flatMap((param) => patternNames(param)).map((p, i) => [p, `$p${i}`]),
-  );
-  if (!renames.has(name)) renames.set(name, "$self");
-  const names = [...renames.keys()].map(escapeRegExp).join("|");
-  body = body.replace(new RegExp(`(?<![\\w$.])(${names})(?![\\w$])`, "g"), (match) =>
-    String(renames.get(match)),
-  );
-  body = body
-    .replace(/\s+/g, " ")
-    .replace(/ ?([^\w$ ]) ?/g, "$1")
-    .trim();
-  return createHash("sha1").update(body).digest("hex").slice(0, 10);
+  return sha256(parts.join(""));
 }
