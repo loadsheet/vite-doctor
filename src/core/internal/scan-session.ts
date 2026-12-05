@@ -528,14 +528,21 @@ export function fileRuleConfig(
   file: string,
 ): ResolvedRuleConfig {
   const config = configuredFileRule(session, ruleId, file);
-  if (
-    config.enabled &&
-    session.ruleReplacements
-      .get(ruleId)
-      ?.some((replacement) => configuredFileRule(session, replacement, file).enabled)
-  )
+  if (config.enabled && hasFileRuleReplacement(session, ruleId, file))
     return { ...config, enabled: false };
   return config;
+}
+
+export function hasFileRuleReplacement(
+  session: ScanSession,
+  ruleId: string,
+  file: string,
+): boolean {
+  return (
+    session.ruleReplacements
+      .get(ruleId)
+      ?.some((replacement) => configuredFileRule(session, replacement, file).enabled) ?? false
+  );
 }
 
 function configuredFileRule(

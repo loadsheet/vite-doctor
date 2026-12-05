@@ -189,6 +189,61 @@ describe("nitro/h3/prefer-nitro-h3", () => {
     },
   );
 
+  test.each([true, false])(
+    "checks config suppression coverage with supersession %s",
+    async (supersedes) => {
+      const replacement = "acme/prefer-acme-h3";
+      const builtin = preferNitroH3Import.meta.id;
+      const result = await runProjectFixture({
+        rules: [preferNitroH3Import],
+        extensions: [acmeExtension(supersedes ? [builtin] : undefined)],
+        framework: "nuxt",
+        dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+        config: {
+          rules: { [replacement]: "off" },
+          overrides: [{ files: ["server/api/override.ts"], rules: { [replacement]: "warn" } }],
+          suppressions: [
+            { ruleId: builtin, file: "server/api/override.ts", reason: "Accepted fallback." },
+            { ruleId: builtin, file: "server/api/clean.ts", reason: "Stale entry." },
+          ],
+        },
+        files: {
+          ...installedNitro(),
+          "server/api/override.ts":
+            'import { defineEventHandler } from "h3"\nexport default defineEventHandler(() => "x")',
+          "server/api/clean.ts": 'export default "clean"',
+        },
+      });
+      expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(["ACME0001", "DOC0031"]);
+      expect(result.diagnostics.find(({ code }) => code === "DOC0031")?.why).toContain(
+        "server/api/clean.ts",
+      );
+    },
+  );
+
+  test.each([true, false])(
+    "checks broad config suppressions with supersession %s",
+    async (supersedes) => {
+      const builtin = preferNitroH3Import.meta.id;
+      const result = await runProjectFixture({
+        rules: [preferNitroH3Import],
+        extensions: [acmeExtension(supersedes ? [builtin] : undefined)],
+        framework: "nuxt",
+        dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+        config: {
+          suppressions: [
+            { ruleId: builtin, reason: "Accepted fallback across files." },
+            { fingerprint: "0000", reason: "Accepted finding without a rule ID." },
+          ],
+        },
+        files: { ...installedNitro(), "server/api/clean.ts": 'export default "clean"' },
+      });
+      expect(result.diagnostics.map(({ code }) => code)).toEqual(
+        supersedes ? [] : ["DOC0031", "DOC0031"],
+      );
+    },
+  );
+
   test.each([
     [undefined, ["acme/prefer-acme-h3", "nitro/h3/prefer-nitro-h3"]],
     [["nitro/h3/prefer-nitro-h3"], ["acme/prefer-acme-h3"]],
