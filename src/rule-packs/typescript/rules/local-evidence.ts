@@ -31,6 +31,7 @@ type Scope = {
   owner: Node;
   bindings: Map<string, Binding[]>;
   types: Set<string>;
+  varBoundary?: boolean;
 };
 
 /** What createLocalEvidence learns about one program: its scopes, parents and writes. */
@@ -41,6 +42,8 @@ type EvidenceState = {
   /** Every assignment, update and delete target, in source order. */
   writes: Node[];
   identifiers: NodeOf<"Identifier">[];
+  /** Built on the first `references` call: every reference, grouped by its declaration. */
+  referenceIndex?: Map<Node, NodeOf<"Identifier">[]>;
   /** The exported members of each namespace scope. */
   namespaces: WeakMap<Scope, Map<string, Scope>>;
   root: Scope;
@@ -177,8 +180,10 @@ function collectNamespace(state: EvidenceState, node: Namespace, outer: Scope, e
     return true;
   }
   for (const statement of node.body.body) {
+    state.parents.set(statement, node.body);
     if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
       state.scopes.set(statement, local);
+      state.parents.set(statement.declaration, statement);
       collect(state, statement.declaration, local, shared);
     } else {
       collect(state, statement, local);
@@ -187,7 +192,13 @@ function collectNamespace(state: EvidenceState, node: Namespace, outer: Scope, e
   return true;
 }
 
-function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: Scope) {
+function collect(
+  state: EvidenceState,
+  node: MaybeNode,
+  outer: Scope,
+  exports?: Scope,
+  varBoundary = false,
+) {
   if (!node) return;
   if (node.type === "TSModuleDeclaration" && collectNamespace(state, node, outer, exports)) return;
   if (
@@ -248,6 +259,7 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
         owner: isFunction ? node : outer.owner,
         bindings: new Map<string, Binding[]>(),
         types: new Set<string>(),
+        varBoundary,
       }
     : outer;
   for (const parameter of parameters) scope.types.add(parameter.name.name);
@@ -263,7 +275,8 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
   if (node.type === "VariableDeclaration") {
     let target = scope;
     if (node.kind === "var")
-      while (target.parent && target.parent.owner === target.owner) target = target.parent;
+      while (!target.varBoundary && target.parent && target.parent.owner === target.owner)
+        target = target.parent;
     for (const declaration of node.declarations)
       bind(declaration.id, target, { kind: node.kind, init: declaration.init });
   }
@@ -282,7 +295,13 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
     for (const child of Array.isArray(value) ? value : [value]) {
       if (!isNode(child)) continue;
       state.parents.set(child, node);
-      collect(state, child, scope);
+      collect(
+        state,
+        child,
+        node.type === "SwitchStatement" && key === "discriminant" ? outer : scope,
+        undefined,
+        isFunction && key === "body" && node.params.some((param) => param.type !== "Identifier"),
+      );
     }
   }
 }
@@ -342,24 +361,35 @@ function markWrite(state: EvidenceState, input: MaybeNode) {
 }
 
 function references(state: EvidenceState, declaration: MaybeNode): NodeOf<"Identifier">[] {
-  return state.identifiers.filter((identifier) => {
-    if (identifier === declaration) return false;
-    const parent = state.parents.get(identifier);
-    if (
-      (parent?.type === "MemberExpression" && parent.property === identifier && !parent.computed) ||
-      ((parent?.type === "Property" ||
-        parent?.type === "MethodDefinition" ||
-        parent?.type === "PropertyDefinition") &&
-        parent.key === identifier &&
-        !parent.computed &&
-        !(parent.type === "Property" && parent.shorthand)) ||
-      (parent?.type === "ExportSpecifier" &&
-        parent.exported === identifier &&
-        parent.local !== identifier)
-    )
-      return false;
-    return binding(state, identifier)?.node === declaration;
-  });
+  if (!state.referenceIndex) {
+    const index = new Map<Node, NodeOf<"Identifier">[]>();
+    for (const identifier of state.identifiers) {
+      if (!isReferencePosition(state, identifier)) continue;
+      const target = binding(state, identifier)?.node;
+      if (!target || target === identifier) continue;
+      const found = index.get(target);
+      if (found) found.push(identifier);
+      else index.set(target, [identifier]);
+    }
+    state.referenceIndex = index;
+  }
+  return declaration ? (state.referenceIndex.get(declaration) ?? []) : [];
+}
+
+function isReferencePosition(state: EvidenceState, identifier: NodeOf<"Identifier">): boolean {
+  const parent = state.parents.get(identifier);
+  return !(
+    (parent?.type === "MemberExpression" && parent.property === identifier && !parent.computed) ||
+    ((parent?.type === "Property" ||
+      parent?.type === "MethodDefinition" ||
+      parent?.type === "PropertyDefinition") &&
+      parent.key === identifier &&
+      !parent.computed &&
+      !(parent.type === "Property" && parent.shorthand)) ||
+    (parent?.type === "ExportSpecifier" &&
+      parent.exported === identifier &&
+      parent.local !== identifier)
+  );
 }
 
 function globalType(state: EvidenceState, node: MaybeNode, name: string): boolean {
