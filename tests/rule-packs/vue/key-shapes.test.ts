@@ -31,7 +31,7 @@ test.each([
   ],
   [
     "quoted type-literal keys",
-    `defineProps<{ "items": string[]; 'on-save': () => void; label?: string }>()`,
+    `defineProps<{ "items": { id: string }[]; 'on-save': () => void; label?: string }>()`,
   ],
   ["an array of constructors", `defineProps({ items: [Array, Object], label: [String, Number] })`],
 ])("no-unused-props keeps structured props off the root: %s", async (_, script) => {
