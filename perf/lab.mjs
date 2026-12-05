@@ -12,6 +12,7 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { checkLabels, sampleFindings } from "./precision.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
@@ -19,7 +20,10 @@ const labDir = resolve(process.env.PERF_LAB_DIR ?? join(repoRoot, ".perf-lab"));
 const corporaDir = join(labDir, "corpora");
 const resultsDir = join(labDir, "results");
 const probe = join(here, "probe.mjs");
-const corpora = JSON.parse(readFileSync(join(here, "corpora.json"), "utf8"));
+const allCorpora = JSON.parse(readFileSync(join(here, "corpora.json"), "utf8"));
+// Precision corpora are pinned for labels, not for timing, so measurements skip them.
+const corpora = allCorpora.filter((corpus) => !corpus.precision);
+const precisionCorpora = allCorpora.filter((corpus) => corpus.precision);
 const allScenarios = ["nocache", "cold", "warm", "changed", "profile", "startup"];
 
 const [command, ...rest] = process.argv.slice(2);
@@ -35,13 +39,22 @@ const { values, positionals } = parseArgs({
     scenarios: { type: "string", default: allScenarios.join(",") },
     markdown: { type: "boolean", default: false },
     "allow-diff": { type: "boolean", default: false },
+    code: { type: "string" },
+    seed: { type: "string", default: "precision" },
   },
 });
 
-const commands = { prepare, run: locked(run), compare, trace: locked(trace), report };
+const commands = {
+  prepare,
+  run: locked(run),
+  compare,
+  trace: locked(trace),
+  report,
+  precision: locked(precision),
+};
 if (!commands[command]) {
   console.error(
-    "Usage: node perf/lab.mjs <prepare|run|compare|trace|report> [options]\nSee perf/README.md.",
+    "Usage: node perf/lab.mjs <prepare|run|compare|trace|report|precision> [options]\nSee perf/README.md.",
   );
   process.exit(1);
 }
@@ -115,27 +128,114 @@ function corpusRoot(corpus) {
 }
 
 async function prepare() {
+  for (const corpus of selectedCorpora()) prepareCorpus(corpus);
+}
+
+function prepareCorpus(corpus) {
+  if (corpus.local) return;
   mkdirSync(corporaDir, { recursive: true });
-  for (const corpus of selectedCorpora()) {
-    if (corpus.local) continue;
-    const root = corpusRoot(corpus);
-    if (existsSync(join(root, ".git"))) {
-      const head = git(root, ["rev-parse", "HEAD"]).trim();
-      if (head === corpus.sha) {
-        git(root, ["checkout", "--quiet", "--", "."]);
-        git(root, ["clean", "-fdxq"]);
-        console.log(`${corpus.name}: ready at ${corpus.sha.slice(0, 12)}`);
-        continue;
-      }
-      rmSync(root, { recursive: true, force: true });
+  const root = corpusRoot(corpus);
+  if (existsSync(join(root, ".git"))) {
+    const head = git(root, ["rev-parse", "HEAD"]).trim();
+    if (head === corpus.sha) {
+      git(root, ["checkout", "--quiet", "--", "."]);
+      git(root, ["clean", "-fdxq"]);
+      console.log(`${corpus.name}: ready at ${corpus.sha.slice(0, 12)}`);
+      return;
     }
-    mkdirSync(root, { recursive: true });
-    git(root, ["init", "--quiet"]);
-    git(root, ["remote", "add", "origin", corpus.repo]);
-    git(root, ["fetch", "--quiet", "--depth", "1", "origin", corpus.sha]);
-    git(root, ["checkout", "--quiet", "FETCH_HEAD"]);
-    console.log(`${corpus.name}: cloned ${corpus.repo} at ${corpus.sha.slice(0, 12)}`);
+    rmSync(root, { recursive: true, force: true });
   }
+  mkdirSync(root, { recursive: true });
+  git(root, ["init", "--quiet"]);
+  git(root, ["remote", "add", "origin", corpus.repo]);
+  git(root, ["fetch", "--quiet", "--depth", "1", "origin", corpus.sha]);
+  git(root, ["checkout", "--quiet", "FETCH_HEAD"]);
+  console.log(`${corpus.name}: cloned ${corpus.repo} at ${corpus.sha.slice(0, 12)}`);
+}
+
+// A new Rule is judged on the same pinned projects every time: labeled positives must be reported,
+// labeled controls must not, and the rest of the findings are there for the author to read.
+async function precision() {
+  const code = values.code;
+  if (!code) throw new Error("Expected --code <CODE>. See perf/README.md.");
+  const labelsFile = join(here, "labels", `${code}.json`);
+  if (!existsSync(labelsFile))
+    throw new Error(`No labels at ${relative(process.cwd(), labelsFile)}. See perf/README.md.`);
+  const labels = JSON.parse(readFileSync(labelsFile, "utf8"));
+  const wanted = values.corpus?.split(",").filter(Boolean);
+  const selected = wanted
+    ? precisionCorpora.filter((corpus) => wanted.includes(corpus.name))
+    : precisionCorpora;
+  for (const label of [...(labels.positives ?? []), ...(labels.controls ?? [])]) {
+    if (!precisionCorpora.some((corpus) => corpus.name === label.corpus))
+      throw new Error(`${labelsFile} names unknown corpus ${label.corpus}`);
+  }
+
+  const doctor = resolve(values.doctor);
+  const cli = join(doctor, "dist/cli.mjs");
+  if (!existsSync(cli)) throw new Error(`No built CLI at ${cli}. Run pnpm build first.`);
+  // An explicit config keeps each corpus's own doctor.config.json out of the run, and naming the
+  // Rule runs it even when no preset includes it.
+  const configFile = join(labDir, "precision", `${code}.config.json`);
+  mkdirSync(dirname(configFile), { recursive: true });
+  writeFileSync(
+    configFile,
+    `${JSON.stringify({ extends: "strict", rules: { [labels.rule]: "warn" } }, null, 2)}\n`,
+  );
+  const args = ["--no-cache", "--config", configFile, "--rules", labels.rule];
+  console.log(
+    `${code} (${labels.rule}) on Doctor ${git(doctor, ["rev-parse", "--short", "HEAD"]).trim()}`,
+  );
+  console.log(`Invocation: node dist/cli.mjs <corpus> --format json ${args.join(" ")}\n`);
+
+  for (const corpus of selected) prepareCorpus(corpus);
+  const findings = [];
+  console.log("\n| Corpus | Pin | Files | Findings |");
+  console.log("|---|---|---:|---:|");
+  for (const corpus of selected) {
+    const root = corpusRoot(corpus);
+    const sample = runDoctor(cli, doctor, root, args);
+    const own = sample.report.diagnostics
+      .filter((diagnostic) => diagnostic.code === code)
+      .map((diagnostic) => ({
+        corpus: corpus.name,
+        file: diagnostic.location?.path,
+        line: diagnostic.location?.line,
+        message: diagnostic.message.split(/(?<=\.)\s/)[0],
+      }));
+    findings.push(...own);
+    console.log(`| ${corpus.name} | ${corpus.sha.slice(0, 8)} | ${sample.files} | ${own.length} |`);
+  }
+
+  const checked = checkLabels(
+    {
+      positives: labels.positives?.filter((label) => selected.some((c) => c.name === label.corpus)),
+      controls: labels.controls?.filter((label) => selected.some((c) => c.name === label.corpus)),
+    },
+    findings,
+  );
+  const where = (label) => `${label.corpus} ${label.file}${label.line ? `:${label.line}` : ""}`;
+  const note = (label) => (label.note ? `: ${label.note}` : "");
+  console.log(
+    `\nPositives reported: ${checked.positives.filter((entry) => entry.reported).length}/${checked.positives.length}`,
+  );
+  for (const { label, reported } of checked.positives)
+    console.log(`  ${reported ? "ok     " : "MISSED "} ${where(label)}${note(label)}`);
+  console.log(
+    `Controls reported: ${checked.controls.filter((entry) => entry.reported.length).length}/${checked.controls.length}`,
+  );
+  for (const { label, reported } of checked.controls)
+    console.log(`  ${reported.length ? "REPORTED" : "ok      "} ${where(label)}${note(label)}`);
+
+  const shown = sampleFindings(findings, `${values.seed}:${code}`);
+  console.log(
+    `\n${shown.length === findings.length ? `All ${findings.length} findings` : `Seeded sample (${values.seed}) of ${shown.length} of ${findings.length} findings`}:`,
+  );
+  for (const finding of shown) console.log(`  ${where(finding)}  ${finding.message}`);
+  if (!checked.ok) {
+    console.log(`\nFAIL: ${code} missed a positive or reported a control.`);
+    process.exitCode = 1;
+  } else console.log(`\nPASS: ${code}`);
 }
 
 async function run() {
@@ -245,6 +345,7 @@ function runDoctor(cli, doctor, root, args, extraEnv = {}) {
     timings: report.timings,
     phases: report.phases,
     ruleTimings: report.ruleTimings,
+    report,
   };
 }
 

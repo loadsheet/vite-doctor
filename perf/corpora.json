@@ -26,5 +26,54 @@
     "repo": "https://github.com/vite-hub/vitehub",
     "sha": "27f0acfab5a9ddfeee46d2bf4dba9bd0ca959e9f",
     "changeFile": "packages/kv/src/index.ts"
+  },
+  {
+    "name": "vitehub-before",
+    "description": "vitehub before the plan pin",
+    "repo": "https://github.com/vite-hub/vitehub",
+    "sha": "6c91e3d314baf0381fc96a77a9ddd6d424d88ef9",
+    "precision": true
+  },
+  {
+    "name": "vitehub",
+    "description": "vitehub at the plan pin",
+    "repo": "https://github.com/vite-hub/vitehub",
+    "sha": "777e8d7e4fc7ef72c5fb90f91f77eb3fe785de5d",
+    "precision": true
+  },
+  {
+    "name": "doctor",
+    "description": "Doctor itself at the plan pin",
+    "repo": "https://github.com/words-with-agents/vite-doctor",
+    "sha": "418a57d3b380aff39cf1b6df9c2d5c32aa00d6c4",
+    "precision": true
+  },
+  {
+    "name": "loadsheet",
+    "description": "loadsheet at origin/main on 2026-12-05",
+    "repo": "https://github.com/words-with-agents/loadsheet",
+    "sha": "56346571c1414c34cf8aa8e63d963b77a2372869",
+    "precision": true
+  },
+  {
+    "name": "glosslint",
+    "description": "glosslint at origin/main on 2026-12-05",
+    "repo": "https://github.com/words-with-agents/glosslint",
+    "sha": "177156bd5a8ae043ac6f34965d3d86581379edb4",
+    "precision": true
+  },
+  {
+    "name": "calories",
+    "description": "calories at origin/main on 2026-12-05",
+    "repo": "https://github.com/vite-hub/calories",
+    "sha": "a7db4e479466bbd925533d47c39aabd86e5493de",
+    "precision": true
+  },
+  {
+    "name": "strata",
+    "description": "strata at origin/main on 2026-12-05",
+    "repo": "https://github.com/vite-hub/strata",
+    "sha": "ad980b1c0a785bf091895ee70aeb524c92f3e6d4",
+    "precision": true
   }
 ]

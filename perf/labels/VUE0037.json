@@ -1,0 +1,44 @@
+{
+  "code": "VUE0037",
+  "rule": "vue/props/no-unused-props",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/vite-hub/src/console/runtime/components/console-session-navbar.vue",
+      "line": 10,
+      "note": "prop cost appears only in its declaration"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/vite-hub/src/console/runtime/components/console-session-navbar.vue",
+      "line": 19,
+      "note": "prop tokens appears only in its declaration"
+    },
+    {
+      "corpus": "vitehub-before",
+      "file": "packages/vite-hub/src/console/runtime/components/console-session-navbar.vue",
+      "line": 10,
+      "note": "the same prop before the plan pin"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/docs/runtime/app/components/DocsCodePre.vue",
+      "line": 5,
+      "note": "prop code is read as props.code in the script"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/docs/runtime/app/components/DocsCodePre.vue",
+      "line": 7,
+      "note": "prop filename is read in the template"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/docs/runtime/app/components/DocsCodePre.vue",
+      "line": 10,
+      "note": "prop class is read as $props.class in the template"
+    }
+  ]
+}
