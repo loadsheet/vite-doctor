@@ -26,6 +26,7 @@ import {
 import { applyRequestedFixes } from "./internal/fix-application.js";
 import { collectMetrics } from "./internal/metrics.js";
 import { reportRuntimeFrameworkDiagnostics } from "./internal/runtime-diagnostics.js";
+import { diagnosticSelection } from "./internal/diagnostic-selection.js";
 
 export * from "./primitives.js";
 export * from "./config.js";
@@ -74,7 +75,7 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
   await runPhase(session, "graphRules", () => runGraphRules(session));
   await runPhase(session, "duplication", () => runDuplicationPhase(session));
   await runPhase(session, "health", () => runHealthPhase(session));
-  await applyPolicyFilters(session);
+  const baselineSelection = await applyPolicyFilters(session);
   let fixes: ReturnType<typeof applyRequestedFixes> = undefined;
   await runPhase(session, "fixPlanning", () => {
     fixes = applyRequestedFixes(session);
@@ -105,6 +106,7 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
   );
   result.fixes = fixes;
   result.extends = options.extends ?? session.config.extends;
+  result.diagnosticSelection = diagnosticSelection(session, baselineSelection);
   result.workspacePackages = session.workspaceActivations;
   result.metrics = await collectMetrics(session, result.scope.mode);
   result.rulePacks = session.rulePacks;

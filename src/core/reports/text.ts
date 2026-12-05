@@ -6,6 +6,7 @@ import type {
   DiagnosticOrigin,
   DoctorRunResult,
   FixSafety,
+  ReportComparison,
 } from "../primitives.js";
 import { REDACTED } from "../internal/evidence-sources.js";
 import { SEVERITIES } from "../internal/report-order.js";
@@ -35,6 +36,8 @@ export function textLayout(
   ending: string,
 ): ProgressiveLayout {
   const head = textHead(result, groups);
+  const comparison = result.comparison && comparisonLines(result.comparison);
+  if (comparison) head.push(...comparison.summary);
   const tail = textTail(result);
   const total = result.diagnostics.length;
   const codes = new Set(groups.map((group) => group.code)).size;
@@ -47,10 +50,20 @@ export function textLayout(
   const plugin = context.surface === "plugin";
   const parts = groups.map((_, index) => textGroupPart(result.root, groups, index, tagged, plugin));
   const budgetGroups = parts.map((part) => part.budget);
+  const hiddenRows = comparison?.rows.length
+    ? [
+        `  ${plural(comparison.rows.length, "comparison row")} hidden. Repeat the run with --full or --format json.`,
+      ]
+    : [];
   const baseSize = lineCost(head) + lineCost(tail) + ending.length - 1;
+  const comparisonSize = lineCost(comparison?.rows ?? []);
+  const hiddenSize = lineCost(hiddenRows);
   return {
-    fixed: baseSize + worstFooter,
-    completeSize: parts.reduce((sum, part) => sum + part.completeSize, baseSize),
+    fixed: baseSize + worstFooter + Math.min(hiddenSize, comparisonSize),
+    completeSize: parts.reduce(
+      (sum, part) => sum + part.completeSize,
+      baseSize + Math.min(hiddenSize, comparisonSize),
+    ),
     groups: budgetGroups,
     render(shown, hints) {
       const body = parts.flatMap((part, index) => {
@@ -68,7 +81,12 @@ export function textLayout(
       const hiddenCodes = [...new Set(groups.map((group) => group.code))].filter((code) =>
         groups.every((group, index) => group.code !== code || !shown[index].header),
       ).length;
-      return [...head, ...body, ...tail, ...footer(hidden, hiddenCodes)].join("\n") + ending;
+      const endingLines = footer(hidden, hiddenCodes);
+      const rows =
+        baseSize + lineCost(body) + lineCost(endingLines) + comparisonSize <= maxChars
+          ? (comparison?.rows ?? [])
+          : hiddenRows;
+      return [...head, ...rows, ...body, ...tail, ...endingLines].join("\n") + ending;
     },
   };
 }
@@ -267,6 +285,21 @@ const SOURCE_STATES: Record<DiagnosticOrigin["code"], string> = {
 function originSummary(origin: DiagnosticOrigin): string {
   const live = origin.live?.map((target) => target.target).join(", ");
   return live ? `live at ${live}; ${SOURCE_STATES[origin.code]}` : SOURCE_STATES[origin.code];
+}
+
+function comparisonLines({ against, rows, warnings }: ReportComparison) {
+  const count = (row: {
+    value: number | null;
+    previous: number | null;
+    threshold: number | null;
+  }) =>
+    `${row.value ?? "not counted"} (was ${row.previous ?? "not counted"}${row.threshold === null ? "" : `, limit ${row.threshold}`})`;
+  return {
+    summary: ["", `Compared with ${against}`, `  warnings: ${count(warnings)}`],
+    rows: rows
+      .filter((row) => row.value || row.previous)
+      .map((row) => `  ${row.name} in ${row.package}: ${count(row)}`),
+  };
 }
 
 function textHead(result: DoctorRunResult, groups: ReportGroup[]): string[] {

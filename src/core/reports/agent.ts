@@ -32,6 +32,18 @@ export function agentLayout(
   const codes = codeIndex(groups);
   for (const rule of counted) codes[rule.code] = (codes[rule.code] ?? 0) + rule.count;
   const serialize = agentSerializer(result, context, codes);
+  const comparison = result.comparison;
+  const summary = comparison?.rows.length
+    ? {
+        ...comparison,
+        rows: [],
+        rowsHidden: comparison.rows.length,
+        more: "Repeat the run with --full or --format json.",
+      }
+    : comparison;
+  const comparisonCost =
+    JSON.stringify(comparison ?? null).length - JSON.stringify(summary ?? null).length;
+  const compact = comparisonCost > 0 ? summary : comparison;
   const total = result.diagnostics.length;
   const budgetField = (hidden: BudgetHidden) => ({ maxChars, hidden });
   const parts = groups.map((group) => agentGroupPart(result, group, plugin, maxChars));
@@ -55,10 +67,10 @@ export function agentLayout(
     detail: total,
   });
   return {
-    fixed: serialize(fullBudget, []).length,
+    fixed: serialize(fullBudget, [], compact).length,
     completeSize: parts.reduce(
       (sum, part) => sum + part.completeSize,
-      serialize(counted.length ? budgetField(countedHidden) : undefined, []).length +
+      serialize(counted.length ? budgetField(countedHidden) : undefined, [], compact).length +
         Math.max(0, parts.length - 1),
     ),
     groups: budgetGroups,
@@ -77,19 +89,21 @@ export function agentLayout(
       hidden.groups += counted.length;
       hidden.rows += countedRows;
       hidden.detail += countedRows;
-      let report = serialize(hasHidden(hidden) ? budgetField(hidden) : undefined, items);
+      let budget = hasHidden(hidden) ? budgetField(hidden) : undefined;
+      let report = serialize(budget, items, compact);
       if (report.length >= maxChars) return report;
       for (const item of countedItems) {
-        const next = serialize(budgetField({ ...hidden, groups: hidden.groups - 1 }), [
-          ...items,
-          item,
-        ]);
+        const nextBudget = budgetField({ ...hidden, groups: hidden.groups - 1 });
+        const next = serialize(nextBudget, [...items, item], compact);
         if (next.length > maxChars) continue;
         items.push(item);
         hidden.groups--;
+        budget = nextBudget;
         report = next;
       }
-      return report;
+      return compact !== comparison && report.length + comparisonCost <= maxChars
+        ? serialize(budget, items, comparison)
+        : report;
     },
   };
 }
@@ -133,7 +147,11 @@ function agentSerializer(
   result: DoctorRunResult,
   context: DoctorReportContext,
   codes: Record<string, number>,
-): (budget: object | undefined, items: object[]) => string {
+): (
+  budget: object | undefined,
+  items: object[],
+  comparison: DoctorRunResult["comparison"],
+) => string {
   const status = reportStatus(result);
   const plugin = context.surface === "plugin";
   const { commandArgs, commands, placeholders } = agentCommands(result, context);
@@ -146,7 +164,7 @@ function agentSerializer(
     ? ' When origin.code is "passes", check the deployed version and runtime configuration before editing source or redeploying.'
     : "";
   const liveGuidance = verifyLive + deployment;
-  return (budget, items) =>
+  return (budget, items, comparison) =>
     `${JSON.stringify({
       schema: "vite-doctor.agent/v3",
       status,
@@ -162,6 +180,7 @@ function agentSerializer(
       budget,
       groups: items,
       fixes: result.fixes,
+      comparison,
       evidenceGaps: result.project.evidenceGaps,
       evidenceUsed: result.project.evidenceUsed,
       commands,

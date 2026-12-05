@@ -568,10 +568,35 @@ export interface DoctorMetrics {
   packages: PackageMetrics[];
 }
 
+/** One count in a run, the same count in a saved report, and the limit the run gates it on. */
+export interface ComparisonRow {
+  kind: "code" | "metric";
+  /** A Diagnostic Code or a metric name. */
+  name: string;
+  /** Path of the workspace package relative to the Doctor Run root; `.` is the workspace root. */
+  package: string;
+  value: number | null;
+  /** `null` when the saved report did not count it. */
+  previous: number | null;
+  /** `null` when no configured limit applies to the count. */
+  threshold: number | null;
+}
+
+/** A run set against a saved JSON report with the same preset, scope and evidence. */
+export interface ReportComparison {
+  /** The saved report as the caller named it. */
+  against: string;
+  rows: ComparisonRow[];
+  /** Warnings against `--max-warnings`, the only configured limit. */
+  warnings: { value: number; previous: number | null; threshold: number | null };
+}
+
 export interface DoctorRunResult {
   version: string;
   reportVersion?: 4;
   extends?: DoctorSerializableConfig["extends"];
+  /** Digest of the Rule selection and filters that determine which Diagnostics are counted. */
+  diagnosticSelection?: string;
   /** The workspace root's own framework. `workspacePackages` lists each package's framework. */
   framework: DoctorFramework;
   root: string;
@@ -613,6 +638,8 @@ export interface DoctorRunResult {
   workspacePackages?: WorkspacePackageActivation[];
   /** Raw counts per workspace package, comparable between runs with the same scope and evidence. */
   metrics?: DoctorMetrics;
+  /** Set by `--compare`, and only after the run. */
+  comparison?: ReportComparison;
   rulePacks?: RulePackActivation[];
   /** Evidence Sources the run read because it was given an input for them. */
   evidenceSources?: EvidenceSourceRun[];

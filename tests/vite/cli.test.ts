@@ -2508,6 +2508,84 @@ test("CLI baseline updates require an explicit output path", async () => {
   });
 });
 
+test("--compare sets a run against a saved report and refuses one from another preset", async () => {
+  await withFixture(viteWarningFixture(), async (root) => {
+    const base = [".", "--framework", "vite", "--no-cache", "--format", "json"];
+    const saved = await runCli(base, root);
+    writeFileSync(join(root, "before.json"), saved.output);
+
+    const same = await runCli([...base, "--compare", "before.json"], root);
+    const report = JSON.parse(same.output);
+    expect(report.comparison.against).toBe("before.json");
+    expect(report.comparison.warnings).toMatchObject({
+      value: report.summary.warn,
+      threshold: null,
+    });
+    expect(report.comparison.rows).toContainEqual(
+      expect.objectContaining({ kind: "code", previous: expect.any(Number), threshold: null }),
+    );
+
+    const text = await runCli(
+      [".", "--framework", "vite", "--no-cache", "--compare", "before.json"],
+      root,
+    );
+    expect(text.output).toMatch(/Compared with before\.json\n {2}warnings: \d+ \(was \d+\)/);
+
+    const strict = await runCli([...base, "--strict", "--compare", "before.json"], root);
+    expect(strict.code).toBe(2);
+    expect(JSON.parse(strict.output).error.message).toMatch(
+      /^Cannot compare with before\.json: preset differs \(saved report: "auto"; this run: "strict"\)\.$/,
+    );
+
+    expect(JSON.parse(saved.output).summary.warn).toBe(1);
+    for (const flags of [
+      ["--severity", "error"],
+      ["--rules", "typescript/*"],
+      ["--new-only", "--baseline", "before.json"],
+    ]) {
+      const filtered = await runCli([...base, "--compare", "before.json", ...flags], root);
+      expect(filtered.code).toBe(2);
+      expect(JSON.parse(filtered.output).error.message).toContain("Diagnostic selection differs");
+    }
+
+    const baseline = join(root, "baseline.json");
+    const updated = await runCli(
+      [
+        ...base,
+        "--strict",
+        "--compare",
+        "before.json",
+        "--baseline",
+        "baseline.json",
+        "--update-baseline",
+      ],
+      root,
+    );
+    expect(updated.code).toBe(2);
+    expect(JSON.parse(updated.output).error.message).toContain("--compare cannot be combined");
+    expect(existsSync(baseline)).toBe(false);
+
+    const newOnly = [...base, "--new-only", "--baseline", "baseline.json"];
+    writeFileSync(baseline, "[]");
+    writeFileSync(join(root, "filtered.json"), (await runCli(newOnly, root)).output);
+    writeFileSync(baseline, JSON.stringify([JSON.parse(saved.output).diagnostics[0].fingerprint]));
+    const changedBaseline = await runCli([...newOnly, "--compare", "filtered.json"], root);
+    expect(changedBaseline.code).toBe(2);
+    expect(JSON.parse(changedBaseline.output).error.message).toContain(
+      "Diagnostic selection differs",
+    );
+
+    const missing = await runCli([...base, "--compare", "nope.json"], root);
+    expect(missing.code).toBe(2);
+    expect(JSON.parse(missing.output).error.message).toContain(
+      "Cannot read the saved report nope.json",
+    );
+
+    const sarif = await runCli([".", "--format", "sarif", "--compare", "before.json"], root);
+    expect(sarif.code).toBe(2);
+  });
+});
+
 async function withFixture(
   files: Record<string, string>,
   fn: (root: string) => void | Promise<void>,
