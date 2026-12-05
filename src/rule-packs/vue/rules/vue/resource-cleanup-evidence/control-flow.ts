@@ -30,7 +30,7 @@ import {
   RESOURCE_WRAPPERS,
   vueApi,
 } from "./state.js";
-import { callSites, isScopeHook } from "./vue-owner.js";
+import { callSites, isComposable, isScopeHook } from "./vue-owner.js";
 
 type ExitCheck = (
   state: ResourceState,
@@ -43,14 +43,21 @@ function conditionValue(
   state: ResourceState,
   expression: Node | null | undefined,
   resource?: ConditionEvidence,
+  registration?: Node,
 ): boolean | undefined {
   const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Literal") return Boolean(node.value);
+  if (
+    node?.type === "CallExpression" &&
+    registration &&
+    activeScopeProbe(state, node, registration)
+  )
+    return true;
   const clientValue = clientFlagValue(state, node);
   if (resource && clientValue !== undefined && acquiresOnlyOnClient(state, resource.node))
     return clientValue;
   if (node?.type === "UnaryExpression" && node.operator === "!") {
-    const value = conditionValue(state, node.argument, resource);
+    const value = conditionValue(state, node.argument, resource, registration);
     return value === undefined ? undefined : !value;
   }
   const key = identity(state, node);
@@ -67,6 +74,29 @@ function conditionValue(
     }
   }
   return undefined;
+}
+
+function activeScopeProbe(
+  state: ResourceState,
+  probe: NodeOf<"CallExpression">,
+  registration: Node,
+): boolean {
+  const api = vueApi(state, probe.callee);
+  if (api !== "getCurrentScope" && api !== "getCurrentInstance") return false;
+  const scope = owner(state, probe, false);
+  if (scope !== owner(state, registration, false) || !runsSynchronously(state, probe)) return false;
+  if (
+    state.setupPrograms.has(scope) ||
+    isComponentSetup(state, scope) ||
+    isMountCallback(state, scope)
+  )
+    return true;
+  return (
+    api === "getCurrentScope" &&
+    registration.type === "CallExpression" &&
+    vueApi(state, registration.callee) === "onScopeDispose" &&
+    isComposable(state, scope)
+  );
 }
 
 function clientFlagValue(
@@ -230,11 +260,12 @@ export function executes(
   resource?: ConditionEvidence,
   exits: ExitCheck = mayExit,
   reached?: Node,
+  registration?: Node,
 ): boolean {
   if (!node || isFunctionNode(node)) return false;
   if (predicate(node)) return true;
   const run = (child: Node | null | undefined) =>
-    executes(state, child, predicate, resource, exits, reached);
+    executes(state, child, predicate, resource, exits, reached, registration);
   if (node.type === "BlockStatement" || node.type === "Program") {
     for (const statement of node.body) {
       if (run(statement)) return true;
@@ -245,7 +276,7 @@ export function executes(
   }
   if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
     if (run(node.test)) return true;
-    const value = conditionValue(state, node.test, resource);
+    const value = conditionValue(state, node.test, resource, registration);
     if (value !== undefined) return run(value ? node.consequent : node.alternate);
     if (reached && within(reached, node.consequent)) return run(node.consequent);
     if (reached && within(reached, node.alternate)) return run(node.alternate);
@@ -260,7 +291,7 @@ export function executes(
   }
   if (node.type === "LogicalExpression") {
     if (run(node.left)) return true;
-    const value = conditionValue(state, node.left, resource);
+    const value = conditionValue(state, node.left, resource, registration);
     if (
       (node.operator === "&&" && value === true) ||
       (node.operator === "||" && value === false) ||

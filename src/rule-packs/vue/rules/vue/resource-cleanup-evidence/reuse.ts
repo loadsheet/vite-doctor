@@ -71,7 +71,11 @@ export function releasesBeforeReuse(state: ResourceState, resource: FunctionOwne
 // lost, as long as every write that empties the handle releases it first.
 function acquiredOnlyWhenEmpty(state: ResourceState, resource: FunctionOwned, handle: string) {
   if (suspendsBefore(state, resource.owner.body, resource.node, resource)) return false;
-  if (!guardedBy(state, resource, (test) => impliesEmpty(state, test, handle))) return false;
+  if (
+    !guardedBy(state, resource, (test) => impliesEmpty(state, test, handle)) &&
+    !exitsWhenPresent(state, resource, handle)
+  )
+    return false;
   return state.nodes.every((node) => {
     if (node.type === "UpdateExpression" && identity(state, node.argument) === resource.handle)
       return false;
@@ -138,6 +142,53 @@ function guardedBy(
       matches(current.test)
     )
       return true;
+  }
+  return false;
+}
+
+// `if (timer !== null) return; timer = setInterval(...)`: the run only reaches the acquisition
+// when the handle is empty.
+function exitsWhenPresent(state: ResourceState, resource: Resource, handle: string): boolean {
+  for (
+    let child: Node = resource.node, current = parentNode(state, child);
+    current && current !== resource.owner;
+    child = current, current = parentNode(state, current)
+  ) {
+    if (
+      current.type === "ForStatement" ||
+      current.type === "ForInStatement" ||
+      current.type === "ForOfStatement" ||
+      current.type === "WhileStatement" ||
+      current.type === "DoWhileStatement"
+    )
+      return false;
+    if (current.type !== "BlockStatement") continue;
+    for (const statement of current.body) {
+      if (statement === child) break;
+      if (
+        statement.type === "IfStatement" &&
+        !statement.alternate &&
+        alwaysExits(state, statement.consequent) &&
+        impliesPresent(state, statement.test, handle)
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+function impliesPresent(state: ResourceState, test: Node, handle: string): boolean {
+  const node = unwrapExpression(test, RESOURCE_WRAPPERS);
+  if (identity(state, node) === handle) return true;
+  if (node.type === "LogicalExpression" && node.operator === "||")
+    return impliesPresent(state, node.left, handle) || impliesPresent(state, node.right, handle);
+  if (node.type === "BinaryExpression" && (node.operator === "!==" || node.operator === "!=")) {
+    const sides = [node.left, node.right];
+    return (
+      sides.some((side) =>
+        isNullish(unwrapExpression(side, RESOURCE_WRAPPERS), (id) => !bindingOf(state, id)),
+      ) && sides.some((side) => identity(state, side) === handle)
+    );
   }
   return false;
 }
