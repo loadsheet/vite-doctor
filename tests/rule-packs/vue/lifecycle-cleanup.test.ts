@@ -177,6 +177,36 @@ test.each(["vue", "nuxt"] as const)(
 );
 
 test.each([
+  ["if (poller !== undefined) return", 0],
+  ["if (poller) return", 0],
+  ["if (!open.value || poller != null) return", 0],
+])("cleanup accepts a helper that returns while the interval runs: %s", async (start, count) => {
+  const result = await runRuleFixture({
+    rule: requireLifecycleCleanup,
+    framework: "vue",
+    files: { "src/components/Poller.vue": helperCleanup({ start }) },
+  });
+  expect(result.diagnostics).toHaveLength(count);
+});
+
+test.each([
+  ["the guard checks other state", { start: "if (open.value) return" }],
+  ["the guard does not exit", { start: "if (poller) console.log(poller)" }],
+  ["the guard needs both conditions", { start: "if (open.value && poller) return" }],
+  [
+    "a later stop forgets the handle without clearing it",
+    { start: "if (poller) return", stop: "poller = undefined" },
+  ],
+] as const)("cleanup reports a guarded interval when %s", async (_, options) => {
+  const result = await runRuleFixture({
+    rule: requireLifecycleCleanup,
+    framework: "vue",
+    files: { "src/components/Poller.vue": helperCleanup(options) },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0004"]);
+});
+
+test.each([
   ["clearInterval(poller); poller = undefined; await Promise.resolve()", 0],
   ["await Promise.resolve(); clearInterval(poller); poller = undefined", 1],
   ["for await (const item of [1]) {} clearInterval(poller); poller = undefined", 1],

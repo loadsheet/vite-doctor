@@ -54,6 +54,8 @@ interface ScanState {
   references: ScriptScope["references"];
   /** Member reads that only read back what the same block just wrote, so they are not untracked. */
   readbacks: WeakSet<Node>;
+  /** Parents inside the watchEffect callback being scanned. */
+  parents: Map<Node, Node>;
   /** Start offsets of the watchEffect calls that read reactive state after an await. */
   result: Set<number>;
 }
@@ -68,6 +70,7 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
       visitorKeys,
       references,
       readbacks: new WeakSet<Node>(),
+      parents: new Map(),
       result: new Set<number>(),
     };
     visit(state, scopeProgram(scope));
@@ -230,7 +233,12 @@ function scan(
       if (isNode(child)) absorb(current, scan(state, child, current.after, node));
     }
   }
-  if (current.after && reactiveRead(state, node, parent) && !state.readbacks.has(node))
+  if (
+    current.after &&
+    reactiveRead(state, node, parent) &&
+    !state.readbacks.has(node) &&
+    !readBefore(state, node)
+  )
     current.found = true;
   if (
     node.type === "ReturnStatement" ||
@@ -398,8 +406,11 @@ function scanBranch(
 function visit(state: ScanState, node: Node) {
   if (node.type === "CallExpression" && vueFunction(state, node.callee, ["watchEffect"])) {
     const callback = node.arguments.at(0);
-    if (isFunctionNode(callback) && callback.async && scan(state, callback.body).found)
-      state.result.add(node.start);
+    if (isFunctionNode(callback) && callback.async) {
+      state.parents = new Map();
+      indexParents(state, callback.body);
+      if (scan(state, callback.body).found) state.result.add(node.start);
+    }
   }
   for (const key of state.visitorKeys[node.type] ?? []) {
     const value: unknown = Reflect.get(node, key);
@@ -435,4 +446,84 @@ function immediateReadback(statement: Node): Node | null | undefined {
   )
     return expression.arguments.at(0);
   return undefined;
+}
+
+function indexParents(state: ScanState, node: Node | null | undefined) {
+  if (!node || isFunctionNode(node)) return;
+  for (const key of state.visitorKeys[node.type] ?? []) {
+    const value: unknown = Reflect.get(node, key);
+    for (const child of Array.isArray(value) ? value : [value]) {
+      if (!isNode(child)) continue;
+      state.parents.set(child, node);
+      indexParents(state, child);
+    }
+  }
+}
+
+function sameRead(state: ScanState, node: Node, read: NodeOf<"MemberExpression">): boolean {
+  if (node.type !== "MemberExpression" || node.object.type !== "Identifier") return false;
+  if (read.object.type !== "Identifier" || memberName(node) !== memberName(read)) return false;
+  const variable = state.references.get(read.object)?.resolved;
+  return variable
+    ? state.references.get(node.object)?.resolved === variable
+    : !state.references.get(node.object)?.resolved && node.object.name === read.object.name;
+}
+
+// `if (!ready.value) { await until(ready); if (!ready.value) ... }`: the test read `ready.value`
+// on every path to the second read, so the effect already tracks it.
+function readBefore(state: ScanState, read: Node): boolean {
+  if (read.type !== "MemberExpression" || memberName(read) === undefined) return false;
+  const reads = (node: Node | null | undefined): boolean =>
+    !!node && readsOnEveryPath(state, node, read);
+  for (
+    let child: Node = read, current = state.parents.get(read);
+    current;
+    child = current, current = state.parents.get(current)
+  ) {
+    if (
+      (current.type === "IfStatement" || current.type === "ConditionalExpression") &&
+      child !== current.test &&
+      reads(current.test)
+    )
+      return true;
+    if (current.type === "LogicalExpression" && child === current.right && reads(current.left))
+      return true;
+    if (current.type === "BlockStatement") {
+      for (const statement of current.body) {
+        if (statement === child) break;
+        if (reads(statement)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function readsOnEveryPath(state: ScanState, node: Node, read: NodeOf<"MemberExpression">): boolean {
+  if (isFunctionNode(node) || node.type === "TryStatement") return false;
+  if (sameRead(state, node, read)) return reactiveRead(state, node, state.parents.get(node));
+  // Only the part of a branch or loop that always runs counts.
+  const always =
+    node.type === "IfStatement" ||
+    node.type === "ConditionalExpression" ||
+    node.type === "WhileStatement" ||
+    node.type === "DoWhileStatement"
+      ? node.test
+      : node.type === "LogicalExpression"
+        ? node.left
+        : node.type === "SwitchStatement"
+          ? node.discriminant
+          : undefined;
+  if (always) return readsOnEveryPath(state, always, read);
+  if (
+    node.type === "ForStatement" ||
+    node.type === "ForOfStatement" ||
+    node.type === "ForInStatement"
+  )
+    return false;
+  for (const property of state.visitorKeys[node.type] ?? []) {
+    const value: unknown = Reflect.get(node, property);
+    for (const child of Array.isArray(value) ? value : [value])
+      if (isNode(child) && readsOnEveryPath(state, child, read)) return true;
+  }
+  return false;
 }

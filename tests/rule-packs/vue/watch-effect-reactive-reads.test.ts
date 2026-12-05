@@ -35,6 +35,9 @@ test.each([
   "import { watchEffect } from 'other'; const count = ref(0); watchEffect(async () => { await load(); console.log(count.value) })",
   "const count = ref(0); function outer(watchEffect) { watchEffect(async () => { await load(); console.log(count.value) }) }",
   "const count = ref(0); watchEffect(async () => { await load(); { const count = { value: 1 }; console.log(count.value) } })",
+  "const ready = ref(false); watchEffect(async () => { if (!ready.value) { await until(ready); if (!ready.value) console.log('offline') } })",
+  "const count = ref(0); watchEffect(async () => { console.log(count.value); await load(); console.log(count.value) })",
+  "const count = ref(0); watchEffect(async () => { count.value > 0 && await load() && console.log(count.value) })",
 ])("ignores nonreactive reads and reads before suspension: %s", async (script) => {
   const result = await runVueSfcRuleFixture(
     noAsyncWatchEffectAfterAwaitRead,
@@ -72,6 +75,11 @@ test.each([
   "const count = ref(0); watchEffect(async () => { for (let i=0;i<1;console.log(count.value),i++) { await load(); continue } })",
   "import { ref as reference, watchEffect as observe } from 'vue'; const count = reference(0); observe(async () => { await load(); console.log(count.value) })",
   "import * as Vue from 'vue'; const count = Vue.ref(0); Vue.watchEffect(async () => { await load(); console.log(count.value) })",
+  "const count = ref(0); watchEffect(async () => { if (enabled) console.log(count.value); await load(); console.log(count.value) })",
+  "const count = ref(0); watchEffect(async () => { enabled && count.value; await load(); console.log(count.value) })",
+  "const count = ref(0); const other = ref(0); watchEffect(async () => { console.log(count.value); await load(); console.log(other.value) })",
+  "const count = ref(0); watchEffect(async () => { try { console.log(count.value) } catch {}; await load(); console.log(count.value) })",
+  "const count = ref(0); watchEffect(async () => { console.log(() => count.value); await load(); console.log(count.value) })",
 ])("reports a reactive dependency read after suspension: %s", async (script) => {
   const result = await runVueSfcRuleFixture(
     noAsyncWatchEffectAfterAwaitRead,

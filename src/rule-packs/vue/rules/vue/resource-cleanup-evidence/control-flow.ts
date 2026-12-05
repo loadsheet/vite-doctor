@@ -32,6 +32,8 @@ import {
 } from "./state.js";
 import { callSites, isScopeHook } from "./vue-owner.js";
 
+const SCOPE_PROBES = new Set(["getCurrentScope", "getCurrentInstance"]);
+
 type ExitCheck = (
   state: ResourceState,
   node: Node | null | undefined,
@@ -46,6 +48,10 @@ function conditionValue(
 ): boolean | undefined {
   const node = unwrapExpression(expression, RESOURCE_WRAPPERS);
   if (node?.type === "Literal") return Boolean(node.value);
+  // `if (getCurrentScope()) onScopeDispose(...)` is VueUse's tryOnScopeDispose written out: in
+  // the setup or composable scope Doctor analyzes, the probe always finds the active scope.
+  if (node?.type === "CallExpression" && SCOPE_PROBES.has(vueApi(state, node.callee) ?? ""))
+    return true;
   const clientValue = clientFlagValue(state, node);
   if (resource && clientValue !== undefined && acquiresOnlyOnClient(state, resource.node))
     return clientValue;
