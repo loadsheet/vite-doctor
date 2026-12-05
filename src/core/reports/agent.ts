@@ -162,6 +162,7 @@ function agentSerializer(
       budget,
       groups: items,
       fixes: result.fixes,
+      comparison: result.comparison,
       evidenceGaps: result.project.evidenceGaps,
       evidenceUsed: result.project.evidenceUsed,
       commands,

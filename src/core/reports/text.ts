@@ -6,6 +6,7 @@ import type {
   DiagnosticOrigin,
   DoctorRunResult,
   FixSafety,
+  ReportComparison,
 } from "../primitives.js";
 import { REDACTED } from "../internal/evidence-sources.js";
 import { SEVERITIES } from "../internal/report-order.js";
@@ -269,6 +270,23 @@ function originSummary(origin: DiagnosticOrigin): string {
   return live ? `live at ${live}; ${SOURCE_STATES[origin.code]}` : SOURCE_STATES[origin.code];
 }
 
+function comparisonLines({ against, rows, warnings }: ReportComparison): string[] {
+  const count = (row: {
+    value: number | null;
+    previous: number | null;
+    threshold: number | null;
+  }) =>
+    `${row.value ?? "none"} (was ${row.previous ?? "not counted"}${row.threshold === null ? "" : `, limit ${row.threshold}`})`;
+  return [
+    "",
+    `Compared with ${against}`,
+    `  warnings: ${count(warnings)}`,
+    ...rows
+      .filter((row) => row.value || row.previous)
+      .map((row) => `  ${row.name} in ${row.package}: ${count(row)}`),
+  ];
+}
+
 function textHead(result: DoctorRunResult, groups: ReportGroup[]): string[] {
   const lines: string[] = [];
   const status = reportStatus(result);
@@ -325,6 +343,7 @@ function textHead(result: DoctorRunResult, groups: ReportGroup[]): string[] {
   const codes = Object.entries(codeIndex(groups));
   if (codes.length)
     lines.push(`  Codes: ${codes.map(([code, count]) => `${code} ×${count}`).join(", ")}`);
+  if (result.comparison) lines.push(...comparisonLines(result.comparison));
   return lines;
 }
 
