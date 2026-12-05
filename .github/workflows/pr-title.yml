@@ -1,6 +1,6 @@
 name: PR title
 
-# Squash merges land the pull request title on main, so it has to be a conventional commit.
+# Squash merges land the pull request title on main; preserve the release workflow's version titles.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -15,7 +15,12 @@ jobs:
       - name: Check the title is a conventional commit
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          IS_RELEASE_PR: ${{ github.base_ref == 'main' && startsWith(github.head_ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
+          release_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ "$IS_RELEASE_PR" == 'true' && "$TITLE" =~ $release_pattern ]]; then
+            exit 0
+          fi
           pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore)(\([^)]+\))?!?: [a-z]'
           if ! [[ "$TITLE" =~ $pattern ]]; then
             echo "::error title=PR title::Use 'type(scope)!: summary' with type feat, fix, perf, refactor, docs, test, build, ci or chore, scope and ! optional, and a lowercase first letter after the colon. Got: $TITLE"
