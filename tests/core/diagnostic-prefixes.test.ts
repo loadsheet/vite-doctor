@@ -16,6 +16,7 @@ test.each([
   ["TS0017", "TS"],
   ["TS0018", "TS"],
   ["TS0019", "TS"],
+  ["TS0020", "TS"],
   ["DOC9999", "DOC"],
   ["ACME0001", "ACME"],
 ])("parses the Diagnostic Code Prefix of %s", (code, prefix) => {

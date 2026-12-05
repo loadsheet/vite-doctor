@@ -181,7 +181,9 @@ export const pastedReasonUses = 2;
 export interface SafetyNote {
   /** The comment that holds `SAFETY:` and the comments that continue it. */
   comments: ScriptComment[];
-  /** The text after `SAFETY:`, lowercased with whitespace and trailing dots collapsed. */
+  /** The text after `SAFETY:`, with whitespace and trailing dots collapsed. */
+  text: string;
+  /** `text` lowercased, to compare reasons. */
   reason: string;
   /** How many notes with the same reason come before this one in the file. */
   earlierUses: number;
@@ -245,16 +247,19 @@ function collectSafetyNotes(
     for (let noteIndex = 0; noteIndex < starts.length - 1; noteIndex++) {
       const start = starts[noteIndex];
       const end = starts[noteIndex + 1];
-      const reason = [
+      const text = [
         texts[start - runStart].slice(markers.get(start)),
         ...texts.slice(start + 1 - runStart, end - runStart),
       ]
         .join("\n")
         .replace(/\s+/g, " ")
         .trim()
-        .replace(/[.\s]+$/, "")
-        .toLowerCase();
-      notes.set(comments[start], { comments: comments.slice(start, end), reason });
+        .replace(/[.\s]+$/, "");
+      notes.set(comments[start], {
+        comments: comments.slice(start, end),
+        text,
+        reason: text.toLowerCase(),
+      });
     }
     runStart = index;
   }
