@@ -8,7 +8,14 @@ export function projectRelative(ctx: RuleContext): (file: string) => string {
 
 /** Whether `path` is `dir` or a path inside it. */
 export function isInside(path: string, dir: string): boolean {
-  return path === dir || path.startsWith(`${dir}/`);
+  const file = foldDriveLetter(path);
+  const base = foldDriveLetter(dir);
+  return file === base || file.startsWith(`${base}/`);
+}
+
+/** Lowercases a leading Windows drive letter (`C:/` or `C:`) so `C:/x` and `c:/x` match; the rest stays case-sensitive. */
+function foldDriveLetter(path: string): string {
+  return path.replace(/^[A-Za-z]:(?=\/|$)/, (drive) => drive.toLowerCase());
 }
 
 /** Whether `file` is `dir` or inside it, compared through `relative` so separators and `..` resolve. */

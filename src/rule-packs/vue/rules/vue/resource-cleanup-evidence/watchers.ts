@@ -154,7 +154,15 @@ export function releasedOnTeardown(state: ResourceState, resource: FunctionOwned
         return false;
     }
     if (
-      !executes(state, bodyOf(registeredIn), (n) => n === node, registrationEvidence) &&
+      !executes(
+        state,
+        bodyOf(registeredIn),
+        (n) => n === node,
+        registrationEvidence,
+        mayExit,
+        undefined,
+        node,
+      ) &&
       !registeredWithWatcher(state, node, calls, registrationEvidence)
     )
       return false;
@@ -189,7 +197,15 @@ function registeredWithWatcher(
       ) {
         if (
           (current.type === "BlockStatement" || current.type === "Program") &&
-          executes(state, current, (node) => node === registration, evidence, mayExit, call)
+          executes(
+            state,
+            current,
+            (node) => node === registration,
+            evidence,
+            mayExit,
+            call,
+            registration,
+          )
         )
           return true;
       }

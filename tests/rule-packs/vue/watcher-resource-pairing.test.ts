@@ -163,6 +163,7 @@ test.each([
   `let stopped = false; let active; let timer; function clearTimer() { if (timer !== undefined) clearTimeout(timer); timer = undefined }; function schedule() { clearTimer(); if (stopped || active) return; timer = setTimeout(() => {}, 1000) }; watch(() => interval.value, schedule); function stop() { if (stopped) return; stopped = true; clearTimer() }; onScopeDispose(stop, true); defineExpose({ stop })`,
   `let timer; watch(status, (value) => { if (value) clearTimeout(timer); else return; timer = setTimeout(() => {}, 1500) }); onBeforeUnmount(() => clearTimeout(timer))`,
   `let timer; watch(status, () => { if (timer !== void 0) clearTimeout(timer); timer = setTimeout(() => {}, 1500) }); onBeforeUnmount(() => { if (timer !== void 0) clearTimeout(timer) })`,
+  `let timer; function update() { clearTimeout(timer); timer = setTimeout(update, 1000) }; const unwatch = watchEffect(update); if (getCurrentScope()) { onScopeDispose(() => { clearTimeout(timer); unwatch() }) }`,
 ])(
   "watcher accepts a reassigned outer handle cleared before reuse and on teardown: %s",
   async (source) => {
@@ -189,6 +190,8 @@ test.each([
   `let timer; watch(status, (value) => { value && clearTimeout(timer); timer = setTimeout(() => {}, 1500) }); onBeforeUnmount(() => clearTimeout(timer))`,
   `let timer; watch(status, (values) => { for (const value of values) clearTimeout(timer); timer = setTimeout(() => {}, 1500) }); onBeforeUnmount(() => clearTimeout(timer))`,
   `let stopped = false; let timer; function stop() { if (stopped) return; stopped = true; clearTimeout(timer) }; function pause() { stopped = true }; watch(status, () => { clearTimeout(timer); timer = setTimeout(() => {}, 1500) }); onScopeDispose(stop)`,
+  `let timer; function update() { clearTimeout(timer); timer = setTimeout(update, 1000) }; const unwatch = watchEffect(update); if (getCurrentScope()) { onScopeDispose(() => unwatch()) }`,
+  `let timer; watchEffect(() => { clearTimeout(timer); timer = setTimeout(() => {}, 1000) }); onScopeDispose(() => { if (getCurrentScope()) clearTimeout(timer) })`,
 ])(
   "watcher still reports a reassigned outer handle without reuse and teardown cleanup: %s",
   async (source) => {
