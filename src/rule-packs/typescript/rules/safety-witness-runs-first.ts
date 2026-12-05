@@ -1,4 +1,4 @@
-import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type { SFCDescriptor, SFCScriptBlock } from "@vue/compiler-sfc";
 import {
   PARENS,
   TYPE_AND_PARENS,
@@ -85,6 +85,10 @@ function enclosingScope(node: Node): Node {
   return current;
 }
 
+function insideScriptBlock(node: Node, { loc }: SFCScriptBlock): boolean {
+  return loc.start.offset <= node.start && node.end <= loc.end.offset;
+}
+
 function statementOrder(node: Node, scope: Node): Map<Node, number> | undefined {
   const lists = new Map<Node, number>();
   for (let child = node; child !== scope;) {
@@ -160,10 +164,9 @@ export const safetyWitnessRunsFirst = createRule({
       if (!names.size) return;
       const scope = enclosingScope(node);
       const blocks = scope.type === "Program" ? scriptBlocks : undefined;
-      const block = blocks?.find(
-        ({ loc }) => loc.start.offset <= node.start && node.end <= loc.end.offset,
-      );
+      const block = blocks?.find((candidate) => insideScriptBlock(node, candidate));
       if (blocks && !block) return;
+      const earlierModule = blocks && block === descriptor?.scriptSetup ? blocks[0] : undefined;
       const lists = statementOrder(node, scope);
       if (!lists?.size) return;
       const index = (bindings ??= bindingIndex(ctx));
@@ -173,7 +176,11 @@ export const safetyWitnessRunsFirst = createRule({
       walk(scope, (call) => {
         if (call !== scope) {
           if (isFunctionNode(call)) return false;
-          if (block && (call.start < block.loc.start.offset || call.end > block.loc.end.offset))
+          if (
+            block &&
+            !insideScriptBlock(call, block) &&
+            !(earlierModule && insideScriptBlock(call, earlierModule))
+          )
             return false;
         }
         if (call.type !== "CallExpression") return;
@@ -191,7 +198,13 @@ export const safetyWitnessRunsFirst = createRule({
         )
           checks.push({ call, name });
       });
-      if (!checks.length || !checks.every(({ call }) => inLaterStatement(call, scope, lists)))
+      if (
+        !checks.length ||
+        !checks.every(
+          ({ call }) =>
+            (!block || insideScriptBlock(call, block)) && inLaterStatement(call, scope, lists),
+        )
+      )
         return;
       const [{ name: callee }] = checks;
       ctx.report(

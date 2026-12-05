@@ -213,6 +213,15 @@ const rowCheck = `if (!Number.isInteger(row['n'])) throw new Error("n")`;
 const moduleBlock = (content: string) => `<script lang="ts">\n${content}\n</script>`;
 const setupBlock = (content: string) => `<script setup lang="ts">\n${content}\n</script>`;
 
+test.each([true, false])(
+  "TS0020 respects a module guard before a setup assertion (module block first: %s)",
+  async (moduleFirst) => {
+    const module = moduleBlock(`const row = Object.freeze({ n: 1 as unknown })\n${rowCheck}`);
+    const setup = setupBlock(`${rowAssertion}\n${rowCheck}`);
+    expect(await (moduleFirst ? runVue(module, setup) : runVue(setup, module))).toHaveLength(0);
+  },
+);
+
 test.each([
   ["module to setup", moduleBlock(`${rowDeclaration}\n${rowAssertion}`), setupBlock(rowCheck)],
   ["setup to module", setupBlock(rowAssertion), moduleBlock(`${rowDeclaration}\n${rowCheck}`)],
