@@ -37,7 +37,12 @@ import {
   runStructuralGraphRules,
 } from "./workspace-graph.js";
 import { createGraphIndex } from "./workspace-graph-index.js";
-import { createDiagnosticFingerprint, normalizeDiagnostic, sourceTextFor } from "./diagnostics.js";
+import {
+  createDiagnosticFingerprint,
+  normalizeDiagnostic,
+  sourceTextFor,
+  type AnchoredDiagnostic,
+} from "./diagnostics.js";
 import {
   analyzesTestFiles,
   fileRuleConfig,
@@ -559,7 +564,10 @@ function createRuleRun(
     get options() {
       return currentRuleConfig.options;
     },
-    report(diagnostic, { projectLevel, data, ...metadata }: RuleReportMetadata = {}) {
+    report(
+      diagnostic,
+      { projectLevel, data, fingerprintAnchor, ...metadata }: RuleReportMetadata = {},
+    ) {
       const atProjectRoot = projectLevel && phase === "workspace";
       const input = normalizeDiagnostic({
         ...metadata,
@@ -593,19 +601,18 @@ function createRuleRun(
         (input.ruleId === rule.meta.id ? undefined : currentRuleConfig.severity) ??
         metadata.severity ??
         rule.meta.severity;
-      const next = {
+      const next: AnchoredDiagnostic = {
         ...input,
+        ...(fingerprintAnchor === undefined ? {} : { fingerprintAnchor }),
         severity,
         confidence: input.confidence ?? rule.meta.confidence,
         analysisPhase: input.analysisPhase ?? phase,
-        fingerprint:
-          input.fingerprint ??
-          createDiagnosticFingerprint(
-            session.root,
-            input,
-            input.file === file.path ? file.text : sourceTextFor(session, input.file),
-          ),
       };
+      next.fingerprint ??= createDiagnosticFingerprint(
+        session.root,
+        next,
+        input.file === file.path ? file.text : sourceTextFor(session, input.file),
+      );
       (sink ?? session.diagnostics).push(next);
     },
     fs: frame.fs,

@@ -1,13 +1,12 @@
-import { createHash } from "node:crypto";
 import {
   createRule,
   type FixEdit,
-  type RuleContext,
   type RuleVisitor,
   type ScriptAstNodeType,
 } from "../../../core/index.js";
 import { invalidRuleOptions } from "../../../core/internal-diagnostic-handles.js";
 import { containsInlineSuppression } from "../../../core/internal/suppression-syntax.js";
+import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   dropJsxTextChanges,
@@ -96,7 +95,8 @@ export const noComments = createRule({
     const template = ctx.file.templateAst && source.includes("<!--");
     if (!comments.length && !template) return;
 
-    const report = (start: number, end: number, edit?: FixEdit) =>
+    const report = (start: number, end: number, edit?: FixEdit) => {
+      const anchor = source.slice(start, end).replace(/\s+/g, " ").trim();
       ctx.report(
         diagnostics.TS0017({
           why: reason,
@@ -104,10 +104,13 @@ export const noComments = createRule({
         }),
         {
           range: ctx.range(start, end),
-          fingerprint: fingerprint(ctx, source.slice(start, end)),
+          ...(ctx.file.sourceKind === "module"
+            ? { fingerprint: sha256(`${ruleId}\0${ctx.file.relativePath}\0${anchor}`) }
+            : { fingerprintAnchor: anchor }),
           fix: edit ? { kind: "unsafe", message: deleteMessage, edits: [edit] } : undefined,
         },
       );
+    };
     const allowed = (text: string) => options.allow.some((pattern) => pattern.test(text));
 
     let reportOnly = false;
@@ -323,14 +326,6 @@ function belongsToExport(node: Node, exported: Set<Node>): boolean {
       return false;
   }
   return false;
-}
-
-// The default fingerprint names the nearest declaration above the finding, so renaming a
-// function or adding a `const` above would make every old comment new under `--new-only`.
-function fingerprint(ctx: RuleContext, text: string): string {
-  return createHash("sha256")
-    .update(`${ruleId}\0${ctx.file.relativePath}\0${text.replace(/\s+/g, " ").trim()}`)
-    .digest("hex");
 }
 
 function readOptions(options: unknown): NoCommentsOptions {

@@ -448,6 +448,7 @@ export type RuleReportMetadata = Omit<
   "ruleId" | "severity" | "category"
 > &
   Partial<Pick<DoctorDiagnosticMetadata, "ruleId" | "severity" | "category">> & {
+    fingerprintAnchor?: string;
     /** A workspace-rule finding with no source owner; anchored at the project root. */
     projectLevel?: boolean;
   };
@@ -534,10 +535,10 @@ export interface BaselineSummary {
   /**
    * Recorded entries this run proves resolved, the ones `pruneBaseline` removes. Absent when the
    * run is scoped by `changed`, `since`, `affectedFiles`, `rules`, `analyses`, or a severity above
-   * info, because a finding it does not report may be out of its scope.
+   * info, or when the baseline uses a different fingerprint scheme.
    */
   resolved?: number;
-  /** Diagnostics this run reports that the baseline does not record. */
+  /** Reported Diagnostics not in the baseline, excluding baseline bookkeeping (DOC0032 and DOC0039). */
   added: number;
 }
 

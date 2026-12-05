@@ -4,6 +4,7 @@ import { dirname, join } from "pathe";
 import { afterEach, expect, test } from "vite-plus/test";
 import { allDiagnostics, runDoctor } from "../../src/core/index.ts";
 import type { DoctorRunOptions } from "../../src/core/config.ts";
+import { runViteDoctor } from "../../src/doctor.ts";
 import { createRule, defineDoctorExtension, defineRulePack } from "../../src/extension.ts";
 
 const roots: string[] = [];
@@ -225,6 +226,44 @@ test("a workspace recognizes a baseline first written from a package", async () 
   const result = await run({ newOnly: true });
   expect(result.suppressedDiagnostics).toHaveLength(1);
   expect(result.summary.baseline).toEqual({ recorded: 1, resolved: 0, added: 1 });
+});
+
+test("workspace and package-local runs agree on custom comment fingerprints", async () => {
+  const live = "packages/a/src/live.ts";
+  const gone = "packages/a/src/gone.ts";
+  const { root, remove, entries } = workspace([live, gone]);
+  const baseline = "packages/a/baseline.json";
+  writeFileSync(join(root, live), "// same note\n// same note\nexport const a = 1;\n");
+  writeFileSync(join(root, gone), "// gone note\nexport const b = 1;\n");
+  const config: DoctorRunOptions["config"] = {
+    extends: [],
+    rules: { "typescript/strict/no-comments": "warn" },
+  };
+  const run = (options: DoctorRunOptions) =>
+    runViteDoctor({
+      root,
+      framework: "vite",
+      cache: false,
+      baseline: "baseline.json",
+      config,
+      ...options,
+    });
+  const local = { root: join(root, "packages/a") };
+
+  await run({ updateBaseline: true });
+  const filtered = await run({ ...local, newOnly: true });
+  expect(filtered.summary.baseline).toEqual({ recorded: 3, resolved: 0, added: 0 });
+  expect(filtered.diagnostics).toEqual([]);
+  expect(filtered.suppressedDiagnostics?.map(({ code }) => code)).toEqual([
+    "TS0017",
+    "TS0017",
+    "TS0017",
+  ]);
+
+  remove(gone);
+  const pruned = await run({ ...local, pruneBaseline: true });
+  expect(pruned.summary.baseline).toEqual({ recorded: 3, resolved: 1, added: 0 });
+  expect(entries(baseline)).toEqual([live, live]);
 });
 
 test("colliding relative baseline destinations are rejected before writes", async () => {

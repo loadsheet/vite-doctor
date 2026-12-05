@@ -15,6 +15,7 @@ import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 import { defaultConfigDiagnosticMetadata } from "../diagnostic-metadata.js";
 import {
   pruneBaselineEntries,
+  staleBaselineRecovery,
   type Baseline,
   type BaselineEntry,
   type StaleBaseline,
@@ -34,12 +35,13 @@ import {
 import {
   analyzesTestFiles,
   fileRuleConfig,
+  ruleInScope,
   topLevelRuleConfig,
   type ScanSession,
 } from "./scan-session.js";
 import { GitChangeUnavailableError, type ScanFileEntry } from "./source-inventory.js";
 import { scoreDiagnostics } from "./scoring.js";
-import { VERSION, isRecord, sha256, shellArgument, readFileSyncIfExists } from "./utils.js";
+import { VERSION, isRecord, sha256, readFileSyncIfExists } from "./utils.js";
 import { allDiagnosticCodesByRuleId, allDiagnostics } from "../diagnostic-code-map.js";
 import { codeForRuleId, diagnosticForCode } from "../diagnostics.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
@@ -50,6 +52,8 @@ export const scopedReportLocations = Symbol("scoped report locations");
 type ScopedReportLocations = {
   [scopedReportLocations]?: readonly { file: string; range: SourceRange }[];
 };
+
+export type AnchoredDiagnostic = Diagnostic & { fingerprintAnchor?: string };
 
 export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   const occurrences = new Map<string, { fingerprint: string; occurrence: number }>();
@@ -91,6 +95,8 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   for (const baseline of result.staleBaselines) reportStaleBaseline(session, baseline);
   for (const baseline of result.currentBaselines)
     reportResolvedBaselineEntries(session, baseline, beforeOverlapSelection, fingerprintAt);
+  for (const diagnostic of [...session.diagnostics, ...session.suppressedDiagnostics])
+    delete (diagnostic as AnchoredDiagnostic).fingerprintAnchor;
 }
 
 type BaselineFingerprint = (diagnostic: Diagnostic, projectRoot: string) => string | undefined;
@@ -147,7 +153,7 @@ function reportStaleBaseline(session: ScanSession, baseline: StaleBaseline): voi
     category: "baseline",
     file: baseline.file,
     why: `Baseline "${path}"${baseline.doctorVersion ? ` (Doctor ${baseline.doctorVersion})` : ""} ${writer}, but this Doctor uses fingerprint scheme ${FINGERPRINT_SCHEME}. Recorded findings whose fingerprints changed are reported as new by --new-only.`,
-    suggestion: `Regenerate the baseline with a full Doctor Run, without --changed, --since, or --rules: vite-doctor . --baseline ${shellArgument(name)} --update-baseline. Then commit the updated baseline.`,
+    suggestion: `${staleBaselineRecovery(name)} Then commit the updated baseline.`,
     confidence: "proven",
     analysisPhase: "manifest",
   });
@@ -169,7 +175,7 @@ function isCompleteRun(session: ScanSession): boolean {
 // A missing fingerprint only proves resolution when a full run covered the recorded file,
 // or proved that the file or required syntax is gone. For Rules that execute or report across
 // files, the baseline location alone does not identify the inputs needed to reproduce the finding,
-// so only `projectScoped` callers, which accept a complete run as that proof, count their entries.
+// so only count their entries when the run has no known gaps in project coverage.
 function resolvedBaselineEntries(
   session: ScanSession,
   baseline: Baseline,
@@ -183,6 +189,13 @@ function resolvedBaselineEntries(
     emittedDiagnostics.map((diagnostic) => fingerprintAt(diagnostic, projectRoot)),
   );
   const coverage = ruleCoverage(session);
+  const coversProjectInputs =
+    projectScoped &&
+    root === projectRoot &&
+    session.config.include === undefined &&
+    !session.config.exclude?.length &&
+    !session.hasGitIgnoredSources &&
+    !session.project.evidenceGaps?.length;
   const rules = new Map(session.enabledRules.map((rule) => [rule.meta.id, rule] as const));
   return baseline.entries.filter((entry): entry is Required<BaselineEntry> => {
     const { fingerprint, ruleId, file } = entry;
@@ -190,10 +203,10 @@ function resolvedBaselineEntries(
     const rule = rules.get(ruleId);
     if (!rule || coverage.partial.has(ruleId) || !topLevelRuleConfig(session, ruleId).enabled)
       return false;
-    const crossFile =
-      (rule.meta.execution ?? "file") !== "file" || rule.meta.reportScope === "project";
-    if (crossFile && (!projectScoped || !isPathInside(root, projectRoot))) return false;
+    const executesOnFile = (rule.meta.execution ?? "file") === "file";
+    const crossFile = !executesOnFile || rule.meta.reportScope === "project";
     const path = resolve(projectRoot, file);
+    if (crossFile && (!coversProjectInputs || !ruleInScope(session, ruleId, path))) return false;
     if (
       (projectRoot !== root && !isPathInside(root, path)) ||
       coverage.unproven.has(relative(root, path)) ||
@@ -202,7 +215,7 @@ function resolvedBaselineEntries(
       return false;
     const handle = session.handlesByPath.get(path);
     if (handle && isTestFileHandle(handle) && !analyzesTestFiles(rule)) return false;
-    if (crossFile) return true;
+    if (!executesOnFile) return true;
     return handle ? hasRuleSourceCoverage(rule, handle) : !existsSync(path);
   });
 }
@@ -226,7 +239,12 @@ function settleBaselineTotals(
   session.baselineSummary = {
     recorded: recorded.reduce((sum, baseline) => sum + baseline.entries.length, 0),
     ...(provable ? { resolved: resolved.reduce((sum, entries) => sum + entries.length, 0) } : {}),
-    added: result.diagnostics.filter((diagnostic) => !result.isRecorded(diagnostic)).length,
+    added: result.diagnostics.filter(
+      (diagnostic) =>
+        diagnostic.code !== "DOC0032" &&
+        diagnostic.code !== "DOC0039" &&
+        !result.isRecorded(diagnostic),
+    ).length,
   };
   const { baseline: name } = session.options;
   if (session.options.pruneBaseline && name) {
@@ -581,10 +599,12 @@ function rootFramework(project: ProjectInfo): DoctorFramework {
 
 export function createDiagnosticFingerprint(
   root: string,
-  diagnostic: Diagnostic,
+  diagnostic: AnchoredDiagnostic,
   source: string | null,
 ): string {
   const rel = relative(root, diagnostic.file);
+  if (diagnostic.fingerprintAnchor !== undefined)
+    return sha256(`${diagnostic.ruleId}\0${rel}\0${diagnostic.fingerprintAnchor}`);
   const anchor = nearestAnchor(source ?? "", diagnostic.range?.start ?? 0);
   const message = diagnostic.why.replace(/\s+/g, " ");
   return sha256(`${diagnostic.ruleId}:${rel}:${anchor}:${message}`);

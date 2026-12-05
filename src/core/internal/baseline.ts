@@ -31,6 +31,10 @@ export interface Baseline extends StaleBaseline {
   entries: BaselineEntry[];
 }
 
+export function staleBaselineRecovery(path: string): string {
+  return `Run a full update: vite-doctor . --baseline ${shellArgument(path)} --update-baseline. Changed fingerprints can count as new entries even when the findings are unchanged. If the update is refused, review the listed Diagnostic Codes and rerun with --allow-raise for the codes approved for recording.`;
+}
+
 export type BaselineWriteHooks = NonNullable<AtomicWriteOptions["fs"]>;
 
 /**
@@ -251,7 +255,7 @@ export function pruneBaselineEntries(
   if (baseline.fingerprintScheme !== FINGERPRINT_SCHEME) {
     const path = relative(root, baseline.file) || baseline.file;
     throw new Error(
-      `Baseline "${path}" was not pruned: its fingerprints come from ${baseline.fingerprintScheme === undefined ? "an unknown fingerprint scheme" : `fingerprint scheme ${baseline.fingerprintScheme}`}, so Doctor cannot tell resolved entries from changed ones. Regenerate it with: vite-doctor . --baseline ${shellArgument(name)} --update-baseline`,
+      `Baseline "${path}" was not pruned: its fingerprints come from ${baseline.fingerprintScheme === undefined ? "an unknown fingerprint scheme" : `fingerprint scheme ${baseline.fingerprintScheme}`}, so Doctor cannot tell resolved entries from changed ones. ${staleBaselineRecovery(name)}`,
     );
   }
   if (!resolved.length) return;

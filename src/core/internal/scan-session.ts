@@ -78,6 +78,7 @@ export interface ScanSession {
   registry: RuleRegistry;
   project: ProjectInfo;
   files: ScanFileEntry[];
+  hasGitIgnoredSources?: boolean;
   /**
    * Authored test code, selected only when an enabled file Rule declares `meta.includeTestFiles`.
    * Only those Rules run on it; Project Inventory, graphs, and analyses never see it.
@@ -234,6 +235,7 @@ export async function createScanSession(options: DoctorRunOptions): Promise<Scan
     evidenceSources,
     files,
     testFiles: sourceInventory.testFiles,
+    hasGitIgnoredSources: sourceInventory.hasGitIgnoredSources,
     gitChanges: sourceInventory.git,
     scopedReport: Boolean(sourceInventory.git || options.affectedFiles),
     handles: [],
