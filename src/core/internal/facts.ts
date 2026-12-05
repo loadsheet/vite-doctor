@@ -14,7 +14,7 @@ import type {
   TemplateRootNode,
 } from "../primitives.js";
 import { parseSfcFile, parseVueScriptsResult } from "./sfc.js";
-import { parseScriptResult } from "./script.js";
+import { langFromFile, parseScriptResult } from "./script.js";
 import type { ScriptProgram } from "../syntax-types.js";
 import type { ScanFileEntry } from "./source-inventory.js";
 import { markSession, type ScanSession } from "./scan-session.js";
@@ -348,7 +348,7 @@ async function parseSource(file: ScanFileEntry, text: string, hash: string): Pro
   const parsedScript = isVueSfc
     ? parseVueScriptsResult(absolute, sfc?.descriptor, text)
     : text.trim()
-      ? parseScriptResult(absolute, text)
+      ? parseScriptResult(absolute, text, langFromFile(absolute), { astType: "ts" })
       : undefined;
   if (
     parsedScript?.errors.length &&

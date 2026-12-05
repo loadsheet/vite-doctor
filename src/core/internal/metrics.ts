@@ -90,7 +90,7 @@ export async function collectMetrics(
   }
   for (const definitions of definitionsByBody.values()) {
     if (!definitions.some((path) => path !== definitions[0])) continue;
-    definitions.sort((left, right) => left.localeCompare(right));
+    definitions.sort();
     for (const path of definitions.slice(1)) tallyOf(path).cloneCopies++;
   }
 

@@ -102,6 +102,37 @@ function local() { return 2 }`,
   expect(result.metrics?.packages[0].cloneCopies.value).toBe(0);
 });
 
+test("clone groups match JavaScript, TypeScript and Vue script bodies", async () => {
+  const definition = "function read(input) { const { value } = input; return value?.trim(); }";
+  const root = workspace({
+    "src/one.js": definition,
+    "src/two.ts": definition,
+    "src/Three.vue": `<script setup>${definition}</script>`,
+    "src/different.ts": definition.replace("value?.trim()", "value.trim()"),
+    "src/annotated.ts": definition.replace("{ value } =", "{ value }: { value: string } ="),
+  });
+  const cold = await runViteDoctor({ root, cache: true });
+  const warm = await runViteDoctor({ root, cache: true });
+
+  expect(cold.metrics?.packages[0].cloneCopies).toMatchObject({ value: 2, coverage: "complete" });
+  expect(warm.metrics).toEqual(cold.metrics);
+});
+
+test("clone attribution uses code-unit path order", async () => {
+  const definition = "export function read() { return 1; }";
+  const root = workspace({
+    "packages/z/package.json": JSON.stringify({ name: "z" }),
+    "packages/z/src.ts": definition,
+    "packages/ä/package.json": JSON.stringify({ name: "accented" }),
+    "packages/ä/src.ts": definition,
+  });
+  const result = await runViteDoctor({ root, cache: false });
+
+  const packages = result.metrics?.packages;
+  expect(packages?.find((item) => item.root === "packages/z")?.cloneCopies.value).toBe(0);
+  expect(packages?.find((item) => item.root === "packages/ä")?.cloneCopies.value).toBe(1);
+});
+
 test("scoped metrics retain parser coverage beyond scoped Diagnostic evidence", async () => {
   const root = workspace({
     "packages/a/package.json": JSON.stringify({ name: "a" }),
