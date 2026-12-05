@@ -51,7 +51,6 @@ export interface StaleBaseline {
 }
 
 interface Baseline extends StaleBaseline {
-  selection: string;
   fingerprints: Set<string>;
   entries: BaselineEntry[];
 }
@@ -171,7 +170,16 @@ export function applyDiagnosticPolicy(
   return {
     diagnostics: nextDiagnostics,
     suppressedDiagnostics: suppressed,
-    baselineSelection: input.options.newOnly ? baseline?.selection : undefined,
+    baselineSelection:
+      input.options.newOnly && baseline?.entries.length
+        ? sha256(
+            JSON.stringify([
+              relative(input.root, baseline.file),
+              baseline.fingerprintScheme,
+              baseline.entries.map(({ fingerprint, ruleId, file }) => [fingerprint, ruleId, file]),
+            ]),
+          )
+        : undefined,
     staleBaseline: stale
       ? {
           file: baseline.file,
@@ -307,7 +315,6 @@ function readBaseline(root: string, baseline?: string): Baseline | undefined {
   }
   return {
     file,
-    selection: sha256(JSON.stringify([relative(root, file), source])),
     fingerprints: new Set(recorded.keys()),
     entries: [...recorded.values()],
     fingerprintScheme,

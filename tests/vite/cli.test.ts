@@ -2568,6 +2568,10 @@ test("--compare sets a run against a saved report and refuses one from another p
     const newOnly = [...base, "--new-only", "--baseline", "baseline.json"];
     writeFileSync(baseline, "[]");
     writeFileSync(join(root, "filtered.json"), (await runCli(newOnly, root)).output);
+    writeFileSync(baseline, "[\n]\n");
+    const reformattedBaseline = await runCli([...newOnly, "--compare", "filtered.json"], root);
+    expect(reformattedBaseline.code).toBe(0);
+    expect(JSON.parse(reformattedBaseline.output).comparison.warnings.previous).toBe(1);
     writeFileSync(baseline, JSON.stringify([JSON.parse(saved.output).diagnostics[0].fingerprint]));
     const changedBaseline = await runCli([...newOnly, "--compare", "filtered.json"], root);
     expect(changedBaseline.code).toBe(2);
@@ -2584,6 +2588,50 @@ test("--compare sets a run against a saved report and refuses one from another p
     const sarif = await runCli([".", "--format", "sarif", "--compare", "before.json"], root);
     expect(sarif.code).toBe(2);
   });
+});
+
+test("--compare keeps metrics available when Rule options cannot be fingerprinted", async () => {
+  await withFixture(
+    {
+      ...viteWarningFixture(),
+      "src/example.ts": "export const value = { count: 1 } as unknown as string;\n",
+      "doctor.config.mjs": `
+export default {
+  rules: { 'fixture/bigint': ['warn', 1n] },
+  extensions: [{ name: 'fixture', rulePacks: [{
+    name: 'fixture', version: '0.0.0', activation: { frameworks: ['vite'] },
+    rules: [{
+      meta: { id: 'fixture/bigint', title: 'BigInt', category: 'fixture', severity: 'warn' },
+      validateOptions(value) { if (typeof value !== 'bigint') throw new Error('Expected BigInt'); },
+      create() {},
+    }],
+    presets: { recommended: ['fixture/bigint'] },
+  }] }],
+};
+`,
+    },
+    async (root) => {
+      const base = [".", "--framework", "vite", "--no-cache", "--format", "json"];
+      const saved = await runCli(base, root);
+      expect(saved.code).toBe(0);
+      writeFileSync(join(root, "before.json"), saved.output);
+      const config = [...base, "--config", "doctor.config.mjs"];
+      const ordinary = await runCli(config, root);
+      expect(ordinary.code).toBe(0);
+      const report = JSON.parse(ordinary.output);
+      expect(report).not.toHaveProperty("diagnosticSelection");
+
+      const compared = await runCli([...config, "--compare", "before.json"], root);
+      expect(compared.code).toBe(0);
+      expect(JSON.parse(compared.output).comparison).toMatchObject({
+        warnings: { value: report.summary.warn, previous: null },
+        rows: expect.arrayContaining([
+          expect.objectContaining({ kind: "code", name: "VITE0008", previous: null }),
+          expect.objectContaining({ kind: "metric", name: "assertions", previous: 2, value: 2 }),
+        ]),
+      });
+    },
+  );
 });
 
 async function withFixture(

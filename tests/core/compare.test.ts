@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "pathe";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { createAgentReport, createJsonReport, createTextReport } from "../../src/core/index.ts";
+import { diagnosticSelection } from "../../src/core/internal/diagnostic-selection.ts";
 import { compareWithSavedReport } from "../../src/core/reports/compare.ts";
 import { runViteDoctor } from "../../src/doctor.ts";
 
@@ -131,6 +132,21 @@ test("reports without Diagnostic selection compare metrics but not Diagnostic co
       expect.objectContaining({ kind: "metric", name: "assertions", previous: 2, value: 2 }),
     ]),
   );
+});
+
+test("Diagnostic selection omits the digest instead of coercing Rule options to JSON", () => {
+  const digest = (option: unknown) =>
+    diagnosticSelection(
+      { options: {}, config: { rules: { "fixture/check": ["warn", option] } } },
+      undefined,
+    );
+  expect(digest({ limit: 1 })).toEqual(expect.any(String));
+  expect(digest({ limit: 1 })).not.toBe(digest({ limit: 2 }));
+  expect(digest(new Map([["limit", 1]]))).toBeUndefined();
+  expect(digest({ limit: undefined })).toBeUndefined();
+  const toJSON = vi.fn(() => ({}));
+  expect(digest({ toJSON })).toBeUndefined();
+  expect(toJSON).not.toHaveBeenCalled();
 });
 
 test("comparison detail yields to Diagnostics under the Report Budget", async () => {
