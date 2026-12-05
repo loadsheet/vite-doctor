@@ -34,7 +34,7 @@ exports[`json and sarif reports keep their exact output 1`] = `
 "{
   "version": "0.0.0-test",
   "reportVersion": 4,
-  "fingerprintScheme": 5,
+  "fingerprintScheme": 6,
   "status": "findings",
   "framework": "vite",
   "root": "<root>",
@@ -441,7 +441,7 @@ exports[`json and sarif reports keep their exact output 2`] = `
 "{
   "version": "0.0.0-test",
   "reportVersion": 4,
-  "fingerprintScheme": 5,
+  "fingerprintScheme": 6,
   "status": "incomplete",
   "framework": "vite",
   "root": "<root>",
