@@ -19,6 +19,18 @@
       "file": "packages/vite-hub/src/console/runtime/components/console-session-navbar.vue",
       "line": 10,
       "note": "the same prop before the plan pin"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/docs/runtime/app/components/DocsCodePre.vue",
+      "line": 8,
+      "note": "prop highlights is declared as number[] and never read in the script or template; an array of numbers falls through as a readable attribute, not [object Object]"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/docs/runtime/app/components/DocsCodePre.vue",
+      "line": 9,
+      "note": "prop meta is declared and never read in the script or template"
     }
   ],
   "controls": [

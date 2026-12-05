@@ -18,7 +18,7 @@
       "corpus": "vitehub",
       "file": "packages/vite-hub/src/console/runtime/components/console-media-browser.vue",
       "line": 33,
-      "note": "11 props and 4 defineModel props, above 12 even without modifier props"
+      "note": "10 props and 4 defineModel props, 14 above the threshold of 12 without counting the 4 generated modifier props"
     }
   ],
   "controls": [
@@ -36,6 +36,21 @@
       "corpus": "doctor",
       "file": "docs/app/components/RuleMetadata.vue",
       "note": "10 props, below the threshold"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/vite-hub/src/console/runtime/components/console-agent-session.vue",
+      "note": "7 props and 3 defineModel props make 10; the 3 generated modifier props would have made 13"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/vite-hub/src/console/runtime/components/console-document-preview.vue",
+      "note": "10 props and 2 defineModel props make 12, at the threshold and not above it; the 2 generated modifier props made it 14"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/vite-hub/src/console/runtime/components/console-session-inspector.vue",
+      "note": "5 props and 5 defineModel props make 10; the 5 generated modifier props would have made 15"
     }
   ]
 }

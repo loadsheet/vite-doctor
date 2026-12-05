@@ -240,7 +240,7 @@ test("no-unused-props keeps props that stop a fallthrough attribute on the singl
     files: {
       "title.vue": `<script setup lang="ts">\ndefineProps<{ id?: string; title?: string }>()\n</script>\n<template>\n  <section :id="id"><slot /></section>\n</template>`,
       "object.vue": `<script setup lang="ts">\ndefineProps<{ html: string; blockProps?: Record<string, unknown> }>()\n</script>\n<template><div v-html="html" /></template>`,
-      "array.vue": `<script setup lang="ts">\ndefineProps<{ text: string; highlights?: number[] }>()\n</script>\n<template><pre>{{ text }}</pre></template>`,
+      "array.vue": `<script setup lang="ts">\ndefineProps<{ text: string; highlights?: { line: number }[] }>()\n</script>\n<template><pre>{{ text }}</pre></template>`,
       "branches.vue": `<script setup lang="ts">\ndefineProps<{ inline?: boolean; title?: string }>()\n</script>\n<template>\n  <!-- one root at a time -->\n  <span v-if="inline" />\n  <div v-else />\n</template>`,
       "element.vue": `<script setup lang="ts">\ndefineProps<{ src: string; alt?: string }>()\n</script>\n<template><img :src="src"></template>`,
       "runtime.vue": `<script setup lang="ts">\ndefineProps({ label: String, options: { type: Object } })\n</script>\n<template><p>{{ label }}</p></template>`,
@@ -307,7 +307,7 @@ const props = defineProps<{
 const expanded = defineModel<boolean>('expanded', { default: false })
 </script>`,
   });
-  expect(result.diagnostics[0]?.why).toContain("declares 15 props");
+  expect(result.diagnostics[0]?.why).toContain("declares 14 props");
 });
 
 test.each([
@@ -317,13 +317,25 @@ test.each([
 ])("VUE0036 counts a named model once with binding %s and suffix %j", async (binding, suffix) => {
   const result = await runMaxProps({
     "app.vue": `<script setup lang="ts">
-defineProps<{ ${members("p", 11)} }>()
+defineProps<{ ${members("p", 12)} }>()
 const ${binding} = defineModel<boolean>('expanded')${suffix}
 </script>`,
   });
   expect(result.diagnostics.map(({ why }) => why)).toEqual([
     expect.stringContaining("declares 13 props"),
   ]);
+});
+
+test("VUE0036 does not count the modifiers prop Vue adds for each model", async () => {
+  const result = await runMaxProps({
+    "app.vue": `<script setup lang="ts">
+defineProps<{ ${members("p", 9)} }>()
+const value = defineModel<string>()
+const open = defineModel<boolean>('open')
+const checked = defineModel<boolean>('checked-state')
+</script>`,
+  });
+  expect(result.diagnostics).toEqual([]);
 });
 
 test("VUE0036 counts a declared model and modifier once after merging props", async () => {

@@ -315,8 +315,9 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
     if (!type || seen.has(type)) return false;
     seen.add(type);
     switch (type.type) {
-      case "TSTypeLiteral":
       case "TSArrayType":
+        return !primitive(type.elementType);
+      case "TSTypeLiteral":
       case "TSTupleType":
       case "TSFunctionType":
       case "TSMappedType":
@@ -332,7 +333,10 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
       }
       case "TSTypeReference": {
         const { typeName } = type;
-        if (typeName.type === "Identifier" && STRUCTURED_TYPE_NAMES.has(typeName.name)) return true;
+        if (typeName.type === "Identifier" && STRUCTURED_TYPE_NAMES.has(typeName.name))
+          return !(
+            ARRAY_TYPE_NAMES.has(typeName.name) && primitive(type.typeArguments?.params.at(0))
+          );
         const local = referencedLocalType(type);
         if (local?.type === "TSInterfaceDeclaration") return true;
         return local ? structured(local.typeAnnotation, seen) : false;
@@ -403,6 +407,29 @@ function declaredProps(program: Program | undefined): Map<string, boolean> {
       readRuntime(node.value);
   });
   return props;
+}
+
+const ARRAY_TYPE_NAMES = new Set(["Array", "ReadonlyArray"]);
+
+/**
+ * An array of these falls through to the root as a readable attribute such as `highlights="1,2"`,
+ * which leaves a stray attribute and nothing worse. An array of objects renders `[object Object]`.
+ */
+function primitive(type: Node | null | undefined): boolean {
+  switch (type?.type) {
+    case "TSStringKeyword":
+    case "TSNumberKeyword":
+    case "TSBooleanKeyword":
+    case "TSBigIntKeyword":
+    case "TSLiteralType":
+      return true;
+    case "TSParenthesizedType":
+      return primitive(type.typeAnnotation);
+    case "TSUnionType":
+      return type.types.every(primitive);
+    default:
+      return false;
+  }
 }
 
 const STRUCTURED_TYPE_NAMES = new Set([
