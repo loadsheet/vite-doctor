@@ -1,0 +1,38 @@
+{
+  "code": "TS0024",
+  "rule": "typescript/strict/no-divergent-guards",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/test/telegram-native-replies.test.ts",
+      "line": 10,
+      "note": "the test's isRecord accepts arrays; isRecord in packages/internal/src/object.ts and in packages/docs/runtime/app/utils/docs-theme.ts rejects them"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/docs/runtime/app/utils/docs-theme.ts",
+      "line": 32,
+      "note": "isRecord has exactly the checks of the shared one"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/presets/test/fixtures/github-forge.ts",
+      "line": 25,
+      "note": "a test fixture whose isRecord has exactly the checks of the shared one"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "docs/server/middleware/static-assets.ts",
+      "line": 14,
+      "note": "isRecord reads Object.prototype.toString, a check Doctor does not read, so the guard is skipped"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/email/test/package.test.ts",
+      "line": 5,
+      "note": "isRecord checks Object(value) === value, a check Doctor does not read, so the guard is skipped"
+    }
+  ]
+}
