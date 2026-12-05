@@ -1,11 +1,12 @@
 import type { RuleContext } from "../../../core/index.js";
 import { createTypeAliasResolver } from "./type-aliases.js";
-import { scriptComments, type ScriptComment } from "./shared.js";
+import { isConstAssertion, isTypeAssertion, scriptComments, type ScriptComment } from "./shared.js";
 import {
   importedName,
   isNode,
   isNodeOf,
   parentOf,
+  walk,
   type Node,
   type NodeOf,
 } from "../../../core/ast.js";
@@ -42,17 +43,20 @@ function isLoopBody(parent: Node | undefined, node: Node): boolean {
 }
 
 export function hasSafetyComment(ctx: RuleContext, node: Node): boolean {
-  return safetyNoteOf(ctx, node) !== undefined;
+  return findSafetyMarker(ctx.file.text, scriptComments(ctx), node) !== undefined;
 }
 
 /** The SAFETY note `hasSafetyComment` accepts for an assertion, if any. */
 export function safetyNoteOf(ctx: RuleContext, node: Node): SafetyNote | undefined {
-  const source = ctx.file.text;
-  const comments = scriptComments(ctx);
-  const start =
-    hasSafetyCommentBeforeOwner(source, comments, node) ??
-    hasSafetyCommentAboveLine(source, comments, node);
+  const start = findSafetyMarker(ctx.file.text, scriptComments(ctx), node);
   return start && safetyNotes(ctx).get(start);
+}
+
+function findSafetyMarker(source: string, comments: ScriptComment[], node: Node) {
+  return (
+    hasSafetyCommentBeforeOwner(source, comments, node) ??
+    hasSafetyCommentAboveLine(source, comments, node)
+  );
 }
 
 function hasSafetyCommentBeforeOwner(
@@ -183,29 +187,42 @@ export interface SafetyNote {
   earlierUses: number;
 }
 
-const notesByComments = new WeakMap<ScriptComment[], Map<ScriptComment, SafetyNote>>();
+const notesByProgram = new WeakMap<object, Map<ScriptComment, SafetyNote>>();
 
-/**
- * The notes `hasSafetyComment` could read, keyed by the comment that starts each: in every run
- * of comments with no code or blank line between them, the last comment that starts a SAFETY
- * note and the comments after it.
- */
+/** Distinct notes selected by qualifying assertions, in comment order. */
 export function safetyNotes(ctx: RuleContext): Map<ScriptComment, SafetyNote> {
+  const program = ctx.file.scriptAst;
   const comments = scriptComments(ctx);
-  let notes = notesByComments.get(comments);
-  if (!notes) {
-    notes = collectSafetyNotes(ctx.file.text, comments);
-    notesByComments.set(comments, notes);
+  const notes = new Map<ScriptComment, SafetyNote>();
+  if (!program || !comments.length) return notes;
+  const cached = notesByProgram.get(program);
+  if (cached) return cached;
+  const candidates = collectSafetyNotes(ctx.file.text, comments);
+  const selected = new Set<ScriptComment>();
+  if (candidates.size) {
+    walk(program, (node) => {
+      if (!isTypeAssertion(node) || isConstAssertion(node) || isVuePropTypeAssertion(ctx, node))
+        return;
+      const marker = findSafetyMarker(ctx.file.text, comments, node);
+      if (marker) selected.add(marker);
+    });
   }
+  const uses = new Map<string, number>();
+  for (const [marker, note] of candidates) {
+    if (!selected.has(marker)) continue;
+    const earlierUses = uses.get(note.reason) ?? 0;
+    notes.set(marker, { ...note, earlierUses });
+    uses.set(note.reason, earlierUses + 1);
+  }
+  notesByProgram.set(program, notes);
   return notes;
 }
 
 function collectSafetyNotes(
   source: string,
   comments: ScriptComment[],
-): Map<ScriptComment, SafetyNote> {
-  const notes = new Map<ScriptComment, SafetyNote>();
-  const uses = new Map<string, number>();
+): Map<ScriptComment, Omit<SafetyNote, "earlierUses">> {
+  const notes = new Map<ScriptComment, Omit<SafetyNote, "earlierUses">>();
   let runStart = 0;
   for (let index = 1; index <= comments.length; index++) {
     const gap =
@@ -213,29 +230,31 @@ function collectSafetyNotes(
     if (gap !== false && /^\s*$/.test(gap) && !hasBlankLine(gap)) continue;
     const texts = comments.slice(runStart, index).map(commentText);
     const joined = texts.join("\n");
-    let markerEnd = -1;
-    let marker = -1;
+    const markers = new Map<number, number>();
+    let first = runStart;
+    let offset = 0;
     for (const match of joined.matchAll(safetyMarkers)) {
-      // The `d` flag sets `indices`, and group 1 is not optional.
-      marker = match.indices![1]![0];
-      markerEnd = match.index + match[0].length;
-    }
-    if (marker >= 0) {
-      let first = runStart;
-      let offset = marker;
-      while (offset >= texts[first - runStart].length) {
-        offset -= texts[first - runStart].length + 1;
+      const marker = match.indices![1]![0];
+      while (marker >= offset + texts[first - runStart].length) {
+        offset += texts[first - runStart].length + 1;
         first++;
       }
-      const reason = joined
-        .slice(markerEnd)
+      markers.set(first, match.index + match[0].length - offset);
+    }
+    const starts = [...markers.keys(), index];
+    for (let noteIndex = 0; noteIndex < starts.length - 1; noteIndex++) {
+      const start = starts[noteIndex];
+      const end = starts[noteIndex + 1];
+      const reason = [
+        texts[start - runStart].slice(markers.get(start)),
+        ...texts.slice(start + 1 - runStart, end - runStart),
+      ]
+        .join("\n")
         .replace(/\s+/g, " ")
         .trim()
         .replace(/[.\s]+$/, "")
         .toLowerCase();
-      const earlierUses = uses.get(reason) ?? 0;
-      uses.set(reason, earlierUses + 1);
-      notes.set(comments[first], { comments: comments.slice(first, index), reason, earlierUses });
+      notes.set(comments[start], { comments: comments.slice(start, end), reason });
     }
     runStart = index;
   }

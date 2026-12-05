@@ -210,6 +210,7 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
   }
   if (
     node.type === "FunctionDeclaration" ||
+    node.type === "TSDeclareFunction" ||
     node.type === "ClassDeclaration" ||
     node.type === "TSEnumDeclaration" ||
     node.type === "TSImportEqualsDeclaration"
