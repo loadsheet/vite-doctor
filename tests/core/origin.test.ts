@@ -53,7 +53,7 @@ test("a scheme-4 baseline warns about a changed static MCP fingerprint", async (
   const legacy = createDiagnosticFingerprint(root, finding, readFileSync(finding.file, "utf8"));
   writeFileSync(
     join(root, "baseline.json"),
-    JSON.stringify({ version: 2, fingerprintScheme: 4, diagnostics: [{ fingerprint: legacy }] }),
+    JSON.stringify({ version: 3, fingerprintScheme: 4, diagnostics: [{ fingerprint: legacy }] }),
   );
   const result = await runViteDoctor({ root, baseline: "baseline.json", newOnly: true });
   expect(result.diagnostics.map((item) => item.code)).toEqual(

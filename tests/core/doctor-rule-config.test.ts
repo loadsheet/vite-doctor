@@ -244,7 +244,6 @@ async function runWithStaleBaseline(config: DoctorConfig) {
     files: {
       ...files,
       "baseline.json": JSON.stringify({
-        version: 1,
         diagnostics: [{ fingerprint: initial.diagnostics[0]!.fingerprint }],
       }),
     },

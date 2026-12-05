@@ -6,6 +6,7 @@ import { CliConfigError } from "./cli-config.js";
 import { errorCode, stringOrUndefined } from "./core/internal/utils.js";
 import { writeStdout } from "./cli-stdout.js";
 import { viteDoctorVersion } from "./version.js";
+import { diagnosticCodePrefix } from "./core/diagnostic-constants.js";
 
 export type MetadataReportFormat = Exclude<DoctorReportFormat, "sarif">;
 
@@ -164,6 +165,14 @@ export function validateReportBudget(
 export function validateCliRunOptions(options: DoctorRunOptions): void {
   if (options.updateBaseline && !options.baseline)
     throw new Error("--update-baseline requires --baseline <file>.");
+  if (options.allowRaise) {
+    if (!options.updateBaseline) throw new Error("--allow-raise requires --update-baseline.");
+    const invalid = options.allowRaise.find((code) => !diagnosticCodePrefix(code));
+    if (invalid !== undefined || !options.allowRaise.length)
+      throw new Error(
+        `--allow-raise takes Diagnostic Codes such as H30006, not ${JSON.stringify(invalid ?? "")}.`,
+      );
+  }
   if (options.framework && !frameworks.has(options.framework)) {
     throw new Error(
       `Unknown framework ${JSON.stringify(options.framework)}. Expected ${[...frameworks].join(", ")}.`,

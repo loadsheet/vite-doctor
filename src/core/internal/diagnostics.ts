@@ -13,12 +13,8 @@ import { unresolvedRuntimeInventory } from "./runtime-packages.js";
 import type { GraphSummary } from "./cache-store.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 import { defaultConfigDiagnosticMetadata } from "../diagnostic-metadata.js";
-import {
-  applyDiagnosticPolicy,
-  settleDiagnosticIdentity,
-  type BaselineEntry,
-  type StaleBaseline,
-} from "./diagnostic-policy.js";
+import type { BaselineEntry, StaleBaseline } from "./baseline.js";
+import { applyDiagnosticPolicy, settleDiagnosticIdentity } from "./diagnostic-policy.js";
 import { hasRuleSourceCoverage, isTestFileHandle } from "./facts.js";
 import { collectExternalGitChanges } from "./git-change-ranges.js";
 import { isPathInside } from "./fix-application.js";
@@ -46,7 +42,10 @@ type ScopedReportLocations = {
   [scopedReportLocations]?: readonly { file: string; range: SourceRange }[];
 };
 
-export async function applyPolicyFilters(session: ScanSession): Promise<void> {
+export async function applyPolicyFilters(
+  session: ScanSession,
+  deferBaselineWrite = false,
+): Promise<void> {
   session.diagnostics = settleDiagnosticIdentity(session.diagnostics);
   reportUnusedInlineSuppressions(session);
   reportUnusedConfigSuppressions(session);
@@ -54,7 +53,11 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   await applyReportEligibility(session);
   applySeverityFilter(session);
   const beforeOverlapSelection = session.diagnostics;
-  const result = applyDiagnosticPolicy(session, preferModuleStateDiagnostics);
+  const { root, config, options } = session;
+  const result = applyDiagnosticPolicy(
+    { root, config, options, diagnostics: beforeOverlapSelection, deferBaselineWrite },
+    preferModuleStateDiagnostics,
+  );
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
   if (result.staleBaseline) reportStaleBaseline(session, result.staleBaseline);

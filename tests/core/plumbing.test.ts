@@ -30,6 +30,7 @@ import {
   normalizeDiagnosticFromRuleCode,
 } from "../../src/core/internal/diagnostics.ts";
 import { loadDoctorConfig } from "../../src/core/config.ts";
+import { FINGERPRINT_SCHEME } from "../../src/core/diagnostic-constants.ts";
 import { scoreDiagnostics } from "../../src/core/internal/scoring.ts";
 import { getNodeVisitorKeys } from "../../src/core/internal/visitor-keys.ts";
 
@@ -1777,26 +1778,38 @@ test("agent reporter is compact and includes a complete remediation path", async
   });
 });
 
-test("safe fixes are rerun and the report contains only remaining diagnostics", async () => {
-  await withFixture({ "src/app.ts": "const bad = true\n" }, async (root) => {
-    const result = await runDoctor({
-      root,
-      framework: "vue",
-      fix: true,
-      cache: false,
-      baseline: "doctor-baseline.json",
-      updateBaseline: true,
-      extensions: [pluginWith(safeFixRule)],
-    });
+test.each([undefined, 2])(
+  "safe fixes precede baseline updates (previous version: %s)",
+  async (version) => {
+    const files: Record<string, string> = { "src/app.ts": "const bad = true\n" };
+    if (version !== undefined) {
+      files["doctor-baseline.json"] = JSON.stringify({
+        version,
+        fingerprintScheme: FINGERPRINT_SCHEME,
+        diagnostics: [],
+      });
+    }
+    await withFixture(files, async (root) => {
+      const result = await runDoctor({
+        root,
+        framework: "vue",
+        fix: true,
+        cache: false,
+        baseline: "doctor-baseline.json",
+        updateBaseline: true,
+        extensions: [pluginWith(safeFixRule)],
+      });
 
-    expect(readFileSync(join(root, "src/app.ts"), "utf8")).toBe("const good = true\n");
-    expect(result.diagnostics).toHaveLength(0);
-    expect(result.fixes).toEqual({ files: 1, edits: 1, skipped: 0 });
-    expect(
-      JSON.parse(readFileSync(join(root, "doctor-baseline.json"), "utf8")).diagnostics,
-    ).toEqual([]);
-  });
-});
+      expect(readFileSync(join(root, "src/app.ts"), "utf8")).toBe("const good = true\n");
+      expect(result.diagnostics).toHaveLength(0);
+      expect(result.fixes).toEqual({ files: 1, edits: 1, skipped: 0 });
+      expect(JSON.parse(readFileSync(join(root, "doctor-baseline.json"), "utf8"))).toMatchObject({
+        version: 3,
+        diagnostics: [],
+      });
+    });
+  },
+);
 
 test("every Diagnostic costs its weight, with no cap per severity", () => {
   const warnings = (count: number) =>
