@@ -137,6 +137,10 @@ export function addDoctorRunCommand(
     .option("--baseline <file>", "Diagnostic baseline file.")
     .option("--update-baseline", "Write current Diagnostic fingerprints to the baseline file.")
     .option(
+      "--prune-baseline",
+      "Remove baseline entries this complete run no longer reports; adds nothing.",
+    )
+    .option(
       "--allow-raise <codes>",
       "Comma-separated Diagnostic Codes --update-baseline may add to an existing baseline.",
     )
@@ -241,8 +245,10 @@ async function watchDoctorCommand(
   options: DoctorRunOptions,
   initialRun: () => Promise<number>,
 ): Promise<number> {
-  if (options.fix || options.unsafeFix || options.updateBaseline) {
-    throw new Error("--watch cannot be combined with --fix, --unsafe-fix, or --update-baseline.");
+  if (options.fix || options.unsafeFix || options.updateBaseline || options.pruneBaseline) {
+    throw new Error(
+      "--watch cannot be combined with --fix, --unsafe-fix, --update-baseline, or --prune-baseline.",
+    );
   }
   const [{ watchDoctorRuns }, { viteDoctorCacheStatus }] = await Promise.all([
     import("./doctor-process/watch.js"),

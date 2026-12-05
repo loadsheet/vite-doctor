@@ -4,6 +4,7 @@ import { relative, resolve } from "pathe";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
 import {
   defineRulePack,
+  type BaselineSummary,
   type Diagnostic,
   type DoctorExtension,
   type DoctorExtensionInput,
@@ -78,6 +79,7 @@ export interface ScanSession {
   registry: RuleRegistry;
   project: ProjectInfo;
   files: ScanFileEntry[];
+  hasGitIgnoredSources?: boolean;
   /**
    * Authored test code, selected only when an enabled file Rule declares `meta.includeTestFiles`.
    * Only those Rules run on it; Project Inventory, graphs, and analyses never see it.
@@ -99,6 +101,7 @@ export interface ScanSession {
   graphSummary?: GraphSummary;
   diagnostics: Diagnostic[];
   suppressedDiagnostics: Diagnostic[];
+  baselineSummary?: BaselineSummary;
   cache: DoctorCache;
   /** Digest of the Project Inventory and Rule config every cached result depends on. */
   contextKey: string;
@@ -235,6 +238,7 @@ export async function createScanSession(options: DoctorRunOptions): Promise<Scan
     evidenceSources,
     files,
     testFiles: sourceInventory.testFiles,
+    hasGitIgnoredSources: sourceInventory.hasGitIgnoredSources,
     gitChanges: sourceInventory.git,
     scopedReport: Boolean(sourceInventory.git || options.affectedFiles),
     handles: [],
