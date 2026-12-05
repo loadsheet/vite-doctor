@@ -196,14 +196,13 @@ function baselineTarget(file: string): { path: string; mode?: number } {
 
 /**
  * The Diagnostics a baseline update would add: those whose fingerprints the recorded baseline
- * lacks, grouped by Diagnostic Code. A missing baseline has nothing to grow.
+ * lacks, grouped by Diagnostic Code.
  */
 function baselineGrowth(
-  previous: Baseline | undefined,
+  previous: Baseline,
   next: readonly Diagnostic[],
 ): Map<string, Diagnostic[]> {
   const added = new Map<string, Diagnostic[]>();
-  if (!previous) return added;
   const seen = new Set<string>();
   for (const diagnostic of next) {
     const fingerprint = diagnostic.fingerprint ?? "";
@@ -223,18 +222,19 @@ export function refuseBaselineGrowth(
   next: readonly Diagnostic[],
   allowRaise: readonly string[] = [],
 ): void {
-  const refused = [...baselineGrowth(previous, next)].filter(
-    ([code]) => !allowRaise.includes(code),
-  );
-  if (!previous || !refused.length) return;
+  if (!previous) return;
+  const growth = baselineGrowth(previous, next);
+  if ([...growth.keys()].every((code) => allowRaise.includes(code))) return;
   const path = relative(root, previous.file) || previous.file;
-  const total = refused.reduce((sum, [, diagnostics]) => sum + diagnostics.length, 0);
-  const lines = refused.map(([code, diagnostics]) => {
+  let total = 0;
+  const lines = [...growth].map(([code, diagnostics]) => {
+    total += diagnostics.length;
     const files = [...new Set(diagnostics.map((diagnostic) => relative(root, diagnostic.file)))];
     const shown = files.slice(0, 3).join(", ");
-    return `  ${code}: ${diagnostics.length} new in ${shown}${files.length > 3 ? `, and ${files.length - 3} more files` : ""}`;
+    const allowed = allowRaise.includes(code) ? " (allowed)" : "";
+    return `  ${code}: ${diagnostics.length} new in ${shown}${files.length > 3 ? `, and ${files.length - 3} more files` : ""}${allowed}`;
   });
   throw new Error(
-    `Baseline "${path}" was not updated: it would add ${total} ${total === 1 ? "entry" : "entries"}.\n${lines.join("\n")}\nFix these findings, or rerun with --allow-raise ${refused.map(([code]) => code).join(",")} if a reviewer agrees to record them.`,
+    `Baseline "${path}" was not updated: it would add ${total} ${total === 1 ? "entry" : "entries"}.\n${lines.join("\n")}\nFix the unapproved findings, or rerun with --allow-raise ${[...growth.keys()].join(",")} if a reviewer agrees to record them.`,
   );
 }

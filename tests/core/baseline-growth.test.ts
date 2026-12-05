@@ -76,7 +76,9 @@ test("--allow-raise admits only the codes it names", () => {
     finding(root, "VITE0009", "c.ts", "new-env"),
   ];
 
-  expect(() => update(next, { allowRaise: ["H30006"] })).toThrow(/--allow-raise VITE0009/);
+  expect(() => update(next, { allowRaise: ["H30006"] })).toThrow(
+    /would add 2 entries\.\n {2}H30006: 1 new in b\.ts \(allowed\)\n {2}VITE0009: 1 new in c\.ts\n.*--allow-raise H30006,VITE0009/,
+  );
   expect(readFileSync(path, "utf8")).toBe(recorded);
 
   update(next, { allowRaise: ["H30006", "VITE0009"] });
