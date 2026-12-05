@@ -11,7 +11,7 @@ import { isRecord, sha256 } from "./utils.js";
 // The index line of the Doctor cache store: its format, how a reader checks it, and the engine
 // identity and Rule input values it records.
 
-export const CACHE_STORE_VERSION = 9;
+export const CACHE_STORE_VERSION = 12;
 // A file modified within one timestamp tick of when Doctor recorded its signature can change again
 // without changing its signature, so such a signature is not trusted. File systems that keep
 // whole-second times can tick every 2 s; others take times from a coarse clock that ticks in ms.

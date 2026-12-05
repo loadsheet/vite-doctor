@@ -33,6 +33,7 @@ export function createJsonReport(result: DoctorRunResult): string {
         targets,
       })),
       workspacePackages: result.workspacePackages,
+      metrics: result.metrics,
       evidenceGaps: result.project.evidenceGaps,
       evidenceUsed: result.project.evidenceUsed,
       runtimeGraph: result.project.runtimeGraph,

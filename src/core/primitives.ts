@@ -533,6 +533,40 @@ export interface RulePack {
       };
 }
 
+/**
+ * How much of the analyzed code a count read. `partial` means a file the count reads did not
+ * parse. `none` means the run did not read what the count needs, and its `value` is `null`.
+ */
+export type MetricCoverage = "complete" | "partial" | "none";
+
+/** A raw count, with the scope mode and evidence coverage of the run that measured it. */
+export interface Metric {
+  value: number | null;
+  scope: DoctorRunResult["scope"]["mode"];
+  coverage: MetricCoverage;
+  /** Where the longest function starts. */
+  at?: { path: string; line: number; name: string };
+}
+
+export interface PackageMetrics {
+  /** Path relative to the Doctor Run root; `.` is the workspace root. */
+  root: string;
+  name?: string;
+  /** Source files the package's counts read. */
+  files: number;
+  any: Metric;
+  assertions: Metric;
+  nonNull: Metric;
+  constantCatches: Metric;
+  cloneCopies: Metric;
+  moduleMocks: Metric;
+  longestFunction: Metric;
+}
+
+export interface DoctorMetrics {
+  packages: PackageMetrics[];
+}
+
 export interface DoctorRunResult {
   version: string;
   reportVersion?: 4;
@@ -576,6 +610,8 @@ export interface DoctorRunResult {
   phases?: Record<string, number>;
   ruleTimings?: Array<{ rule: string; ms: number; files: number }>;
   workspacePackages?: WorkspacePackageActivation[];
+  /** Raw counts per workspace package, comparable between runs with the same scope and evidence. */
+  metrics?: DoctorMetrics;
   rulePacks?: RulePackActivation[];
   /** Evidence Sources the run read because it was given an input for them. */
   evidenceSources?: EvidenceSourceRun[];

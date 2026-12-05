@@ -409,6 +409,55 @@ exports[`json and sarif reports keep their exact output 1`] = `
       ]
     }
   ],
+  "metrics": {
+    "packages": [
+      {
+        "root": ".",
+        "name": "app",
+        "files": 30,
+        "any": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "assertions": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "nonNull": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "constantCatches": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "cloneCopies": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "moduleMocks": {
+          "value": null,
+          "scope": "all",
+          "coverage": "none"
+        },
+        "longestFunction": {
+          "value": 1,
+          "scope": "all",
+          "coverage": "complete",
+          "at": {
+            "path": "server/mcp/tools/tool-0.ts",
+            "line": 2,
+            "name": "handler"
+          }
+        }
+      }
+    ]
+  },
   "runtimeGraph": {
     "packages": {
       "h3": {
@@ -853,6 +902,55 @@ exports[`json and sarif reports keep their exact output 2`] = `
       ]
     }
   ],
+  "metrics": {
+    "packages": [
+      {
+        "root": ".",
+        "name": "app",
+        "files": 30,
+        "any": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "assertions": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "nonNull": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "constantCatches": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "cloneCopies": {
+          "value": 0,
+          "scope": "all",
+          "coverage": "complete"
+        },
+        "moduleMocks": {
+          "value": null,
+          "scope": "all",
+          "coverage": "none"
+        },
+        "longestFunction": {
+          "value": 1,
+          "scope": "all",
+          "coverage": "complete",
+          "at": {
+            "path": "server/mcp/tools/tool-0.ts",
+            "line": 2,
+            "name": "handler"
+          }
+        }
+      }
+    ]
+  },
   "evidenceGaps": [
     {
       "source": "test",

@@ -14,7 +14,7 @@ import type {
   TemplateRootNode,
 } from "../primitives.js";
 import { parseSfcFile, parseVueScriptsResult } from "./sfc.js";
-import { parseScriptResult } from "./script.js";
+import { langFromFile, parseScriptResult } from "./script.js";
 import type { ScriptProgram } from "../syntax-types.js";
 import type { ScanFileEntry } from "./source-inventory.js";
 import { markSession, type ScanSession } from "./scan-session.js";
@@ -26,6 +26,7 @@ import { isNode, moduleExportName, patternNames, staticString, type Node } from 
 import type { EvidenceGap } from "./cache-store.js";
 import { isCachedFileFacts } from "./cached-file-facts.js";
 import { createComponentFactsCollector } from "./component-facts.js";
+import { collectFileMetrics } from "./file-metrics.js";
 import { projectWorkspacePackages } from "./applicability.js";
 import { workspaceProjectView } from "./workspace-nuxt.js";
 import { owningWorkspacePackage } from "./workspace-packages.js";
@@ -49,6 +50,7 @@ interface SourceState {
   cachedFacts?: () => Omit<FileFacts, "fileId"> | undefined;
   /** Undefined until a file that a scoped run deferred is parsed. */
   shape?: number;
+  cachedGaps?: readonly EvidenceGap[];
   fileId: number;
 }
 
@@ -111,6 +113,7 @@ async function prepareSourceFile(
       entry: file,
       text: content.text,
       shape: cached.shape,
+      cachedGaps: cached.gaps,
       cachedFacts: () => cached.facts(),
       fileId,
     });
@@ -214,6 +217,14 @@ function matchesRuleSource(
 export function sourceShape(handle: SourceFileHandle): number | undefined {
   const state = sourceStates.get(handle);
   return state ? state.shape : 0;
+}
+
+export function sourceHasParserGap(handle: SourceFileHandle): boolean {
+  const state = sourceStates.get(handle);
+  const gaps = state?.parsed?.gaps ?? state?.cachedGaps;
+  return (
+    gaps?.some((gap) => gap.source === "script-parser" || gap.source === "vue-sfc-parser") ?? false
+  );
 }
 
 /** File Facts for every source file, computing the ones the cache could not provide. */
@@ -337,7 +348,7 @@ async function parseSource(file: ScanFileEntry, text: string, hash: string): Pro
   const parsedScript = isVueSfc
     ? parseVueScriptsResult(absolute, sfc?.descriptor, text)
     : text.trim()
-      ? parseScriptResult(absolute, text)
+      ? parseScriptResult(absolute, text, langFromFile(absolute), { astType: "ts" })
       : undefined;
   if (
     parsedScript?.errors.length &&
@@ -501,6 +512,7 @@ function createFileFacts(
     macros,
     diagnosticsHints: [],
     ...(componentFacts && { component: componentFacts }),
+    ...(scriptAst && { metrics: collectFileMetrics(scriptAst, text) }),
   };
 }
 

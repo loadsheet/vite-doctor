@@ -24,6 +24,7 @@ import {
   reportRuntimeInventoryUnknown,
 } from "./internal/diagnostics.js";
 import { applyRequestedFixes } from "./internal/fix-application.js";
+import { collectMetrics } from "./internal/metrics.js";
 import { reportRuntimeFrameworkDiagnostics } from "./internal/runtime-diagnostics.js";
 
 export * from "./primitives.js";
@@ -74,6 +75,10 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
   await runPhase(session, "duplication", () => runDuplicationPhase(session));
   await runPhase(session, "health", () => runHealthPhase(session));
   await applyPolicyFilters(session);
+  const metrics = await collectMetrics(
+    session,
+    session.gitChanges ? "changed" : options.affectedFiles ? "affected" : "all",
+  );
   let fixes: ReturnType<typeof applyRequestedFixes> = undefined;
   await runPhase(session, "fixPlanning", () => {
     fixes = applyRequestedFixes(session);
@@ -105,6 +110,7 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
   result.fixes = fixes;
   result.extends = options.extends ?? session.config.extends;
   result.workspacePackages = session.workspaceActivations;
+  result.metrics = metrics;
   result.rulePacks = session.rulePacks;
   if (session.evidenceSources.length) result.evidenceSources = session.evidenceSources;
   const reported = new Set(result.diagnostics.map((diagnostic) => diagnostic.ruleId));

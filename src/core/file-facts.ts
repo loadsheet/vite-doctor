@@ -44,6 +44,17 @@ export interface TemplateFact {
   range?: SourceRange;
 }
 
+/** What one file adds to the report's `metrics`. Counts the file has none of are left out. */
+export interface FileMetrics {
+  any?: number;
+  assertions?: number;
+  nonNull?: number;
+  constantCatches?: number;
+  longestFunction?: { lines: number; line: number; name: string };
+  /** Body hashes of named function definitions, for clone copies. */
+  bodyHashes?: string[];
+}
+
 export interface FileFacts {
   fileId: number;
   path: string;
@@ -63,6 +74,8 @@ export interface FileFacts {
   diagnosticsHints: string[];
   /** Component facts of a Vue SFC with a script or template. */
   component?: ComponentFacts;
+  /** Set for a file with a script. */
+  metrics?: FileMetrics;
 }
 
 /** A component a Vue SFC template renders, and what the template passes to it. */
