@@ -234,7 +234,7 @@ test.each([
   const result = applyDiagnosticPolicy(input);
   expect(result.diagnostics).toEqual([]);
   expect(result.suppressedDiagnostics).toHaveLength(1);
-  expect(result.staleBaseline).toMatchObject({ file: baseline });
+  expect(result.staleBaselines).toMatchObject([{ file: baseline }]);
 });
 
 test("baselines record the fingerprint scheme and Doctor version that wrote them", () => {
@@ -245,7 +245,7 @@ test("baselines record the fingerprint scheme and Doctor version that wrote them
     fingerprintScheme: FINGERPRINT_SCHEME,
     doctorVersion: viteDoctorVersion,
   });
-  expect(applyDiagnosticPolicy(input).staleBaseline).toBeUndefined();
+  expect(applyDiagnosticPolicy(input).staleBaselines).toEqual([]);
 });
 
 test("a current JSON report is not reported as a stale baseline", () => {
@@ -258,7 +258,7 @@ test("a current JSON report is not reported as a stale baseline", () => {
     vueVersion: ">=3.5",
   };
   writeFileSync(baseline, createJsonReport(createResult(project, root, [diagnostic], [], {})));
-  expect(applyDiagnosticPolicy(input).staleBaseline).toBeUndefined();
+  expect(applyDiagnosticPolicy(input).staleBaselines).toEqual([]);
 });
 
 test("updating a stale baseline does not report it as stale", () => {
@@ -268,7 +268,7 @@ test("updating a stale baseline does not report it as stale", () => {
     ...input,
     options: { ...input.options, updateBaseline: true },
   });
-  expect(result.staleBaseline).toBeUndefined();
+  expect(result.staleBaselines).toEqual([]);
 });
 
 async function runWithStaleBaseline(

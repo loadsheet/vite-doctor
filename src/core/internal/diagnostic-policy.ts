@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
-import { relative, resolve } from "pathe";
+import { relative } from "pathe";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
 import type { Diagnostic } from "../primitives.js";
 import {
+  baselineOwner,
+  baselinePaths,
   readBaseline,
   refuseBaselineGrowth,
   writeBaseline,
   type Baseline,
-  type BaselineEntry,
   type StaleBaseline,
 } from "./baseline.js";
 import { lineColumnAt } from "./line-index.js";
@@ -30,17 +31,21 @@ export interface DiagnosticPolicyInput {
   config: DoctorConfig;
   options: DoctorRunOptions;
   diagnostics: Diagnostic[];
+  /** Workspace package roots relative to `root`; each package keeps its own baseline file. */
+  packageRoots?: readonly string[];
+  /** Whether the run covered every package, so an update may also empty a package's file. */
+  completeRun?: boolean;
 }
 
 export interface DiagnosticPolicyResult {
   diagnostics: Diagnostic[];
   suppressedDiagnostics: Diagnostic[];
-  /** Set when `newOnly` filters through a baseline written with another fingerprint scheme. */
-  staleBaseline?: StaleBaseline;
-  /** Set when `newOnly` filters through a baseline written with the current fingerprint scheme. */
-  baseline?: { file: string; entries: BaselineEntry[] };
-  /** The baseline file as it was before this run, when `options.baseline` names an existing one. */
-  recorded?: Baseline;
+  /** Baseline files `newOnly` filters through that were written with another fingerprint scheme. */
+  staleBaselines: StaleBaseline[];
+  /** Baseline files `newOnly` filters through that were written with the current fingerprint scheme. */
+  currentBaselines: Baseline[];
+  /** The baseline files as they were before this run: those `options.baseline` names that exist. */
+  recorded: Baseline[];
 }
 
 export interface InlineSuppression {
@@ -127,10 +132,18 @@ export function applyDiagnosticPolicy(
 ): DiagnosticPolicyResult {
   const suppressed: Diagnostic[] = [];
   const inline = new InlineSuppressionIndex();
-  const baseline = readBaseline(input.root, input.options.baseline, {
-    replaceLegacy: input.options.updateBaseline,
-  });
-  const fingerprints = baseline?.fingerprints ?? new Set<string>();
+  const { root, options } = input;
+  const files = options.baseline
+    ? baselinePaths(root, options.baseline, input.packageRoots)
+    : new Map<string, string>();
+  const read = new Map(
+    [...files].map(([owner, file]): [string, Baseline | undefined] => [
+      owner,
+      readBaseline(root, file, { replaceLegacy: options.updateBaseline, name: options.baseline }),
+    ]),
+  );
+  const recorded = [...read.values()].filter((baseline) => baseline !== undefined);
+  const fingerprints = new Set(recorded.flatMap((baseline) => [...baseline.fingerprints]));
   const eligible = input.diagnostics.filter((diagnostic) => {
     const suppression = findSuppression(input.root, input.config, diagnostic, inline);
     if (!suppression) return true;
@@ -139,10 +152,23 @@ export function applyDiagnosticPolicy(
   });
   const selected = selectOverlappingDiagnostics?.(eligible) ?? eligible;
 
-  if (input.options.updateBaseline && input.options.baseline) {
-    const recorded = [...selected, ...suppressed];
-    refuseBaselineGrowth(input.root, baseline, recorded, input.options.allowRaise);
-    writeBaseline(input.root, input.options.baseline, recorded);
+  if (options.updateBaseline && options.baseline) {
+    const byOwner = new Map<string, Diagnostic[]>();
+    for (const diagnostic of [...selected, ...suppressed]) {
+      const owner = baselineOwner(root, options.baseline, [...files.keys()], diagnostic.file);
+      byOwner.set(owner, [...(byOwner.get(owner) ?? []), diagnostic]);
+    }
+    // A partial run knows nothing about a package it did not report, so it leaves that file alone.
+    // A complete one empties a file whose findings are all gone, and a lone file exists even empty.
+    const writes = [...files].filter(
+      ([owner]) =>
+        byOwner.has(owner) ||
+        (input.completeRun !== false && (read.get(owner) || files.size === 1)),
+    );
+    const known = recorded.length ? fingerprints : undefined;
+    for (const [owner, file] of writes)
+      refuseBaselineGrowth(root, file, known, byOwner.get(owner) ?? [], options.allowRaise);
+    for (const [owner, file] of writes) writeBaseline(root, file, byOwner.get(owner) ?? []);
   }
 
   const nextDiagnostics = input.options.newOnly
@@ -153,26 +179,24 @@ export function applyDiagnosticPolicy(
       })
     : selected;
 
-  const filtering = baseline && input.options.newOnly && !input.options.updateBaseline;
-  const stale =
-    filtering &&
-    baseline.fingerprints.size > 0 &&
-    baseline.fingerprintScheme !== FINGERPRINT_SCHEME;
+  const filtering = options.newOnly && !options.updateBaseline ? recorded : [];
   return {
     diagnostics: nextDiagnostics,
     suppressedDiagnostics: suppressed,
-    recorded: baseline,
-    staleBaseline: stale
-      ? {
-          file: baseline.file,
-          fingerprintScheme: baseline.fingerprintScheme,
-          doctorVersion: baseline.doctorVersion,
-        }
-      : undefined,
-    baseline:
-      filtering && baseline.fingerprintScheme === FINGERPRINT_SCHEME
-        ? { file: baseline.file, entries: baseline.entries }
-        : undefined,
+    recorded,
+    staleBaselines: filtering
+      .filter(
+        (baseline) =>
+          baseline.fingerprints.size > 0 && baseline.fingerprintScheme !== FINGERPRINT_SCHEME,
+      )
+      .map(({ file, fingerprintScheme, doctorVersion }) => ({
+        file,
+        fingerprintScheme,
+        doctorVersion,
+      })),
+    currentBaselines: filtering.filter(
+      (baseline) => baseline.fingerprintScheme === FINGERPRINT_SCHEME,
+    ),
   };
 }
 

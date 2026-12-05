@@ -1,0 +1,199 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "pathe";
+import { afterEach, expect, test } from "vite-plus/test";
+import { allDiagnostics, runDoctor } from "../../src/core/index.ts";
+import type { DoctorRunOptions } from "../../src/core/config.ts";
+import { createRule, defineDoctorExtension, defineRulePack } from "../../src/extension.ts";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function markerRule(id: string, marker: string, reportScope: "file" | "project") {
+  return createRule({
+    meta: {
+      id,
+      title: id,
+      category: "correctness",
+      severity: "warn",
+      reportScope,
+      requires: { script: true },
+    },
+    create(ctx) {
+      return {
+        Program() {
+          if (!ctx.file.path.includes(marker)) return;
+          ctx.report(allDiagnostics.DOC9999({ why: `${id} reports.`, fix: `Remove ${marker}.` }), {
+            ruleId: id,
+            severity: "warn",
+            category: "correctness",
+            file: ctx.file.path,
+          });
+        },
+      };
+    },
+  });
+}
+
+const fileRule = markerRule("test/pkg-file", "bad", "file");
+const projectRule = markerRule("test/pkg-project", "proj", "project");
+const extensions = [
+  defineDoctorExtension({
+    name: "test/pkg",
+    rulePacks: [
+      defineRulePack({
+        name: "test/pkg",
+        version: "0.0.0",
+        rules: [fileRule, projectRule],
+        presets: { recommended: [fileRule.meta.id, projectRule.meta.id] },
+      }),
+    ],
+  }),
+];
+
+function workspace(files: string[]) {
+  const root = mkdtempSync(join(tmpdir(), "doctor-baseline-packages-"));
+  roots.push(root);
+  const put = (name: string, text: string) => {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), text);
+  };
+  put("package.json", JSON.stringify({ type: "module", workspaces: ["packages/*"] }));
+  for (const name of ["a", "b"])
+    put(`packages/${name}/package.json`, JSON.stringify({ name, type: "module" }));
+  for (const name of files) put(name, "export const value = true;\n");
+  const run = (options: Partial<DoctorRunOptions> = {}) =>
+    runDoctor({
+      root,
+      framework: "vite",
+      cache: false,
+      extensions,
+      baseline: "baseline.json",
+      ...options,
+    });
+  const read = (name: string) => readFileSync(join(root, name), "utf8");
+  const entries = (name: string) =>
+    (JSON.parse(read(name)).diagnostics as Array<{ file: string }>).map((entry) => entry.file);
+  return {
+    root,
+    put: (name: string) => put(name, "export const value = true;\n"),
+    remove: (name: string) => rmSync(join(root, name)),
+    run,
+    read,
+    entries,
+  };
+}
+
+test("findings in two packages change two files, one beside each package", async () => {
+  const { root, run, entries } = workspace([
+    "packages/a/src/bad1.ts",
+    "packages/a/src/bad2.ts",
+    "packages/b/src/bad3.ts",
+  ]);
+
+  await run({ updateBaseline: true });
+
+  expect(entries("packages/a/baseline.json")).toEqual([
+    "packages/a/src/bad1.ts",
+    "packages/a/src/bad2.ts",
+  ]);
+  expect(entries("packages/b/baseline.json")).toEqual(["packages/b/src/bad3.ts"]);
+  expect(existsSync(join(root, "baseline.json"))).toBe(false);
+});
+
+test("--new-only reads every package's file", async () => {
+  const { run } = workspace(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
+  await run({ updateBaseline: true });
+
+  const result = await run({ newOnly: true });
+
+  expect(result.diagnostics).toEqual([]);
+  expect(result.suppressedDiagnostics).toHaveLength(2);
+});
+
+test("a project-scoped finding goes to the file of its primary file's package", async () => {
+  const { run, entries } = workspace(["packages/b/src/proj.ts", "packages/a/src/bad1.ts"]);
+
+  await run({ updateBaseline: true });
+
+  expect(entries("packages/b/baseline.json")).toEqual(["packages/b/src/proj.ts"]);
+  expect(entries("packages/a/baseline.json")).toEqual(["packages/a/src/bad1.ts"]);
+});
+
+test("a partial run leaves the files of packages it did not report alone", async () => {
+  const { put, run, read, entries } = workspace([
+    "packages/a/src/bad1.ts",
+    "packages/b/src/bad2.ts",
+  ]);
+  await run({ updateBaseline: true });
+  const untouched = read("packages/b/baseline.json");
+  put("packages/a/src/bad3.ts");
+
+  await run({
+    updateBaseline: true,
+    allowRaise: ["DOC9999"],
+    affectedFiles: ["packages/a/src/bad3.ts"],
+  });
+
+  expect(entries("packages/a/baseline.json")).toContain("packages/a/src/bad3.ts");
+  expect(read("packages/b/baseline.json")).toBe(untouched);
+});
+
+test("a complete run empties the file of a package whose findings are gone", async () => {
+  const { remove, run, entries } = workspace(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
+  await run({ updateBaseline: true });
+  remove("packages/b/src/bad2.ts");
+
+  await run({ updateBaseline: true });
+
+  expect(entries("packages/b/baseline.json")).toEqual([]);
+  expect(entries("packages/a/baseline.json")).toEqual(["packages/a/src/bad1.ts"]);
+});
+
+test("a refusal in one package writes none of the files", async () => {
+  const { put, remove, run, read } = workspace([
+    "packages/a/src/bad1.ts",
+    "packages/b/src/bad2.ts",
+  ]);
+  await run({ updateBaseline: true });
+  const a = read("packages/a/baseline.json");
+  const b = read("packages/b/baseline.json");
+  remove("packages/a/src/bad1.ts");
+  put("packages/b/src/bad3.ts");
+
+  await expect(run({ updateBaseline: true })).rejects.toThrow(
+    /packages\/b\/baseline\.json" was not updated/,
+  );
+  expect(read("packages/a/baseline.json")).toBe(a);
+  expect(read("packages/b/baseline.json")).toBe(b);
+});
+
+test("--prune-baseline prunes each package's file and totals them", async () => {
+  const { remove, run, entries } = workspace([
+    "packages/a/src/bad1.ts",
+    "packages/a/src/bad2.ts",
+    "packages/b/src/bad3.ts",
+  ]);
+  await run({ updateBaseline: true });
+  remove("packages/a/src/bad1.ts");
+  remove("packages/b/src/bad3.ts");
+
+  const result = await run({ pruneBaseline: true });
+
+  expect(entries("packages/a/baseline.json")).toEqual(["packages/a/src/bad2.ts"]);
+  expect(entries("packages/b/baseline.json")).toEqual([]);
+  expect(result.summary.baseline).toEqual({ recorded: 3, resolved: 2, added: 0 });
+});
+
+test("an absolute --baseline path names one file for the whole workspace", async () => {
+  const { root, run, entries } = workspace(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
+  const baseline = join(root, "all.json");
+
+  await run({ updateBaseline: true, baseline });
+
+  expect(entries("all.json")).toEqual(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
+  expect(existsSync(join(root, "packages/a/baseline.json"))).toBe(false);
+});
