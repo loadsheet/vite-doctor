@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { relative, resolve } from "pathe";
+import { relative } from "pathe";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
 import type { Diagnostic } from "../primitives.js";
 import {
@@ -29,6 +29,7 @@ export interface DiagnosticPolicyInput {
   config: DoctorConfig;
   options: DoctorRunOptions;
   diagnostics: Diagnostic[];
+  deferBaselineWrite?: boolean;
 }
 
 export interface DiagnosticPolicyResult {
@@ -125,7 +126,7 @@ export function applyDiagnosticPolicy(
   const suppressed: Diagnostic[] = [];
   const inline = new InlineSuppressionIndex();
   const baseline = readBaseline(input.root, input.options.baseline, {
-    replaceLegacy: input.options.updateBaseline,
+    allowLegacy: input.options.updateBaseline,
   });
   const fingerprints = baseline?.fingerprints ?? new Set<string>();
   const eligible = input.diagnostics.filter((diagnostic) => {
@@ -136,7 +137,7 @@ export function applyDiagnosticPolicy(
   });
   const selected = selectOverlappingDiagnostics?.(eligible) ?? eligible;
 
-  if (input.options.updateBaseline && input.options.baseline) {
+  if (input.options.updateBaseline && input.options.baseline && !input.deferBaselineWrite) {
     const recorded = [...selected, ...suppressed];
     refuseBaselineGrowth(input.root, baseline, recorded, input.options.allowRaise);
     writeBaseline(input.root, input.options.baseline, recorded);

@@ -32,13 +32,13 @@ export type BaselineWriteHooks = NonNullable<AtomicWriteOptions["fs"]>;
 
 /**
  * Reads a baseline file, a Doctor JSON report, or a list of fingerprints. A missing file reads as
- * undefined. With `replaceLegacy`, a baseline written before version 3 also reads as undefined,
- * so `--update-baseline` can rewrite it; every other run refuses it.
+ * undefined. Version 1 and 2 baselines are only read during explicit updates, which still
+ * validate their entries and check for added fingerprints.
  */
 export function readBaseline(
   root: string,
   baseline?: string,
-  { replaceLegacy = false }: { replaceLegacy?: boolean } = {},
+  { allowLegacy = false }: { allowLegacy?: boolean } = {},
 ): Baseline | undefined {
   if (!baseline) return undefined;
   const file = resolve(root, baseline);
@@ -72,17 +72,20 @@ export function readBaseline(
         throw invalid("Expected Doctor JSON report version 3 or 4.");
       report = true;
       if ("version" in json && typeof json.version === "string") doctorVersion = json.version;
-    } else if ("version" in json && (json.version === 1 || json.version === 2)) {
-      if (replaceLegacy) return undefined;
-      const path = relative(root, file) || file;
-      throw invalid(
-        `Version ${json.version} baselines are no longer read, because they do not record each entry's Diagnostic Code. Rewrite it as version ${BASELINE_VERSION} with: vite-doctor . --baseline ${shellArgument(path)} --update-baseline`,
-      );
     } else if ("version" in json) {
-      if (json.version !== BASELINE_VERSION)
+      const { version } = json;
+      if (version === 1 || version === 2) {
+        if (!allowLegacy) {
+          const path = relative(root, file) || file;
+          throw invalid(
+            `Version ${version} baselines are no longer read, because they do not record each entry's Diagnostic Code. Rewrite it as version ${BASELINE_VERSION} with: vite-doctor . --baseline ${shellArgument(path)} --update-baseline`,
+          );
+        }
+      } else if (version !== BASELINE_VERSION) {
         throw invalid(`Expected baseline version ${BASELINE_VERSION}.`);
-      if (scheme === undefined)
-        throw invalid(`Baseline version ${BASELINE_VERSION} requires "fingerprintScheme".`);
+      }
+      if (version !== 1 && scheme === undefined)
+        throw invalid(`Baseline version ${version} requires "fingerprintScheme".`);
       if ("doctorVersion" in json && typeof json.doctorVersion === "string")
         doctorVersion = json.doctorVersion;
     }

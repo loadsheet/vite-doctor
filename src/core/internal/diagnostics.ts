@@ -42,7 +42,10 @@ type ScopedReportLocations = {
   [scopedReportLocations]?: readonly { file: string; range: SourceRange }[];
 };
 
-export async function applyPolicyFilters(session: ScanSession): Promise<void> {
+export async function applyPolicyFilters(
+  session: ScanSession,
+  deferBaselineWrite = false,
+): Promise<void> {
   session.diagnostics = settleDiagnosticIdentity(session.diagnostics);
   reportUnusedInlineSuppressions(session);
   reportUnusedConfigSuppressions(session);
@@ -50,7 +53,11 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   await applyReportEligibility(session);
   applySeverityFilter(session);
   const beforeOverlapSelection = session.diagnostics;
-  const result = applyDiagnosticPolicy(session, preferModuleStateDiagnostics);
+  const { root, config, options } = session;
+  const result = applyDiagnosticPolicy(
+    { root, config, options, diagnostics: beforeOverlapSelection, deferBaselineWrite },
+    preferModuleStateDiagnostics,
+  );
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
   if (result.staleBaseline) reportStaleBaseline(session, result.staleBaseline);

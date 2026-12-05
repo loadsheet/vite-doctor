@@ -50,19 +50,19 @@ function setup(recorded?: string) {
   return { root, path, update };
 }
 
-const known = { code: "TS0023", file: "a.ts", fingerprint: "known" };
+const known = { code: "H30006", file: "a.ts", fingerprint: "known" };
 
 test("an update that adds entries writes nothing and names the codes that grew", () => {
   const recorded = baselineFile([known]);
   const { root, path, update } = setup(recorded);
   const next = [
-    finding(root, "TS0023", "a.ts", "known"),
-    finding(root, "TS0023", "b.ts", "new-clone"),
+    finding(root, "H30006", "a.ts", "known"),
+    finding(root, "H30006", "b.ts", "new-ip"),
     finding(root, "VITE0009", "c.ts", "new-env"),
   ];
 
   expect(() => update(next)).toThrow(
-    /would add 2 entries\.\n {2}TS0023: 1 new in b\.ts\n {2}VITE0009: 1 new in c\.ts\n.*--allow-raise TS0023,VITE0009/,
+    /would add 2 entries\.\n {2}H30006: 1 new in b\.ts\n {2}VITE0009: 1 new in c\.ts\n.*--allow-raise H30006,VITE0009/,
   );
   expect(readFileSync(path, "utf8")).toBe(recorded);
 });
@@ -71,51 +71,51 @@ test("--allow-raise admits only the codes it names", () => {
   const recorded = baselineFile([known]);
   const { root, path, update } = setup(recorded);
   const next = [
-    finding(root, "TS0023", "a.ts", "known"),
-    finding(root, "TS0023", "b.ts", "new-clone"),
+    finding(root, "H30006", "a.ts", "known"),
+    finding(root, "H30006", "b.ts", "new-ip"),
     finding(root, "VITE0009", "c.ts", "new-env"),
   ];
 
-  expect(() => update(next, { allowRaise: ["TS0023"] })).toThrow(/--allow-raise VITE0009/);
+  expect(() => update(next, { allowRaise: ["H30006"] })).toThrow(/--allow-raise VITE0009/);
   expect(readFileSync(path, "utf8")).toBe(recorded);
 
-  update(next, { allowRaise: ["TS0023", "VITE0009"] });
+  update(next, { allowRaise: ["H30006", "VITE0009"] });
   expect(JSON.parse(readFileSync(path, "utf8")).diagnostics).toMatchObject([
-    { code: "TS0023", file: "a.ts", fingerprint: "known" },
-    { code: "TS0023", file: "b.ts", fingerprint: "new-clone" },
+    { code: "H30006", file: "a.ts", fingerprint: "known" },
+    { code: "H30006", file: "b.ts", fingerprint: "new-ip" },
     { code: "VITE0009", file: "c.ts", fingerprint: "new-env" },
   ]);
 });
 
 test("an update that keeps or removes entries needs no flag", () => {
   const { root, path, update } = setup(
-    baselineFile([known, { code: "TS0023", file: "b.ts", fingerprint: "resolved" }]),
+    baselineFile([known, { code: "H30006", file: "b.ts", fingerprint: "resolved" }]),
   );
 
-  update([finding(root, "TS0023", "a.ts", "known")]);
+  update([finding(root, "H30006", "a.ts", "known")]);
   expect(JSON.parse(readFileSync(path, "utf8")).diagnostics).toMatchObject([
-    { code: "TS0023", fingerprint: "known" },
+    { code: "H30006", fingerprint: "known" },
   ]);
 });
 
 test("a baseline file that does not exist yet is created without the flag", () => {
   const { root, path, update } = setup();
 
-  update([finding(root, "TS0023", "a.ts", "first")]);
+  update([finding(root, "H30006", "a.ts", "first")]);
   expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
     version: 3,
-    diagnostics: [{ code: "TS0023", ruleId: "test/ts0023", file: "a.ts", fingerprint: "first" }],
+    diagnostics: [{ code: "H30006", ruleId: "test/h30006", file: "a.ts", fingerprint: "first" }],
   });
 });
 
-test("a version 2 baseline is an error that names the command to rewrite it", () => {
+test.each([1, 2])("version %i baselines require explicit, growth-checked migration", (version) => {
   const legacy = JSON.stringify({
-    version: 2,
-    fingerprintScheme: FINGERPRINT_SCHEME,
-    diagnostics: [{ ruleId: "test/ts0023", file: "a.ts", fingerprint: "known" }],
+    version,
+    fingerprintScheme: version === 2 ? FINGERPRINT_SCHEME : undefined,
+    diagnostics: [{ ruleId: "test/h30006", file: "a.ts", fingerprint: "known" }],
   });
   const { root, path, update } = setup(legacy);
-  const next = [finding(root, "TS0023", "a.ts", "known")];
+  const next = [finding(root, "H30006", "a.ts", "known"), finding(root, "VITE0009", "b.ts", "new")];
 
   expect(() =>
     applyDiagnosticPolicy({
@@ -132,9 +132,27 @@ test("a version 2 baseline is an error that names the command to rewrite it", ()
   );
   expect(readFileSync(path, "utf8")).toBe(legacy);
 
-  update(next);
+  expect(() => update(next, { allowRaise: ["H30006"] })).toThrow(/--allow-raise VITE0009/);
+  expect(readFileSync(path, "utf8")).toBe(legacy);
+
+  update(next, { allowRaise: ["VITE0009"] });
   expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
     version: 3,
-    diagnostics: [{ code: "TS0023", fingerprint: "known" }],
+    diagnostics: [
+      { code: "H30006", fingerprint: "known" },
+      { code: "VITE0009", fingerprint: "new" },
+    ],
   });
+});
+
+test.each([
+  { version: 1, diagnostics: [{ fingerprint: "" }] },
+  { version: 2, diagnostics: [] },
+  { version: 2, fingerprintScheme: FINGERPRINT_SCHEME, diagnostics: {} },
+])("malformed legacy baseline cannot be migrated: %j", (baseline) => {
+  const legacy = JSON.stringify(baseline);
+  const { path, update } = setup(legacy);
+
+  expect(() => update([])).toThrow(expect.objectContaining({ code: "DOC0025" }));
+  expect(readFileSync(path, "utf8")).toBe(legacy);
 });
