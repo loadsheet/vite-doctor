@@ -23,6 +23,7 @@ import {
   createResult,
   reportRuntimeInventoryUnknown,
 } from "./internal/diagnostics.js";
+import { assertPrunableRun } from "./internal/baseline.js";
 import { applyRequestedFixes } from "./internal/fix-application.js";
 import { reportRuntimeFrameworkDiagnostics } from "./internal/runtime-diagnostics.js";
 
@@ -40,11 +41,15 @@ export { detectProject } from "./internal/project.js";
 export { FRAMEWORK_DIAGNOSTICS_EVIDENCE } from "./internal/runtime-diagnostics.js";
 
 export async function runDoctor(options: DoctorRunOptions = {}): Promise<DoctorRunResult> {
+  assertPrunableRun(options);
   const requestedFixes = Boolean(options.fix || options.unsafeFix || options.structuralReview);
+  const writesBaseline = Boolean(options.updateBaseline || options.pruneBaseline);
   const initial = await executeDoctorRun(
-    requestedFixes && options.updateBaseline ? { ...options, updateBaseline: false } : options,
+    requestedFixes && writesBaseline
+      ? { ...options, updateBaseline: false, pruneBaseline: false }
+      : options,
   );
-  if (!requestedFixes || (!initial.fixes?.edits && !options.updateBaseline)) return initial;
+  if (!requestedFixes || (!initial.fixes?.edits && !writesBaseline)) return initial;
 
   const verified = await executeDoctorRun({
     ...options,
@@ -103,6 +108,7 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
         : { mode: "all", files: analyzed.length },
   );
   result.fixes = fixes;
+  if (session.baselineSummary) result.summary.baseline = session.baselineSummary;
   result.extends = options.extends ?? session.config.extends;
   result.workspacePackages = session.workspaceActivations;
   result.rulePacks = session.rulePacks;

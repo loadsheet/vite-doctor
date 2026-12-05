@@ -4,6 +4,7 @@ import { relative, resolve } from "pathe";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
 import {
   defineRulePack,
+  type BaselineSummary,
   type Diagnostic,
   type DoctorExtension,
   type DoctorExtensionInput,
@@ -98,6 +99,7 @@ export interface ScanSession {
   graphSummary?: GraphSummary;
   diagnostics: Diagnostic[];
   suppressedDiagnostics: Diagnostic[];
+  baselineSummary?: BaselineSummary;
   cache: DoctorCache;
   /** Digest of the Project Inventory and Rule config every cached result depends on. */
   contextKey: string;

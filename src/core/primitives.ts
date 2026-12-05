@@ -528,6 +528,19 @@ export interface RulePack {
       };
 }
 
+export interface BaselineSummary {
+  /** Entries the baseline file held before this run. */
+  recorded: number;
+  /**
+   * Recorded entries this run proves resolved, the ones `pruneBaseline` removes. Absent when the
+   * run is scoped by `changed`, `since`, `affectedFiles`, `rules`, `analyses`, or a severity above
+   * info, because a finding it does not report may be out of its scope.
+   */
+  resolved?: number;
+  /** Diagnostics this run reports that the baseline does not record. */
+  added: number;
+}
+
 export interface DoctorRunResult {
   version: string;
   reportVersion?: 4;
@@ -557,6 +570,8 @@ export interface DoctorRunResult {
     warn: number;
     info: number;
     fixable: number;
+    /** Set when the run read a `baseline`. */
+    baseline?: BaselineSummary;
   };
   diagnostics: Diagnostic[];
   suppressedDiagnostics?: Diagnostic[];

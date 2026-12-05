@@ -1,0 +1,176 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "pathe";
+import { afterEach, expect, test } from "vite-plus/test";
+import { FINGERPRINT_SCHEME } from "../../src/core/diagnostic-constants.ts";
+import { allDiagnostics, runDoctor } from "../../src/core/index.ts";
+import type { DoctorRunOptions } from "../../src/core/config.ts";
+import { createRule, defineDoctorExtension, defineRulePack } from "../../src/extension.ts";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+// Reports on every file whose path contains the marker, so deleting the file resolves the finding.
+function markerRule(id: string, marker: string, reportScope: "file" | "project") {
+  return createRule({
+    meta: {
+      id,
+      title: id,
+      category: "correctness",
+      severity: "warn",
+      reportScope,
+      requires: { script: true },
+    },
+    create(ctx) {
+      return {
+        Program() {
+          if (!ctx.file.path.includes(marker)) return;
+          ctx.report(allDiagnostics.DOC9999({ why: `${id} reports.`, fix: `Remove ${marker}.` }), {
+            ruleId: id,
+            severity: "warn",
+            category: "correctness",
+            file: ctx.file.path,
+          });
+        },
+      };
+    },
+  });
+}
+
+const fileRule = markerRule("test/prune-file", "bad", "file");
+const projectRule = markerRule("test/prune-project", "proj", "project");
+const extensions = [
+  defineDoctorExtension({
+    name: "test/prune",
+    rulePacks: [
+      defineRulePack({
+        name: "test/prune",
+        version: "0.0.0",
+        rules: [fileRule, projectRule],
+        presets: { recommended: [fileRule.meta.id, projectRule.meta.id] },
+      }),
+    ],
+  }),
+];
+
+function project(files: string[]) {
+  const root = mkdtempSync(join(tmpdir(), "doctor-baseline-prune-"));
+  roots.push(root);
+  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+  const write = (name: string) => {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), "export const value = true;\n");
+  };
+  for (const name of files) write(name);
+  const run = (options: Partial<DoctorRunOptions> = {}) =>
+    runDoctor({
+      root,
+      framework: "vite",
+      cache: false,
+      extensions,
+      baseline: "baseline.json",
+      ...options,
+    });
+  const baseline = () => readFileSync(join(root, "baseline.json"), "utf8");
+  return { root, write, remove: (name: string) => rmSync(join(root, name)), run, baseline };
+}
+
+test("--prune-baseline drops resolved entries, keeps the rest, and adds nothing", async () => {
+  const { write, remove, run, baseline } = project(["src/bad1.ts", "src/bad2.ts", "src/proj.ts"]);
+  await run({ updateBaseline: true });
+  expect(JSON.parse(baseline()).diagnostics).toHaveLength(3);
+
+  remove("src/bad1.ts");
+  remove("src/proj.ts");
+  write("src/bad3.ts");
+  const result = await run({ pruneBaseline: true });
+
+  expect(JSON.parse(baseline())).toMatchObject({
+    version: 3,
+    diagnostics: [{ code: "DOC9999", ruleId: "test/prune-file", file: "src/bad2.ts" }],
+  });
+  expect(JSON.parse(baseline()).diagnostics).toHaveLength(1);
+  expect(result.summary.baseline).toEqual({ recorded: 3, resolved: 2, added: 1 });
+});
+
+test("a prune that resolves nothing leaves the file byte-identical", async () => {
+  const { run, baseline } = project(["src/bad1.ts", "src/proj.ts"]);
+  await run({ updateBaseline: true });
+  const recorded = baseline();
+
+  const result = await run({ pruneBaseline: true });
+
+  expect(baseline()).toBe(recorded);
+  expect(result.summary.baseline).toEqual({ recorded: 2, resolved: 0, added: 0 });
+});
+
+test.each([
+  ["changed", { changed: true }, "--changed"],
+  ["since", { since: "HEAD" }, "--since"],
+  ["rules", { rules: "test/prune-file" }, "--rules"],
+  ["analyses", { analyses: "dead-code" }, "--analyses"],
+  ["a severity above info", { severity: "warn" as const }, "--severity warn"],
+  ["affected files", { affectedFiles: ["src/bad1.ts"] }, "affectedFiles"],
+])("--prune-baseline refuses a run scoped by %s", async (_name, scope, flag) => {
+  const { remove, run, baseline } = project(["src/bad1.ts", "src/bad2.ts"]);
+  await run({ updateBaseline: true });
+  remove("src/bad1.ts");
+  const recorded = baseline();
+
+  await expect(run({ pruneBaseline: true, ...scope })).rejects.toThrow(
+    new RegExp(`complete run.*${flag}`),
+  );
+  expect(baseline()).toBe(recorded);
+});
+
+test("--prune-baseline accepts a severity threshold of info", async () => {
+  const { remove, run, baseline } = project(["src/bad1.ts", "src/bad2.ts"]);
+  await run({ updateBaseline: true });
+  remove("src/bad1.ts");
+
+  await run({ pruneBaseline: true, severity: "info" });
+  expect(JSON.parse(baseline()).diagnostics).toHaveLength(1);
+});
+
+test("--prune-baseline cannot combine with --update-baseline", async () => {
+  const { run } = project(["src/bad1.ts"]);
+  await expect(run({ pruneBaseline: true, updateBaseline: true })).rejects.toThrow(
+    "--prune-baseline cannot be combined with --update-baseline",
+  );
+});
+
+test("a scoped run reports no resolved count, because it cannot prove one", async () => {
+  const { remove, run } = project(["src/bad1.ts", "src/proj.ts"]);
+  await run({ updateBaseline: true });
+  remove("src/proj.ts");
+
+  const scoped = await run({ rules: "test/prune-project" });
+  expect(scoped.summary.baseline).toEqual({ recorded: 2, added: 0 });
+  const complete = await run();
+  expect(complete.summary.baseline).toEqual({ recorded: 2, resolved: 1, added: 0 });
+});
+
+test("a baseline from another fingerprint scheme is not pruned", async () => {
+  const { root, run, baseline } = project(["src/bad1.ts"]);
+  const old = JSON.stringify({
+    version: 3,
+    fingerprintScheme: FINGERPRINT_SCHEME - 1,
+    diagnostics: [
+      { code: "DOC9999", ruleId: "test/prune-file", file: "src/gone.ts", fingerprint: "x" },
+    ],
+  });
+  writeFileSync(join(root, "baseline.json"), old);
+
+  await expect(run({ pruneBaseline: true })).rejects.toThrow(
+    "vite-doctor . --baseline baseline.json --update-baseline",
+  );
+  expect(baseline()).toBe(old);
+});
+
+test("a run without a baseline file reports no baseline totals", async () => {
+  const { run } = project(["src/bad1.ts"]);
+  expect((await run({ baseline: undefined })).summary.baseline).toBeUndefined();
+});

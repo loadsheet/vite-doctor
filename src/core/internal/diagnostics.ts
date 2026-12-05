@@ -13,8 +13,12 @@ import { unresolvedRuntimeInventory } from "./runtime-packages.js";
 import type { GraphSummary } from "./cache-store.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 import { defaultConfigDiagnosticMetadata } from "../diagnostic-metadata.js";
-import type { BaselineEntry, StaleBaseline } from "./baseline.js";
-import { applyDiagnosticPolicy, settleDiagnosticIdentity } from "./diagnostic-policy.js";
+import { pruneBaselineEntries, type BaselineEntry, type StaleBaseline } from "./baseline.js";
+import {
+  applyDiagnosticPolicy,
+  settleDiagnosticIdentity,
+  type DiagnosticPolicyResult,
+} from "./diagnostic-policy.js";
 import { hasRuleSourceCoverage, isTestFileHandle } from "./facts.js";
 import { collectExternalGitChanges } from "./git-change-ranges.js";
 import { isPathInside } from "./fix-application.js";
@@ -53,6 +57,7 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   const result = applyDiagnosticPolicy(session, preferModuleStateDiagnostics);
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
+  if (session.options.baseline) settleBaselineTotals(session, result, beforeOverlapSelection);
   if (result.staleBaseline) reportStaleBaseline(session, result.staleBaseline);
   if (result.baseline)
     reportResolvedBaselineEntries(session, result.baseline, beforeOverlapSelection);
@@ -112,36 +117,41 @@ function reportStaleBaseline(session: ScanSession, baseline: StaleBaseline): voi
   pushBaselineDiagnostic(session, warning);
 }
 
+// Whether a Diagnostic the run does not report is proof that its finding is gone. A threshold
+// above info drops findings before the baseline sees them, so resolution is unproven there too.
+function isCompleteRun(session: ScanSession): boolean {
+  const { options } = session;
+  return (
+    !session.scopedReport &&
+    !options.rules &&
+    !options.analyses &&
+    meetsMinimumSeverity(session, "info")
+  );
+}
+
 // A missing fingerprint only proves resolution when a full run covered the recorded file,
 // or proved that the file or required syntax is gone. For Rules that execute or report across
-// files, the baseline location alone does not identify the inputs needed to reproduce the finding.
-function reportResolvedBaselineEntries(
+// files, the baseline location alone does not identify the inputs needed to reproduce the finding,
+// so only `projectScoped` callers, which accept a complete run as that proof, count their entries.
+function resolvedBaselineEntries(
   session: ScanSession,
-  baseline: { file: string; entries: BaselineEntry[] },
+  entries: BaselineEntry[],
   emittedDiagnostics: Diagnostic[],
-): void {
-  const { options, root } = session;
-  if (session.scopedReport || options.rules || options.analyses) return;
-  // A threshold above info drops findings before the baseline sees them, so resolution is unproven.
-  if (!meetsMinimumSeverity(session, "info")) return;
-  const ruleId = "doctor/baseline/resolved-entries";
-  const severity = configuredDiagnosticSeverity(session, ruleId, baseline.file, "info");
-  if (!severity) return;
+  projectScoped: boolean,
+): Array<Required<BaselineEntry>> {
+  const { root } = session;
   const reported = new Set(emittedDiagnostics.map((diagnostic) => diagnostic.fingerprint));
   const coverage = ruleCoverage(session);
-  const fileRules = new Map(
-    session.enabledRules
-      .filter(
-        (rule) => (rule.meta.execution ?? "file") === "file" && rule.meta.reportScope !== "project",
-      )
-      .map((rule) => [rule.meta.id, rule] as const),
-  );
-  const resolved = baseline.entries.filter((entry): entry is Required<BaselineEntry> => {
+  const rules = new Map(session.enabledRules.map((rule) => [rule.meta.id, rule] as const));
+  return entries.filter((entry): entry is Required<BaselineEntry> => {
     const { fingerprint, ruleId, file } = entry;
     if (reported.has(fingerprint) || !ruleId || !file) return false;
-    const rule = fileRules.get(ruleId);
+    const rule = rules.get(ruleId);
     if (!rule || coverage.partial.has(ruleId) || !topLevelRuleConfig(session, ruleId).enabled)
       return false;
+    const crossFile =
+      (rule.meta.execution ?? "file") !== "file" || rule.meta.reportScope === "project";
+    if (crossFile && !projectScoped) return false;
     const path = resolve(root, file);
     if (
       coverage.unproven.has(relative(root, path)) ||
@@ -150,8 +160,46 @@ function reportResolvedBaselineEntries(
       return false;
     const handle = session.handlesByPath.get(path);
     if (handle && isTestFileHandle(handle) && !analyzesTestFiles(rule)) return false;
+    if (crossFile) return true;
     return handle ? hasRuleSourceCoverage(rule, handle) : !existsSync(path);
   });
+}
+
+function settleBaselineTotals(
+  session: ScanSession,
+  result: DiagnosticPolicyResult,
+  emittedDiagnostics: Diagnostic[],
+): void {
+  const { recorded } = result;
+  // Entries from another fingerprint scheme cannot match, so a missing one proves nothing.
+  const provable =
+    isCompleteRun(session) && (!recorded || recorded.fingerprintScheme === FINGERPRINT_SCHEME);
+  const resolved =
+    recorded && provable
+      ? resolvedBaselineEntries(session, recorded.entries, emittedDiagnostics, true)
+      : [];
+  session.baselineSummary = {
+    recorded: recorded?.entries.length ?? 0,
+    ...(provable ? { resolved: resolved.length } : {}),
+    added: result.diagnostics.filter(
+      (diagnostic) => !recorded?.fingerprints.has(diagnostic.fingerprint ?? ""),
+    ).length,
+  };
+  if (session.options.pruneBaseline && recorded)
+    pruneBaselineEntries(session.root, recorded, resolved);
+}
+
+function reportResolvedBaselineEntries(
+  session: ScanSession,
+  baseline: { file: string; entries: BaselineEntry[] },
+  emittedDiagnostics: Diagnostic[],
+): void {
+  const { root } = session;
+  if (!isCompleteRun(session)) return;
+  const ruleId = "doctor/baseline/resolved-entries";
+  const severity = configuredDiagnosticSeverity(session, ruleId, baseline.file, "info");
+  if (!severity) return;
+  const resolved = resolvedBaselineEntries(session, baseline.entries, emittedDiagnostics, false);
   if (!resolved.length) return;
   const path = relative(root, baseline.file) || baseline.file;
   const findings = resolved.length === 1 ? "1 finding" : `${resolved.length} findings`;
