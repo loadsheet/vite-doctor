@@ -94,7 +94,13 @@ export async function applyPolicyFilters(
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
   if (session.options.baseline)
-    settleBaselineTotals(session, result, beforeOverlapSelection, fingerprintAt, deferBaselineWrite);
+    settleBaselineTotals(
+      session,
+      result,
+      beforeOverlapSelection,
+      fingerprintAt,
+      deferBaselineWrite,
+    );
   for (const baseline of result.staleBaselines) reportStaleBaseline(session, baseline);
   for (const baseline of result.currentBaselines)
     reportResolvedBaselineEntries(session, baseline, beforeOverlapSelection, fingerprintAt);
