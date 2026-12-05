@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 import { checkLabels, sampleFindings } from "../../perf/precision.mjs";
 
@@ -5,6 +10,31 @@ const labels = {
   positives: [{ corpus: "vitehub", file: "a.vue", line: 3 }],
   controls: [{ corpus: "vitehub", file: "b.vue" }],
 };
+
+describe("precision corpus selection", () => {
+  it.each(["vitehbu", "vitehub,vitehbu", "", "vitehub,"])("rejects selector %j", (selector) => {
+    const lab = mkdtempSync(join(tmpdir(), "doctor-precision-"));
+    try {
+      const { status, stderr, stdout } = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL("../../perf/lab.mjs", import.meta.url)),
+          "precision",
+          "--code",
+          "VUE0036",
+          "--corpus",
+          selector,
+        ],
+        { encoding: "utf8", env: { ...process.env, PERF_LAB_DIR: lab } },
+      );
+      expect(status).toBe(1);
+      expect(stderr).toContain("Unknown precision corpus:");
+      expect(stdout).not.toContain("PASS:");
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("precision labels", () => {
   it("passes when the positive is reported and the control is not", () => {

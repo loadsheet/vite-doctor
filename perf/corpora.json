@@ -74,6 +74,7 @@
     "description": "strata at origin/main on 2026-12-05",
     "repo": "https://github.com/vite-hub/strata",
     "sha": "ad980b1c0a785bf091895ee70aeb524c92f3e6d4",
-    "precision": true
+    "precision": true,
+    "optIn": true
   }
 ]

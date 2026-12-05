@@ -162,10 +162,18 @@ async function precision() {
   if (!existsSync(labelsFile))
     throw new Error(`No labels at ${relative(process.cwd(), labelsFile)}. See perf/README.md.`);
   const labels = JSON.parse(readFileSync(labelsFile, "utf8"));
-  const wanted = values.corpus?.split(",").filter(Boolean);
+  const wanted = values.corpus?.split(",").map((name) => name.trim());
+  const unknown = wanted?.filter(
+    (name) => !precisionCorpora.some((corpus) => corpus.name === name),
+  );
+  if (unknown?.length)
+    throw new Error(
+      `Unknown precision corpus: ${unknown.map((name) => JSON.stringify(name)).join(", ")}`,
+    );
   const selected = wanted
     ? precisionCorpora.filter((corpus) => wanted.includes(corpus.name))
-    : precisionCorpora;
+    : precisionCorpora.filter((corpus) => !corpus.optIn);
+  if (!selected.length) throw new Error("No precision corpora selected.");
   for (const label of [...(labels.positives ?? []), ...(labels.controls ?? [])]) {
     if (!precisionCorpora.some((corpus) => corpus.name === label.corpus))
       throw new Error(`${labelsFile} names unknown corpus ${label.corpus}`);
@@ -187,11 +195,15 @@ async function precision() {
     `${code} (${labels.rule}) on Doctor ${git(doctor, ["rev-parse", "--short", "HEAD"]).trim()}`,
   );
   console.log(`Invocation: node dist/cli.mjs <corpus> --format json ${args.join(" ")}\n`);
+  const omitted = precisionCorpora.filter((corpus) => corpus.optIn && !selected.includes(corpus));
+  if (omitted.length)
+    console.log(`Opt-in corpora not checked: ${omitted.map((corpus) => corpus.name).join(", ")}`);
 
   for (const corpus of selected) prepareCorpus(corpus);
   const findings = [];
-  console.log("\n| Corpus | Pin | Files | Findings |");
-  console.log("|---|---|---:|---:|");
+  const incomplete = [];
+  console.log("\n| Corpus | Pin | Files | Findings | Coverage |");
+  console.log("|---|---|---:|---:|---|");
   for (const corpus of selected) {
     const root = corpusRoot(corpus);
     const sample = runDoctor(cli, doctor, root, args);
@@ -204,7 +216,18 @@ async function precision() {
         message: diagnostic.message.split(/(?<=\.)\s/)[0],
       }));
     findings.push(...own);
-    console.log(`| ${corpus.name} | ${corpus.sha.slice(0, 8)} | ${sample.files} | ${own.length} |`);
+    const partial = sample.report.status === "incomplete" || sample.exitCode === 3;
+    if (partial) incomplete.push({ name: corpus.name, gaps: sample.report.evidenceGaps ?? [] });
+    console.log(
+      `| ${corpus.name} | ${corpus.sha.slice(0, 8)} | ${sample.files} | ${own.length} | ${partial ? "incomplete" : "complete"} |`,
+    );
+  }
+  if (incomplete.length) {
+    console.log("\nIncomplete coverage: counts and label results reflect available evidence only.");
+    for (const { name, gaps } of incomplete) {
+      if (!gaps.length) console.log(`  ${name}: Doctor reported incomplete evidence.`);
+      for (const gap of gaps) console.log(`  ${name}: ${gap.message}`);
+    }
   }
 
   const checked = checkLabels(
@@ -235,7 +258,8 @@ async function precision() {
   if (!checked.ok) {
     console.log(`\nFAIL: ${code} missed a positive or reported a control.`);
     process.exitCode = 1;
-  } else console.log(`\nPASS: ${code}`);
+  } else if (incomplete.length) console.log(`\nPASS: ${code} (labels only; coverage incomplete)`);
+  else console.log(`\nPASS: ${code}`);
 }
 
 async function run() {

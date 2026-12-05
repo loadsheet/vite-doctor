@@ -65,6 +65,10 @@ by SHA, shallow-fetched into `.perf-lab/corpora` (git-ignored) and never install
 | `calories`       | [vite-hub/calories](https://github.com/vite-hub/calories)                         | `a7db4e47` |
 | `strata`         | [vite-hub/strata](https://github.com/vite-hub/strata)                             | `ad980b1c` |
 
+The default gate skips opt-in corpora. `strata` requires Git credentials with access to
+`vite-hub/strata`; run `pnpm perf precision --code <CODE> --corpus strata` to check it separately.
+Only labels for selected corpora are checked, so put the default gate's labels in default corpora.
+
 The invocation per corpus is `node dist/cli.mjs <corpus> --format json --no-cache --config
 .perf-lab/precision/<CODE>.config.json --rules <rule>`. The command writes that config: `extends:
 "strict"` plus the labeled Rule set to `warn`, so an opt-in Rule runs and the corpus's own
@@ -73,10 +77,14 @@ only what the Rule can see without it.
 
 It prints, per code:
 
-- the finding count for each corpus;
+- the observed finding count and coverage status for each corpus, with any reported evidence gaps;
 - each labeled positive as `ok` or `MISSED`, and each labeled control as `ok` or `REPORTED`;
 - every finding when there are fewer than 20, otherwise a seeded sample of 20 (`--seed` changes it,
   `--corpus a,b` limits the corpora).
+
+Unknown or empty corpus selectors fail instead of silently narrowing the gate. If coverage is
+incomplete, the label verdict only reflects the available evidence: a label pass still exits 0,
+but zero observed findings do not establish that the corpus is clean.
 
 ### Add labels for a new code
 
