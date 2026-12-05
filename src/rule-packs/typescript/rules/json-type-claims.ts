@@ -406,7 +406,11 @@ function readTypeScope(ctx: RuleContext, file: string): TypeScope | undefined {
   return scope ?? undefined;
 }
 
-function resolveModule(ctx: RuleContext, importer: string, source: string): string | undefined {
+export function resolveModule(
+  ctx: RuleContext,
+  importer: string,
+  source: string,
+): string | undefined {
   if (/^\.\.?(?:\/|$)/.test(source))
     return resolveSourceFile(ctx, resolve(dirname(importer), source));
   const match = /^((?:@[^/]+\/)?[^/]+)(\/.*)?$/.exec(source);

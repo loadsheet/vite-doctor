@@ -1,0 +1,43 @@
+{
+  "code": "TS0021",
+  "rule": "typescript/evidence/no-identity-helper-assertion",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/invocation/finish-delivery.ts",
+      "line": 314,
+      "note": "asUnknownBoundary({ get }) as AgentFinishExtensions; runtime-type.ts:27 returns its argument as unknown"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/channels/github-triggers.ts",
+      "line": 251,
+      "note": "the same helper, imported from ../internal/runtime-type.ts, then asserted to a payload member"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/channels/message-delivery.ts",
+      "line": 62,
+      "note": "the guard narrows to a record, the helper widens it to unknown, the assertion claims a finish extension"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/index.ts",
+      "line": 1381,
+      "note": "options widened through the helper, then asserted to WorkspaceAgentOptions"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/internal/runtime-type.ts",
+      "note": "declares the helper and the type guards; makes no assertion through them"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/forms/src/operations.ts",
+      "line": 29,
+      "note": "asserts the result of Object(data), a call to a function Doctor cannot prove is an identity"
+    }
+  ]
+}
