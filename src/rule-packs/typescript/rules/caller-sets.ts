@@ -28,7 +28,7 @@ type CallerSet =
   | { closed: false; reason: OpenReason };
 
 /** What Doctor can prove about a value without running the program. */
-export interface ValueFacts {
+interface ValueFacts {
   notUndefined: boolean;
   notNull: boolean;
   truthy: boolean;
@@ -102,28 +102,32 @@ function createCallerSets(
     return (scanned = found);
   }
 
-  function declarationId(fn: FunctionNode): Identifier | undefined {
-    if (fn.type === "FunctionDeclaration") return fn.body ? (fn.id ?? undefined) : undefined;
-    if (fn.id) return undefined;
+  function initializerDeclarator(fn: FunctionNode): NodeOf<"VariableDeclarator"> | undefined {
     let node: Node = fn;
     let parent = evidence.parent(node);
     while (parent?.type === "ParenthesizedExpression" || parent?.type === "TSSatisfiesExpression") {
       node = parent;
       parent = evidence.parent(node);
     }
-    if (parent?.type !== "VariableDeclarator" || parent.init !== node) return undefined;
-    const declaration = evidence.parent(parent);
+    return parent?.type === "VariableDeclarator" && parent.init === node ? parent : undefined;
+  }
+
+  function declarationId(fn: FunctionNode): Identifier | undefined {
+    if (fn.type === "FunctionDeclaration") return fn.body ? (fn.id ?? undefined) : undefined;
+    if (fn.id) return undefined;
+    const declarator = initializerDeclarator(fn);
+    const declaration = declarator && evidence.parent(declarator);
     return declaration?.type === "VariableDeclaration" &&
       declaration.kind === "const" &&
-      parent.id.type === "Identifier"
-      ? parent.id
+      declarator?.id.type === "Identifier"
+      ? declarator.id
       : undefined;
   }
 
   function isExported(fn: FunctionNode): boolean {
     let declaration: Node | undefined = evidence.parent(fn);
     if (fn.type !== "FunctionDeclaration") {
-      const declarator = declaration?.type === "VariableDeclarator" ? declaration : undefined;
+      const declarator = initializerDeclarator(fn);
       declaration = declarator ? evidence.parent(declarator) : undefined;
       if (declaration?.type === "VariableDeclaration") declaration = evidence.parent(declaration);
     }

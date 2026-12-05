@@ -31,6 +31,7 @@ type Scope = {
   owner: Node;
   bindings: Map<string, Binding[]>;
   types: Set<string>;
+  varBoundary?: boolean;
 };
 
 /** What createLocalEvidence learns about one program: its scopes, parents and writes. */
@@ -179,8 +180,10 @@ function collectNamespace(state: EvidenceState, node: Namespace, outer: Scope, e
     return true;
   }
   for (const statement of node.body.body) {
+    state.parents.set(statement, node.body);
     if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
       state.scopes.set(statement, local);
+      state.parents.set(statement.declaration, statement);
       collect(state, statement.declaration, local, shared);
     } else {
       collect(state, statement, local);
@@ -189,7 +192,13 @@ function collectNamespace(state: EvidenceState, node: Namespace, outer: Scope, e
   return true;
 }
 
-function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: Scope) {
+function collect(
+  state: EvidenceState,
+  node: MaybeNode,
+  outer: Scope,
+  exports?: Scope,
+  varBoundary = false,
+) {
   if (!node) return;
   if (node.type === "TSModuleDeclaration" && collectNamespace(state, node, outer, exports)) return;
   if (
@@ -250,6 +259,7 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
         owner: isFunction ? node : outer.owner,
         bindings: new Map<string, Binding[]>(),
         types: new Set<string>(),
+        varBoundary,
       }
     : outer;
   for (const parameter of parameters) scope.types.add(parameter.name.name);
@@ -265,7 +275,8 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
   if (node.type === "VariableDeclaration") {
     let target = scope;
     if (node.kind === "var")
-      while (target.parent && target.parent.owner === target.owner) target = target.parent;
+      while (!target.varBoundary && target.parent && target.parent.owner === target.owner)
+        target = target.parent;
     for (const declaration of node.declarations)
       bind(declaration.id, target, { kind: node.kind, init: declaration.init });
   }
@@ -284,7 +295,13 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
     for (const child of Array.isArray(value) ? value : [value]) {
       if (!isNode(child)) continue;
       state.parents.set(child, node);
-      collect(state, child, scope);
+      collect(
+        state,
+        child,
+        node.type === "SwitchStatement" && key === "discriminant" ? outer : scope,
+        undefined,
+        isFunction && key === "body" && node.params.some((param) => param.type !== "Identifier"),
+      );
     }
   }
 }

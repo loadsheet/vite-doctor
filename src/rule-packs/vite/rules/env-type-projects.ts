@@ -2,6 +2,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import type ts from "typescript";
 import type { RuleContext } from "../../../core/index.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
+import { directoryEntries, parseTypeConfig } from "../../../core/internal/typescript-config.js";
 import { matchViteAlias, readStaticViteAliases, type StaticViteAlias } from "./static-aliases.js";
 
 interface TypeProject {
@@ -53,7 +54,7 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
   const directory = dirname(config);
   const reads = typeFiles(ctx);
   const { readFile, fileExists, directoryExists, realpath, entries } = reads;
-  const parsed = parseTypeConfig(ts, config, reads);
+  const parsed = parseTypeConfig(ts, config, ctx.fs);
   if (!parsed) return null;
   const options = { ...parsed.options, noEmit: true, noLib: true, allowNonTsExtensions: true };
   const vueFiles = new Map<string, string>();
@@ -152,17 +153,6 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
   };
 }
 
-function directoryEntries(ctx: RuleContext, dir: string) {
-  const files: string[] = [];
-  const directories: string[] = [];
-  for (const entry of ctx.fs.readDir(dir) ?? []) {
-    const stat = entry.isSymbolicLink() ? ctx.fs.stat(join(dir, entry.name)) : entry;
-    if (stat?.isFile()) files.push(entry.name);
-    else if (stat?.isDirectory()) directories.push(entry.name);
-  }
-  return { files, directories };
-}
-
 /** The file system reads a TypeScript host makes, answered from `ctx.fs`. */
 function typeFiles(ctx: RuleContext) {
   return {
@@ -170,58 +160,8 @@ function typeFiles(ctx: RuleContext) {
     fileExists: (file: string) => ctx.fs.stat(file)?.isFile() ?? false,
     directoryExists: (dir: string) => ctx.fs.stat(dir)?.isDirectory() ?? false,
     realpath: (file: string) => ctx.fs.realpath(file) ?? file,
-    entries: (dir: string) => directoryEntries(ctx, dir),
+    entries: (dir: string) => directoryEntries(ctx.fs, dir),
   };
-}
-
-function parseTypeConfig(
-  typescript: typeof ts,
-  config: string,
-  files: ReturnType<typeof typeFiles>,
-): ts.ParsedCommandLine | null {
-  const directory = dirname(config);
-  const { readFile } = files;
-  // `matchFiles` is TypeScript's internal directory walker; the public API does not expose it.
-  const internal = typescript as typeof ts & {
-    matchFiles(
-      path: string,
-      extensions: readonly string[],
-      excludes: readonly string[] | undefined,
-      includes: readonly string[] | undefined,
-      caseSensitive: boolean,
-      currentDirectory: string,
-      depth: number | undefined,
-      getEntries: (dir: string) => { files: string[]; directories: string[] },
-      realpath: (path: string) => string,
-    ): string[];
-  };
-  const raw = typescript.readConfigFile(config, readFile);
-  if (raw.error) return null;
-  return typescript.parseJsonConfigFileContent(
-    raw.config,
-    {
-      readDirectory: (path, extensions, excludes, includes, depth) =>
-        internal.matchFiles(
-          path,
-          extensions,
-          excludes,
-          includes,
-          true,
-          directory,
-          depth,
-          files.entries,
-          files.realpath,
-        ),
-      readFile,
-      fileExists: files.fileExists,
-      useCaseSensitiveFileNames: true,
-    },
-    directory,
-    undefined,
-    config,
-    undefined,
-    [{ extension: ".vue", isMixedContent: true, scriptKind: typescript.ScriptKind.Deferred }],
-  );
 }
 
 /** The script blocks of a Vue SFC as one TypeScript source, so its imports and types resolve. */

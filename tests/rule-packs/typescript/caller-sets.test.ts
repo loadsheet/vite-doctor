@@ -232,3 +232,149 @@ export class Graph {
 `;
   expect(await lines(noUnpassedParameter, source)).toEqual([1]);
 });
+
+test.each([
+  [
+    "a wrapped exported arrow",
+    "export const read = ((n = 0) => n) satisfies (n?: number) => number",
+    "read",
+  ],
+  [
+    "an exported namespace member",
+    "export namespace API { export function read(n = 0) { return n } __CALL__ }",
+    "API.read",
+  ],
+] as const)("keeps caller sets open for %s", async (_name, declaration, imported) => {
+  for (const [rule, local, external] of [
+    [noDeadParameterDefault, "read(1)", "read()"],
+    [noUnpassedParameter, "read()", "read(1)"],
+  ] as const) {
+    const source = declaration.includes("__CALL__")
+      ? declaration.replace("__CALL__", local)
+      : `${declaration}\n${local}`;
+    const name = imported.split(".")[0];
+    const result = await strict.run({
+      rule,
+      files: {
+        "src/index.ts": source,
+        "src/consumer.ts": `import { ${name} } from './index'; ${external.replace("read", imported)}`,
+      },
+    });
+    expect(result.diagnostics).toEqual([]);
+  }
+});
+
+test.each([
+  ["a switch discriminant", "switch (CALL) { default: const read = 2; console.log(read) }"],
+  [
+    "a parameter initializer outside the body var scope",
+    "function start(value = CALL) { var read = 2; return value + read } start(undefined)",
+  ],
+])("counts calls in %s", async (_name, source) => {
+  const declaration = "export {}; function read(n = 0) { return n }";
+  expect(
+    await lines(
+      noDeadParameterDefault,
+      `${declaration} read(1); ${source.replace("CALL", "read()")}`,
+    ),
+  ).toEqual([]);
+  expect(
+    await lines(noUnpassedParameter, `${declaration} read(); ${source.replace("CALL", "read(1)")}`),
+  ).toEqual([]);
+});
+
+test.each([
+  [
+    "an inherited explicit override",
+    {
+      "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"strict":true}}',
+      "base.json": '{"compilerOptions":{"strictNullChecks":false}}',
+    },
+  ],
+  [
+    "an extends array with separate flags",
+    {
+      "tsconfig.json": '{"extends":["./base.json","./strict.json"]}',
+      "base.json": '{"compilerOptions":{"strictNullChecks":false}}',
+      "strict.json": '{"compilerOptions":{"strict":true}}',
+    },
+  ],
+  [
+    "a strict config that excludes the source",
+    {
+      "tsconfig.json": '{"include":["tests/**/*.ts"],"compilerOptions":{"strict":true}}',
+      "tsconfig.app.json": '{"include":["src/**/*.ts"]}',
+      "tests/example.ts": "export {};",
+    },
+  ],
+  [
+    "overlapping strict and loose configs",
+    {
+      "tsconfig.json": '{"compilerOptions":{"strict":true}}',
+      "tsconfig.app.json": '{"include":["src/**/*.ts"]}',
+    },
+  ],
+])("does not trust declared types with %s", async (_name, files) => {
+  const project = createProjectFixture({ framework: "vite", files });
+  try {
+    const source = `function read(n = 0) { return n }
+export function pass(n: number) { return read(n) }
+`;
+    expect(await lines(noDeadParameterDefault, source, project)).toEqual([]);
+    expect(
+      await lines(noDeadParameterDefault, source.replace("read(n)", "read(1)"), project),
+    ).toEqual([1]);
+  } finally {
+    await project.dispose();
+  }
+});
+
+test("uses the effective options from a covering referenced config", async () => {
+  const project = createProjectFixture({
+    framework: "vite",
+    files: {
+      "tsconfig.json": '{"files":[],"references":[{"path":"./config/app.json"}]}',
+      "config/app.json": '{"extends":["./base.json","./strict.json"],"include":["../src"]}',
+      "config/base.json": '{"compilerOptions":{"strictNullChecks":true}}',
+      "config/strict.json": '{"compilerOptions":{"strict":false}}',
+    },
+  });
+  try {
+    const source = `function read(n = 0) { return n }
+export function pass(n: number) { return read(n) }
+`;
+    expect(await lines(noDeadParameterDefault, source, project)).toEqual([1]);
+  } finally {
+    await project.dispose();
+  }
+});
+
+test("only describes argument omission and preserves binding semantics in the suggestion", async () => {
+  const { diagnostics } = await strict.run({
+    rule: noUnpassedParameter,
+    files: {
+      "src/index.ts": `export {};
+function read(values = new Set<number>(), value?: number) {
+  value = 2;
+  values.add(value);
+  return values.has(value);
+}
+read();`,
+    },
+  });
+  expect(diagnostics).toHaveLength(2);
+  for (const diagnostic of diagnostics) {
+    expect(diagnostic.message).toContain("receives no argument");
+    expect(diagnostic.diagnostic.fix).toContain("once per call in the same order and scope");
+    expect(diagnostic.diagnostic.fix).toContain("keep any later writes");
+  }
+});
+
+test.each([noDeadParameterDefault, noUnpassedParameter])(
+  "the documented examples trigger only on the invalid sample ($meta.id)",
+  async (rule) => {
+    const example = rule.meta.examples?.[0];
+    expect(await lines(rule, example?.invalid ?? "")).toEqual([2]);
+    expect(await lines(rule, example?.valid ?? "")).toEqual([]);
+  },
+);

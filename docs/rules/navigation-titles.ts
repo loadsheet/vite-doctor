@@ -195,7 +195,7 @@ export const ruleNavigationTitles: Record<string, string> = {
   "typescript/boundaries/no-unvalidated-deserialization": "Deserialized values",
   "typescript/evidence/no-caller-chosen-result-type": "Caller-chosen types",
   "typescript/evidence/no-chained-type-assertions": "Chained assertions",
-  "typescript/evidence/no-dead-parameter-default": "Dead parameter defaults",
+  "typescript/evidence/no-dead-parameter-default": "Dead defaults",
   "typescript/evidence/no-known-value-widening": "Value widening",
   "typescript/evidence/no-object-parameters": "object parameters",
   "typescript/evidence/no-unpassed-parameter": "Unpassed parameters",

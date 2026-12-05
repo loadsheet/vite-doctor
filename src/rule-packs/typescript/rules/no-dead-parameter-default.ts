@@ -31,7 +31,7 @@ export const noDeadParameterDefault = createRule({
     title: "Remove a parameter default that every call overrides",
     description:
       "Report a default value on a parameter of a function whose callers Doctor can list, when every call passes a value that is not undefined.",
-    why: "A default only runs when a call passes `undefined` or nothing. If every caller passes a value, the default is dead code that reads as a supported way to call the function, and a reader or an agent keeps it alive. The function must not be exported, never be read as a value, have no spread call, and have a call that can run. An explicit `undefined`, a name that may be `undefined`, or a call that passes nothing at that position keeps the default. A declared parameter type counts as proof only when the project's tsconfig turns on `strictNullChecks`.",
+    why: "A default only runs when a call passes `undefined` or nothing. If every caller passes a value, the default is dead code that reads as a supported way to call the function, and a reader or an agent keeps it alive. The function must not be exported, never be read as a value, have no spread call, and have a call that can run. An explicit `undefined`, a name that may be `undefined`, or a call that passes nothing at that position keeps the default. A declared parameter type counts as proof only when Doctor finds a TypeScript config covering the file and all known covering configs enable `strictNullChecks`.",
     recommendedReplacement:
       "Delete the default and make the parameter required, so TypeScript checks the next caller.",
     examples: [
@@ -39,9 +39,9 @@ export const noDeadParameterDefault = createRule({
         title: "Every call passes the memo",
         language: "ts",
         invalid:
-          "function copy(value: unknown, memo = new WeakMap()) { return memo.get(value as object) }\ncopy(a, new WeakMap())\ncopy(b, new WeakMap())",
+          "export {}\nfunction copy(value: object, memo = new WeakMap<object, unknown>()) { return memo.get(value) }\ncopy({}, new WeakMap())",
         valid:
-          "function copy(value: unknown, memo: WeakMap<object, unknown>) { return memo.get(value as object) }\ncopy(a, new WeakMap())\ncopy(b, new WeakMap())",
+          "export {}\nfunction copy(value: object, memo: WeakMap<object, unknown>) { return memo.get(value) }\ncopy({}, new WeakMap())",
       },
     ],
     category: "evidence",
@@ -95,16 +95,16 @@ export const noUnpassedParameter = createRule({
     title: "Remove an option that no call passes",
     description:
       "Report an optional parameter, or one with a default, that no call of a function whose callers Doctor can list passes.",
-    why: "A parameter that no call passes always holds its default, or `undefined`. It reads as a supported option, keeps a branch alive in the body, and gives the next caller a way to misuse the function. The function must not be exported, never be read as a value, have no spread call, and have a call that can run.",
+    why: "Every call omits this argument, so the parameter is initialized from its default or starts as `undefined`. It reads as a supported option even though no caller uses it. The function must not be exported, never be read as a value, have no spread call, and have a call that can run.",
     recommendedReplacement:
-      "Remove the parameter and use its default value where the body reads it.",
+      "Remove the parameter only if you can preserve its binding semantics: evaluate its initializer once per call in the same order and scope, and keep any later writes.",
     examples: [
       {
         title: "No call passes the second argument",
         language: "ts",
         invalid:
-          "function format(value: string, upper = false) { return upper ? value.toUpperCase() : value }\nformat(a)\nformat(b)",
-        valid: "function format(value: string) { return value }\nformat(a)\nformat(b)",
+          'export {}\nfunction format(value: string, upper = false) { return upper ? value.toUpperCase() : value }\nformat("a")',
+        valid: 'export {}\nfunction format(value: string) { return value }\nformat("a")',
       },
     ],
     category: "evidence",
@@ -129,16 +129,12 @@ export const noUnpassedParameter = createRule({
               if (!set.calls.every((call) => call.arguments.length <= index)) return;
               const name =
                 parameterIdentifier(parameter)?.name ?? excerpt(ctx.file.text, parameter);
-              const fallback =
-                parameter.type === "AssignmentPattern"
-                  ? ` and always takes its default, \`${excerpt(ctx.file.text, parameter.right)}\``
-                  : " and is always undefined";
               report(
                 ctx,
                 parameter,
                 unpassedRuleId,
-                `\`${name}\` is an option no call passes: ${callsTo(set, "stops", "stop")} before it${fallback}.`,
-                `Remove \`${name}\` from \`${set.name}\` and inline its default where the body reads it.`,
+                `\`${name}\` receives no argument: ${callsTo(set, "stops", "stop")} before it.`,
+                `Remove \`${name}\` only if you can evaluate its initializer once per call in the same order and scope, and keep any later writes.`,
               );
             });
           },
