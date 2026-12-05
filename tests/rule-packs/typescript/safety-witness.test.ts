@@ -123,3 +123,60 @@ test("TS0020 leaves an assertion that is the argument of the cited check alone",
 `;
   expect(await run(source)).toHaveLength(0);
 });
+
+test("TS0020 does not match a shadowed parameter", async () => {
+  expect(
+    await run(`export function parse(value: unknown) {
+  // SAFETY: Number.isInteger above guarantees the value.
+  const n = value as number
+  if (n > 0) {
+    const value = 0
+    Number.isInteger(value)
+  }
+  return n
+}`),
+  ).toHaveLength(0);
+});
+
+test.each([
+  ["'ab'", 0],
+  ['"a b"', 1],
+])("TS0020 preserves spaces in property keys (%s)", async (key, count) => {
+  expect(
+    await run(`export function parse(row: Record<string, unknown>) {
+  // SAFETY: Number.isInteger above guarantees the value.
+  const n = row['a b'] as number
+  if (!Number.isInteger(row[${key}])) throw new Error("n")
+  return n
+}`),
+  ).toHaveLength(count);
+});
+
+test("TS0020 does not order a destructuring default before its initializer", async () => {
+  expect(
+    await run(`export function parse(value: unknown) {
+  // SAFETY: Number.isInteger above guarantees the value.
+  const { n = value as number } = Number.isInteger(value) ? {} : { n: 0 }
+  return n
+}`),
+  ).toHaveLength(0);
+});
+
+test("TS0020 does not order a switch default before a later case test", async () => {
+  expect(
+    await run(`export function parse(value: unknown) {
+  switch (true) {
+    default:
+      // SAFETY: Number.isInteger guards the value.
+      return value as number
+    case !Number.isInteger(value):
+      throw new Error("n")
+  }
+}`),
+  ).toHaveLength(0);
+});
+
+test("TS0020 does not let an incidental order word override an explicit prior witness", async () => {
+  const source = storeCast.replace("for the range check", "for the following calculation");
+  expect(await run(source)).toHaveLength(1);
+});
