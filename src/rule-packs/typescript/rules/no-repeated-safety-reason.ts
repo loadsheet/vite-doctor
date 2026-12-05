@@ -27,7 +27,7 @@ export const noRepeatedSafetyReason = createRule({
     id: ruleId,
     title: "Write a SAFETY reason for each assertion",
     description:
-      "Report a SAFETY reason that appears under more assertions of one file than the configured maximum.",
+      "Report a SAFETY reason that appears in more assertion notes per file than the configured maximum.",
     why: "A SAFETY note is a claim a reviewer can check. The same sentence under many assertions names no invariant of any of them, so it is pasted rather than written, and a reader cannot tell which assertion the invariant covers. Repetition alone is review evidence: one invariant can hold at several sites.",
     recommendedReplacement:
       "Keep the reason where it states the invariant, and rewrite the others to name the check or contract at their own site. Raise `max` when one invariant holds at each site.",

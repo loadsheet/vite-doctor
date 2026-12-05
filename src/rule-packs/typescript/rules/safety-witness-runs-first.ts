@@ -1,5 +1,6 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
+  PARENS,
   TYPE_AND_PARENS,
   isFunctionNode,
   parentOf,
@@ -36,7 +37,8 @@ function witnessNames(text: string): Set<string> {
   return new Set(mentions.map(([name]) => name));
 }
 
-function calleeName(node: Node): string | undefined {
+function calleeName(expression: Node): string | undefined {
+  const node = unwrapExpression(expression, PARENS);
   if (node.type === "Identifier") return node.name;
   if (node.type !== "MemberExpression" || node.computed || node.property.type !== "Identifier")
     return;
@@ -145,6 +147,11 @@ export const safetyWitnessRunsFirst = createRule({
     aiGeneratedCodeRisk: "high",
   },
   create(ctx) {
+    const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+    const scriptBlocks =
+      descriptor?.script && descriptor.scriptSetup
+        ? [descriptor.script, descriptor.scriptSetup]
+        : undefined;
     let bindings: Map<number, ScopeVariable> | undefined;
     const visit = (node: Assertion) => {
       const note = safetyNoteOf(ctx, node);
@@ -152,6 +159,11 @@ export const safetyWitnessRunsFirst = createRule({
       const names = witnessNames(note.text);
       if (!names.size) return;
       const scope = enclosingScope(node);
+      const blocks = scope.type === "Program" ? scriptBlocks : undefined;
+      const block = blocks?.find(
+        ({ loc }) => loc.start.offset <= node.start && node.end <= loc.end.offset,
+      );
+      if (blocks && !block) return;
       const lists = statementOrder(node, scope);
       if (!lists?.size) return;
       const index = (bindings ??= bindingIndex(ctx));
@@ -159,7 +171,11 @@ export const safetyWitnessRunsFirst = createRule({
       if (!value) return;
       const checks: { call: NodeOf<"CallExpression">; name: string }[] = [];
       walk(scope, (call) => {
-        if (call !== scope && isFunctionNode(call)) return false;
+        if (call !== scope) {
+          if (isFunctionNode(call)) return false;
+          if (block && (call.start < block.loc.start.offset || call.end > block.loc.end.offset))
+            return false;
+        }
         if (call.type !== "CallExpression") return;
         const name = calleeName(call.callee);
         if (!name || !names.has(name)) return;

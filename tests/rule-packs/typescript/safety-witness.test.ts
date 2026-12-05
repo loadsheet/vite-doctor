@@ -3,15 +3,25 @@ import { expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.js";
 import { safetyWitnessRunsFirst } from "../../../src/rule-packs/typescript/index.js";
 
-async function run(source: string) {
-  expect(parseSync("index.ts", source).errors).toEqual([]);
+async function runFixture(fixture: { framework: "vite" | "vue"; files: Record<string, string> }) {
   const result = await runProjectFixture({
-    framework: "vite",
+    ...fixture,
     rules: [safetyWitnessRunsFirst],
-    files: { "index.ts": source },
     config: { extends: [], rules: { [safetyWitnessRunsFirst.meta.id]: "warn" } },
   });
   return result.diagnostics.filter((item) => item.ruleId === safetyWitnessRunsFirst.meta.id);
+}
+
+async function run(source: string) {
+  expect(parseSync("index.ts", source).errors).toEqual([]);
+  return runFixture({
+    framework: "vite",
+    files: { "index.ts": source },
+  });
+}
+
+function runVue(first: string, second: string) {
+  return runFixture({ framework: "vue", files: { "App.vue": `${first}\n${second}` } });
 }
 
 // ViteHub packages/presets/src/babysitter/inbox/store.ts:85 at 777e8d7e.
@@ -180,3 +190,49 @@ test("TS0020 does not let an incidental order word override an explicit prior wi
   const source = storeCast.replace("for the range check", "for the following calculation");
   expect(await run(source)).toHaveLength(1);
 });
+
+test.each(["(Number.isInteger)", "((Number).isInteger)"])(
+  "TS0020 recognizes an earlier witness through parentheses (%s)",
+  async (callee) => {
+    expect(
+      await run(`export function parse(row: Record<string, unknown>) {
+  if (!${callee}(row.n)) throw new Error("n")
+  // SAFETY: Number.isInteger above guarantees the value.
+  const n = row.n as number
+  Number.isInteger(row['n'])
+  return n
+}`),
+    ).toHaveLength(0);
+  },
+);
+
+const rowDeclaration = `const row: Record<string, unknown> = { n: 1 }`;
+const rowAssertion = `// SAFETY: Number.isInteger above guarantees the value.
+const n = row.n as number`;
+const rowCheck = `if (!Number.isInteger(row['n'])) throw new Error("n")`;
+const moduleBlock = (content: string) => `<script lang="ts">\n${content}\n</script>`;
+const setupBlock = (content: string) => `<script setup lang="ts">\n${content}\n</script>`;
+
+test.each([
+  ["module to setup", moduleBlock(`${rowDeclaration}\n${rowAssertion}`), setupBlock(rowCheck)],
+  ["setup to module", setupBlock(rowAssertion), moduleBlock(`${rowDeclaration}\n${rowCheck}`)],
+])(
+  "TS0020 does not treat the other Vue script block as a later witness (%s)",
+  async (_label, first, second) => {
+    expect(await runVue(first, second)).toHaveLength(0);
+  },
+);
+
+test.each([
+  [
+    "module",
+    moduleBlock(`${rowDeclaration}\n${rowAssertion}\n${rowCheck}`),
+    setupBlock("const setup = true"),
+  ],
+  ["setup", moduleBlock(rowDeclaration), setupBlock(`${rowAssertion}\n${rowCheck}`)],
+])(
+  "TS0020 finds a later witness in the same Vue script block (%s)",
+  async (_label, first, second) => {
+    expect(await runVue(first, second)).toHaveLength(1);
+  },
+);

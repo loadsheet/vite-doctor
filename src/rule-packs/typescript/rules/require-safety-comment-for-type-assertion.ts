@@ -10,7 +10,7 @@ export const requireSafetyCommentForTypeAssertion = createRule({
     id: "typescript/strict/require-safety-comment-for-type-assertion",
     title: "Explain necessary type assertions",
     description:
-      "Require a nearby SAFETY comment for non-const TypeScript assertions, except Vue's `X as PropType<T>` prop declarations. A reason pasted verbatim into a third assertion of the same file does not count.",
+      "Require a nearby SAFETY comment for non-const TypeScript assertions, except Vue's `X as PropType<T>` prop declarations. A reason repeated in a third assertion note in the same file does not count.",
     why: "A necessary assertion depends on an invariant TypeScript cannot express. Recording that invariant lets reviewers verify the claim and detect when later changes invalidate it. A reason pasted under many assertions names no invariant of any of them.",
     recommendedReplacement:
       "Remove the assertion, or add a specific SAFETY comment immediately before the containing statement, or before the line of the ternary, `&&`, `||`, or `else` branch that holds it. Write the reason for this site instead of repeating one from another assertion.",

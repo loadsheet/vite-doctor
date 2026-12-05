@@ -94,6 +94,28 @@ test("TS0008 accepts one reason at two sites", async () => {
   expect(result.diagnostics).toHaveLength(0);
 });
 
+test("TS0008 and TS0018 count only distinct notes selected by non-const assertions", async () => {
+  const source = `${pasted}
+decode(a)
+${pasted}
+decode(b)
+${pasted}
+const literal = "tag" as const
+${pasted}
+const [a, b] = [decode(c) as A, decode(d) as B]`;
+  expect(await run(requireSafetyCommentForTypeAssertion, source)).toHaveLength(0);
+  expect(await run(noRepeatedSafetyReason, source)).toHaveLength(0);
+});
+
+test("SAFETY lookup preserves the standalone marker before a different inline marker", async () => {
+  const source = `consume(
+  // SAFETY: schema validated the payload.
+  /* SAFETY: the prefix is constant. */ prefix, value as Payload,
+);`;
+  expect(await run(requireSafetyCommentForTypeAssertion, source)).toHaveLength(0);
+  expect(await run(noNeverUnderSafety, source.replace("as Payload", "as any"))).toHaveLength(1);
+});
+
 // ViteHub packages/agent/src/invocation/finish.ts:390 at 777e8d7e.
 const finishCast = `declare function createAgentInvocationExtensions(event: unknown, providers: unknown[]): unknown
 export function run(eventBase: object, providers: unknown[]) {
@@ -131,7 +153,7 @@ test("TS0019 leaves a specific assertion under a note alone", async () => {
   ).toHaveLength(0);
 });
 
-test("TS0019 lets a switch default prove exhaustiveness", async () => {
+test("TS0019 recognizes an explicit never parameter in a switch default", async () => {
   const source = `type Shape = { kind: "a" } | { kind: "b" }
 export function area(shape: Shape) {
   switch (shape.kind) {
@@ -144,7 +166,7 @@ export function area(shape: Shape) {
       return fail(shape as never)
   }
 }
-declare function fail(value: unknown): never
+declare function fail(value: never): never
 `;
   expect(await run(noNeverUnderSafety, source)).toHaveLength(0);
 });
@@ -162,6 +184,18 @@ test("TS0019 still reports `as never` in a switch case that is not the default",
 declare function use(value: unknown): number
 `;
   expect(await run(noNeverUnderSafety, source)).toHaveLength(1);
+});
+
+test("TS0019 reports casts in a switch default without evidence of an exhaustiveness check", async () => {
+  const source = `export function check(flag: boolean, value: unknown) {
+  switch (flag) {
+    case true: return 1
+    default:
+      // SAFETY: the caller checked the input.
+      return use(value as any, value as never, flag as never)
+  }
+}`;
+  expect(await run(noNeverUnderSafety, source)).toHaveLength(3);
 });
 
 test("TS0019 accepts an argument whose resolved parameter is typed never", async () => {
@@ -190,4 +224,21 @@ export function check(input: unknown) {
 }
 `;
   expect(await run(noNeverUnderSafety, source)).toHaveLength(2);
+});
+
+test("TS0019 requires an unambiguous never parameter at the actual argument position", async () => {
+  const source = `declare function assertNever(value: never): never
+function take(first: string, second: never, third: string) {}
+declare function overloaded(value: never): never
+declare function overloaded(value: string): string
+export function check(value: unknown, pair: [string, never]) {
+  // SAFETY: all variants were handled above.
+  assertNever(value as never)
+  // SAFETY: normalizing checked the value.
+  take(...pair, value as never)
+  // SAFETY: normalizing checked the value.
+  overloaded(value as never)
+}`;
+  const found = await run(noNeverUnderSafety, source);
+  expect(found.map((item) => item.range?.line)).toEqual([9, 11]);
 });
