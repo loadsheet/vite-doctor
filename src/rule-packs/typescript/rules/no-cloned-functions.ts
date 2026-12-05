@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "pathe";
+import { dirname, join, resolve, isAbsolute, relative } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
+import type { ImportGraphEdge } from "../../../core/file-facts.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   cloneGroups,
+  exportName,
   readFunctionCandidates,
-  resolveSource,
+  resolvedSource,
   type FunctionCandidate,
 } from "./function-clones.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
@@ -47,13 +49,15 @@ export const noClonedFunctions = createRule({
       async onWorkspaceEnd() {
         const root = ctx.project.root;
         const paths = await ctx.inventory.sourcePaths();
+        const graph = await ctx.inventory.importGraph();
         const candidates = paths.flatMap((path) => {
           const text = ctx.fs.readText(path);
-          return text === undefined ? [] : readFunctionCandidates(path, root, text);
+          return text === undefined
+            ? []
+            : readFunctionCandidates(path, root, text, graph.importsOf(path));
         });
         const groups = cloneGroups(candidates);
         if (!groups.length) return;
-        const graph = await ctx.inventory.importGraph();
         const files = new Set(paths);
         const packages = new PackageIndex(ctx, files, (from) => graph.importsOf(from));
         for (const group of groups) {
@@ -73,7 +77,7 @@ function chooseOwner(
   packages: PackageIndex,
 ): FunctionCandidate {
   const rank = (candidate: FunctionCandidate) =>
-    packages.exposes(candidate) ? 2 : candidate.exported ? 1 : 0;
+    packages.publicExport(candidate) ? 2 : candidate.exportNames.length ? 1 : 0;
   return group.reduce((best, candidate) => (rank(candidate) > rank(best) ? candidate : best));
 }
 
@@ -131,24 +135,40 @@ interface PackageFacts {
   root: string;
   name?: string;
   dependencies: Set<string>;
-  entries: string[];
+  entries: Array<{ specifier: string; file: string }>;
 }
 
 interface Advice {
-  action: "import" | "move";
+  action: "import" | "move" | "reuse";
   fix: string;
   note?: string;
+}
+
+interface PublicExport {
+  specifier: string;
+  name: string;
+}
+
+function runtimeEntry(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const conditions = Object.entries(value).filter(
+    ([key]) => key !== "types" && !key.startsWith("types@"),
+  );
+  if (!conditions.some(([key]) => key === "import" || key === "default")) return;
+  const targets = new Set(conditions.map(([, target]) => runtimeEntry(target)));
+  return targets.size === 1 ? targets.values().next().value : undefined;
 }
 
 /** The owning package of a file, what it depends on, and the source files its entries are. */
 class PackageIndex {
   private readonly byDirectory = new Map<string, PackageFacts | undefined>();
-  private readonly exposure = new Map<FunctionCandidate, boolean>();
+  private readonly exposure = new Map<FunctionCandidate, PublicExport | undefined>();
 
   constructor(
     private readonly ctx: RuleContext,
     private readonly sources: ReadonlySet<string>,
-    private readonly importsOf: (file: string) => readonly { kind: string; to?: string }[],
+    private readonly importsOf: (file: string) => readonly ImportGraphEdge[],
   ) {}
 
   packageOf(file: string): PackageFacts | undefined {
@@ -184,89 +204,106 @@ class PackageIndex {
         for (const dependency of Object.keys(value)) dependencies.add(dependency);
       }
     }
-    const entries: string[] = [];
-    const visit = (value: unknown): void => {
-      if (typeof value === "string") entries.push(...this.entrySources(root, value));
-      else if (value && typeof value === "object") Object.values(value).forEach(visit);
+    const entries: PackageFacts["entries"] = [];
+    const add = (subpath: string, target: string | undefined) => {
+      if (!name || !target || subpath.includes("*") || target.includes("*") || isAbsolute(target))
+        return;
+      const file = resolve(root, target);
+      if (relative(root, file).startsWith("../") || !this.sources.has(file)) return;
+      entries.push({ specifier: subpath === "." ? name : `${name}/${subpath.slice(2)}`, file });
     };
-    visit(read("exports"));
-    visit(read("main"));
-    visit(read("module"));
-    return { root, name, dependencies, entries: [...new Set(entries)] };
+    const exports = read("exports");
+    if (exports !== undefined) {
+      const keys = exports && typeof exports === "object" ? Object.keys(exports) : [];
+      if (keys.some((key) => key.startsWith("."))) {
+        if (keys.every((key) => key === "." || key.startsWith("./"))) {
+          for (const key of [".", ...keys.filter((key) => key !== ".")]) {
+            const target = runtimeEntry(Reflect.get(exports as object, key));
+            if (target?.startsWith("./")) add(key, target);
+          }
+        }
+      } else {
+        const target = runtimeEntry(exports);
+        if (target?.startsWith("./")) add(".", target);
+      }
+    } else {
+      const main = read("main");
+      const module = read("module");
+      if (typeof main === "string" && (module === undefined || module === main)) add(".", main);
+    }
+    return { root, name, dependencies, entries };
   }
 
-  // Builds usually live in `dist`, so an entry also counts as the source file that builds it.
-  private entrySources(root: string, target: string): string[] {
-    if (!target.startsWith(".")) return [];
-    const path = resolve(root, target);
-    const stem = path.replace(/\.[cm]?[jt]sx?$/, "");
-    const mapped = stem
-      .replace(`${root}/dist/`, `${root}/src/`)
-      .replace(`${root}/dist`, `${root}/src`);
-    return [path, stem, mapped].flatMap((base) =>
-      [
-        base,
-        ...["ts", "mts", "tsx", "js", "mjs"].map((extension) => `${base}.${extension}`),
-      ].filter((candidate) => this.sources.has(candidate)),
-    );
-  }
-
-  /** Whether a package entry exports the function, directly or through one re-export. */
-  exposes(candidate: FunctionCandidate): boolean {
-    const cached = this.exposure.get(candidate);
-    if (cached !== undefined) return cached;
+  publicExport(candidate: FunctionCandidate): PublicExport | undefined {
+    if (this.exposure.has(candidate)) return this.exposure.get(candidate);
     const entries = this.packageOf(candidate.file)?.entries ?? [];
-    const exposed =
-      (candidate.exported && entries.includes(candidate.file)) ||
-      entries.some((entry) => this.reExports(entry, candidate));
+    let exposed: PublicExport | undefined;
+    for (const { specifier, file } of entries) {
+      const name =
+        file === candidate.file ? candidate.exportNames[0] : this.reExportName(file, candidate);
+      if (name !== undefined) {
+        exposed = { specifier, name };
+        break;
+      }
+    }
     this.exposure.set(candidate, exposed);
     return exposed;
   }
 
-  private reExports(entry: string, candidate: FunctionCandidate): boolean {
+  private reExportName(entry: string, candidate: FunctionCandidate): string | undefined {
+    if (!candidate.exportNames.length) return;
+    const imports = this.importsOf(entry);
     if (
-      !this.importsOf(entry).some((edge) => edge.kind === "re-export" && edge.to === candidate.file)
+      !imports.some(
+        (edge) => edge.kind === "re-export" && !edge.typeOnly && edge.to === candidate.file,
+      )
     )
-      return false;
+      return;
     const text = this.ctx.fs.readText(entry);
-    if (text === undefined) return false;
+    if (text === undefined) return;
     const scope = analyzeScript(text, scopeDialect(entry, true));
-    if (!scope) return false;
-    return scope.ast.body.some((statement) => {
-      if (statement.type === "ExportAllDeclaration") {
-        return (
-          !statement.exported &&
-          this.resolves(entry, statement.source.value, candidate.file) &&
-          candidate.exported
-        );
+    if (!scope) return;
+    for (const statement of scope.ast.body) {
+      if (
+        statement.type === "ExportAllDeclaration" &&
+        !statement.exported &&
+        statement.exportKind !== "type" &&
+        scope.ast.body.length === 1
+      ) {
+        if (resolvedSource(imports, "re-export", statement.source.value) === candidate.file)
+          return candidate.exportNames.find((name) => name !== "default");
       }
-      if (statement.type !== "ExportNamedDeclaration" || !statement.source) return false;
-      return (
-        this.resolves(entry, statement.source.value, candidate.file) &&
-        statement.specifiers.some(
-          (specifier) =>
-            specifier.local.type === "Identifier" && specifier.local.name === candidate.name,
+      if (
+        statement.type !== "ExportNamedDeclaration" ||
+        !statement.source ||
+        statement.exportKind === "type"
+      )
+        continue;
+      if (resolvedSource(imports, "re-export", statement.source.value) !== candidate.file) continue;
+      for (const specifier of statement.specifiers) {
+        if (
+          specifier.exportKind !== "type" &&
+          candidate.exportNames.includes(exportName(specifier.local))
         )
-      );
-    });
-  }
-
-  private resolves(entry: string, source: string, file: string): boolean {
-    return (
-      source.startsWith(".") &&
-      resolveSource(source, entry) === file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "")
-    );
+          return exportName(specifier.exported);
+      }
+    }
   }
 
   advice(copy: FunctionCandidate, owner: FunctionCandidate): Advice {
+    if (copy.file === owner.file) {
+      return { action: "reuse", fix: `Delete this copy and reuse \`${owner.name}\` in this file.` };
+    }
     const from = this.packageOf(copy.file);
     const to = this.packageOf(owner.file);
     if (from?.root === to?.root) {
+      const name = owner.exportNames.at(0);
       return {
         action: "import",
-        fix: owner.exported
-          ? `Delete this copy and import \`${owner.name}\` from ${owner.relativePath}, which is in the same package.`
-          : `Export \`${owner.name}\` from ${owner.relativePath}, delete this copy, and import \`${owner.name}\` from there. Both files are in the same package.`,
+        fix:
+          name !== undefined
+            ? `Delete this copy and ${importAdvice(name)} from ${owner.relativePath}, which is in the same package.`
+            : `Export \`${owner.name}\` from ${owner.relativePath}, delete this copy, and import \`${owner.name}\` from there. Both files are in the same package.`,
       };
     }
     const move = (note: string): Advice => ({
@@ -278,15 +315,15 @@ class PackageIndex {
       return move(
         `The package of ${copy.relativePath} does not declare ${to?.name ?? "the owner's package"} as a dependency.`,
       );
-    if (!this.exposes(owner))
-      return move(`${to.name} does not export \`${owner.name}\` from a package entry.`);
+    const exposed = this.publicExport(owner);
+    if (!exposed) return move(`${to.name} does not export \`${owner.name}\` from a package entry.`);
     if (!this.sameRuntime(from.root, to.root))
       return move(
         `${to.name} and the package of ${copy.relativePath} do not run in one proven runtime.`,
       );
     return {
       action: "import",
-      fix: `Delete this copy and import \`${owner.name}\` from "${to.name}", which exports it from an entry this package already depends on.`,
+      fix: `Delete this copy and ${importAdvice(exposed.name)} from "${exposed.specifier}", an entry of a package this package already depends on.`,
     };
   }
 
@@ -302,4 +339,8 @@ class PackageIndex {
       JSON.stringify([item.framework, [...(item.declaredRuntimes ?? [])].sort()]);
     return key(left) === key(right);
   }
+}
+
+function importAdvice(name: string): string {
+  return name === "default" ? "use the default import" : `import \`${name}\``;
 }

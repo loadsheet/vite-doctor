@@ -144,6 +144,110 @@ describe("cloned functions", () => {
     expect(found).toEqual([]);
   });
 
+  test("distinguishes template literals with different segment text", async () => {
+    const helper =
+      "export function label(value: string) { const result = value.trim(); return `left=${result}`; }";
+    expect(
+      await run({ "src/a.ts": helper, "src/b.ts": helper.replace("left=", "right=") }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    "export const copy: (value: TYPE) => TYPE = (value) => { const result = value; return result ?? value; };",
+    "export function copy(value: TYPE): TYPE; export function copy(value: any) { const result = value; return result ?? value; }",
+  ])("skips competing signatures outside the function node", async (helper) => {
+    expect(
+      await run({
+        "src/a.ts": helper.replaceAll("TYPE", "string"),
+        "src/b.ts": helper.replaceAll("TYPE", "number"),
+      }),
+    ).toEqual([]);
+  });
+
+  test("compares imports by their graph targets rather than path stems", async () => {
+    const helper =
+      'import { suffix } from "SOURCE"; export function label(value: string) { return value.trim() + suffix.trim(); }';
+    const files = {
+      "src/config.ts": 'export const suffix = "file";',
+      "src/config/index.ts": 'export const suffix = "index";',
+      "src/a.ts": helper.replace("SOURCE", "./config.js"),
+    };
+    expect(
+      await run({ ...files, "src/b.ts": helper.replace("SOURCE", "./config/index.js") }),
+    ).toEqual([]);
+    expect(
+      await run({ ...files, "src/sub/b.ts": helper.replace("SOURCE", "../config.js") }),
+    ).toHaveLength(1);
+  });
+
+  test("does not equate unresolved package-local imports by spelling", async () => {
+    const helper =
+      'import { suffix } from "#suffix"; export function label(value: string) { return value.trim() + suffix.trim(); }';
+    expect(
+      await run({
+        ...monorepo,
+        "packages/internal/src/label.ts": helper,
+        "packages/agent/src/label.ts": helper,
+      }),
+    ).toEqual([]);
+  });
+
+  test("keeps import.meta bound to the declaring file", async () => {
+    const helper =
+      "export function location() { return new URL('./data.json', import.meta.url).href; }";
+    expect(await run({ "src/a/a.ts": helper, "src/b/b.ts": helper })).toEqual([]);
+  });
+
+  test("uses the public subpath and aliased name of the runtime export", async () => {
+    const found = await run({
+      ...monorepo,
+      "packages/internal/package.json": JSON.stringify({
+        name: "@acme/internal",
+        exports: { "./helpers": { types: "./index.d.ts", import: "./src/index.ts" } },
+      }),
+      "packages/internal/src/index.ts": 'export { isRecord as publicKeep } from "./object.js";',
+      "packages/agent/src/git.ts": isRecord.replace("isRecord", "isGitRecord"),
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0].suggestion).toContain('import `publicKeep` from "@acme/internal/helpers"');
+  });
+
+  test.each([
+    'export type { isRecord } from "./object.js";',
+    'export { type isRecord } from "./object.js";',
+    'export { isRecord } from "./object/index.js"; export { other } from "./object.js";',
+  ])("does not recommend a barrel without the kept value", async (barrel) => {
+    const found = await run({
+      ...monorepo,
+      "packages/internal/src/index.ts": barrel,
+      "packages/internal/src/object.ts": isRecord + "\nexport const other = 1;",
+      "packages/internal/src/object/index.ts": "export const isRecord = 1;",
+      "packages/z-agent/package.json": monorepo["packages/agent/package.json"].replace(
+        "@acme/agent",
+        "@acme/z-agent",
+      ),
+      "packages/z-agent/src/git.ts": isRecord.replace("isRecord", "isGitRecord"),
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0].data).toMatchObject({ action: "move" });
+  });
+
+  test("recommends a default import when the kept export is default", async () => {
+    const found = await run({
+      "src/a.ts": isRecord.replace("export function", "export default function"),
+      "src/b.ts": isRecord.replace("isRecord", "isGitRecord"),
+    });
+    expect(found[0].suggestion).toContain("default import from src/a.ts");
+  });
+
+  test("reuses the kept local binding without a self-import", async () => {
+    const found = await run({
+      "src/a.ts": `${isRecord}\n${isRecord.replace("isRecord", "isGitRecord")}`,
+    });
+    expect(found[0].data).toMatchObject({ action: "reuse" });
+    expect(found[0].suggestion).toContain("reuse `isRecord` in this file");
+  });
+
   test("is in no preset", () => {
     expect(typescriptRulePack.presets.recommended).not.toContain(ruleId);
     expect(typescriptRulePack.presets.strict).not.toContain(ruleId);
