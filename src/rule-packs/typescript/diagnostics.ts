@@ -20,6 +20,8 @@ export const typescriptDiagnosticEntries = [
   { code: "TS0015", ruleId: "typescript/boundaries/no-inherited-key-lookup" },
   { code: "TS0016", ruleId: "typescript/boundaries/no-cross-realm-builtin-instanceof" },
   { code: "TS0017", ruleId: "typescript/strict/no-comments" },
+  { code: "TS0025", ruleId: "typescript/evidence/no-dead-parameter-default" },
+  { code: "TS0026", ruleId: "typescript/evidence/no-unpassed-parameter" },
 ] as const;
 
 const typescriptDiagnosticRegistry = defineDoctorDiagnostics(typescriptDiagnosticEntries);
