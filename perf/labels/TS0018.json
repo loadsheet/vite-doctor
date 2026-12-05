@@ -1,0 +1,41 @@
+{
+  "code": "TS0018",
+  "rule": "typescript/strict/no-repeated-safety-reason",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/index.ts",
+      "line": 730,
+      "note": "one reason pasted 96 times; lines 726 and 730 are the first two"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/invocation/finish-delivery.ts",
+      "line": 141,
+      "note": "the same Agent definition reason at lines 89 and 141, each over a different assertion"
+    },
+    {
+      "corpus": "vitehub-before",
+      "file": "packages/agent/src/channels/message-delivery.ts",
+      "line": 146,
+      "note": "the async-iterable guard reason at lines 144 and 146, one repeated note over the same stream"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/agent-error.ts",
+      "note": "one SAFETY note in the file"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "docs/modules/vitehub-docs/capability-references.ts",
+      "note": "one SAFETY note in the file"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/typescript/rules/no-chained-type-assertions.ts",
+      "note": "one SAFETY note in the file"
+    }
+  ]
+}

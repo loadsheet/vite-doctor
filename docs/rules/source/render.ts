@@ -9,6 +9,9 @@ import type { DiagnosticDocument, RuleDocument, RuleExample, RuleUsefulLink } fr
 const noCommentsSetup =
   'This opt-in rule is in no preset, `strict` included. Turn it on with `"rules": { "typescript/strict/no-comments": "warn" }` in `doctor.config.json`. See the [TypeScript guide](/typescript#delete-comments-no-tool-reads) for what it keeps, its options, how to adopt it with `--since`, and how `--unsafe-fix` deletes comments once you have classified them.';
 
+const noRepeatedSafetyReasonSetup =
+  'This opt-in rule is in no preset, `strict` included. Turn it on with `"rules": { "typescript/strict/no-repeated-safety-reason": "warn" }` in `doctor.config.json`, or pass `["warn", { "max": 3 }]` to allow a reason up to three times per file. See the [TypeScript guide](/typescript#write-a-safety-reason-for-each-assertion).';
+
 export function renderDiagnosticPage(diagnostic: DiagnosticDocument) {
   const lines = [
     "---",
@@ -67,6 +70,8 @@ export function renderDiagnosticPage(diagnostic: DiagnosticDocument) {
   } else if (diagnostic.rulePath && diagnostic.framework) {
     lines.push("## Verify the fix", "");
     if (diagnostic.ruleId === "typescript/strict/no-comments") lines.push(noCommentsSetup, "");
+    if (diagnostic.ruleId === "typescript/strict/no-repeated-safety-reason")
+      lines.push(noRepeatedSafetyReasonSetup, "");
     lines.push(
       ...renderRuleInstructions(
         { id: diagnostic.ruleId, framework: diagnostic.framework },
@@ -121,6 +126,8 @@ export function renderRulePage(rule: RuleDocument) {
       "",
     );
   if (rule.id === "typescript/strict/no-comments") lines.push(noCommentsSetup, "");
+  if (rule.id === "typescript/strict/no-repeated-safety-reason")
+    lines.push(noRepeatedSafetyReasonSetup, "");
   lines.push("## Run this rule", "", ...renderRuleInstructions(rule));
   if (rule.why) lines.push("## Why it matters", "", escapeMarkdownText(rule.why), "");
   if (rule.recommendedReplacement) {

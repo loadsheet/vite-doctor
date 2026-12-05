@@ -1,0 +1,48 @@
+{
+  "code": "TS0019",
+  "rule": "typescript/evidence/no-never-under-safety",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/invocation/finish.ts",
+      "line": 390,
+      "note": "eventBase as never under the pasted Agent definition reason"
+    },
+    {
+      "corpus": "vitehub-before",
+      "file": "packages/agent/src/invocation/finish.ts",
+      "line": 390,
+      "note": "the same cast before the plan pin"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/vite-hub/src/nuxt.ts",
+      "line": 329,
+      "note": "{} as never as the Rollup plugin context; no invariant about the value is stated"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/sandbox/src/task/vite.ts",
+      "line": 205,
+      "note": "module as never passed to a Vite call; the note says Vite returned the value, which is a claim about its type"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/agent-output.ts",
+      "line": 93,
+      "note": "an assertion to Record<string, unknown> under a SAFETY note is a specific type"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/core/ast.ts",
+      "note": "as never with no SAFETY note; TS0008 owns the missing note"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/nitro/rules/require-absolute-generated-paths.ts",
+      "note": "a comment about a never-typed handler that is not a SAFETY note"
+    }
+  ]
+}

@@ -1,11 +1,12 @@
 import type { RuleContext } from "../../../core/index.js";
 import { createTypeAliasResolver } from "./type-aliases.js";
-import { scriptComments, type ScriptComment } from "./shared.js";
+import { isConstAssertion, isTypeAssertion, scriptComments, type ScriptComment } from "./shared.js";
 import {
   importedName,
   isNode,
   isNodeOf,
   parentOf,
+  walk,
   type Node,
   type NodeOf,
 } from "../../../core/ast.js";
@@ -42,10 +43,18 @@ function isLoopBody(parent: Node | undefined, node: Node): boolean {
 }
 
 export function hasSafetyComment(ctx: RuleContext, node: Node): boolean {
-  const source = ctx.file.text;
-  const comments = scriptComments(ctx);
+  return findSafetyMarker(ctx.file.text, scriptComments(ctx), node) !== undefined;
+}
+
+/** The SAFETY note `hasSafetyComment` accepts for an assertion, if any. */
+export function safetyNoteOf(ctx: RuleContext, node: Node): SafetyNote | undefined {
+  const start = findSafetyMarker(ctx.file.text, scriptComments(ctx), node);
+  return start && safetyNotes(ctx).get(start);
+}
+
+function findSafetyMarker(source: string, comments: ScriptComment[], node: Node) {
   return (
-    hasSafetyCommentBeforeOwner(source, comments, node) ||
+    hasSafetyCommentBeforeOwner(source, comments, node) ??
     hasSafetyCommentAboveLine(source, comments, node)
   );
 }
@@ -54,14 +63,15 @@ function hasSafetyCommentBeforeOwner(
   source: string,
   comments: ScriptComment[],
   node: Node,
-): boolean {
+): ScriptComment | undefined {
   let current: Node | undefined = node;
   while (current && current.type !== "Program") {
     const parent: Node | undefined = parentOf(current);
     const gap = continuesBranch(current, parent) ? branchToken : plainGap;
-    if (hasSafetyCommentBefore(source, comments, current.start, gap)) return true;
-    if (isLoopBody(parent, current)) return false;
-    if (parent?.type === "IfStatement" && parent.alternate === current) return false;
+    const note = hasSafetyCommentBefore(source, comments, current.start, gap);
+    if (note) return note;
+    if (isLoopBody(parent, current)) return undefined;
+    if (parent?.type === "IfStatement" && parent.alternate === current) return undefined;
     if (commentOwners.has(current.type)) {
       const exported = parent?.type === "ExportNamedDeclaration" && parent.declaration === current;
       const loopInitializer =
@@ -70,38 +80,43 @@ function hasSafetyCommentBeforeOwner(
           ((parent?.type === "ForOfStatement" || parent?.type === "ForInStatement") &&
             parent.left === current));
       const ifBody = parent?.type === "IfStatement" && parent.consequent === current;
-      if (!exported && !loopInitializer && !ifBody) return false;
+      if (!exported && !loopInitializer && !ifBody) return undefined;
     }
     current = parent;
   }
-  return false;
+  return undefined;
 }
 
 // A comment on its own line covers the next line, unless an unrelated statement starts
 // on that line before the assertion or the assertion sits in a loop body or `else` branch.
-function hasSafetyCommentAboveLine(source: string, comments: ScriptComment[], node: Node): boolean {
+function hasSafetyCommentAboveLine(
+  source: string,
+  comments: ScriptComment[],
+  node: Node,
+): ScriptComment | undefined {
   const lineStart = source.lastIndexOf("\n", node.start - 1) + 1;
   // The pattern matches the empty string, so `exec` never returns null.
   const lineCode =
     lineStart + /^[ \t]*(?:;[ \t]*)?/.exec(source.slice(lineStart, node.start))![0].length;
-  if (!hasSafetyCommentBefore(source, comments, lineCode, plainGap, true)) return false;
+  const note = hasSafetyCommentBefore(source, comments, lineCode, plainGap, true);
+  if (!note) return undefined;
   let current = node;
   while (current.start > lineCode) {
     const parent = parentOf(current);
-    if (!parent) return false;
-    if (isLoopBody(parent, current)) return false;
-    if (parent.type === "IfStatement" && parent.alternate === current) return false;
+    if (!parent) return undefined;
+    if (isLoopBody(parent, current)) return undefined;
+    if (parent.type === "IfStatement" && parent.alternate === current) return undefined;
     const children: unknown[] = [Reflect.get(parent, "body"), Reflect.get(parent, "consequent")];
     for (const statements of children) {
       if (!Array.isArray(statements)) continue;
       for (const statement of statements) {
         if (statement === current) break;
-        if (isNode(statement) && statement.start >= lineCode) return false;
+        if (isNode(statement) && statement.start >= lineCode) return undefined;
       }
     }
     current = parent;
   }
-  return true;
+  return note;
 }
 
 function continuesBranch(node: Node, parent: Node | undefined): boolean {
@@ -119,7 +134,7 @@ function hasSafetyCommentBefore(
   start: number,
   firstGap: RegExp,
   standalone = false,
-): boolean {
+): ScriptComment | undefined {
   let before = start;
   let low = 0;
   let high = comments.length;
@@ -133,20 +148,20 @@ function hasSafetyCommentBefore(
   for (let index = low - 1; index >= 0; index--) {
     const comment = comments[index];
     const gap = source.slice(comment.end, before);
-    if (!gapPattern.test(gap)) return false;
+    if (!gapPattern.test(gap)) return undefined;
     // The branch token can occupy its own line, but neither side may contain a blank line.
     const gaps = gapPattern === branchToken ? gap.split(/;|\?\?|\?|:|&&|\|\||else\b/) : [gap];
-    if (gaps.some(hasBlankLine)) return false;
+    if (gaps.some(hasBlankLine)) return undefined;
     if (standalone) {
       const lineStart = source.lastIndexOf("\n", comment.start - 1) + 1;
-      if (!/^\s*$/.test(source.slice(lineStart, comment.start))) return false;
+      if (!/^\s*$/.test(source.slice(lineStart, comment.start))) return undefined;
     }
     value = `${commentText(comment)}\n${value}`;
-    if (safetyNote.test(value)) return true;
+    if (safetyNote.test(value)) return comment;
     before = comment.start;
     gapPattern = /^\s*$/;
   }
-  return false;
+  return undefined;
 }
 
 const safetyNote = /(?:^|[^\p{L}\p{N}_])(SAFETY)\s*:(?=\s*\S)/du;
@@ -160,35 +175,97 @@ function hasBlankLine(gap: string): boolean {
   return (gap.match(/\r\n|\r|\n/g)?.length ?? 0) > 1;
 }
 
-/**
- * Every comment that `hasSafetyComment` could read as the SAFETY note of an assertion: in each
- * run of comments with no code or blank line between them, the last comment that starts a
- * SAFETY note and the comments after it.
- */
-export function safetyNoteComments(source: string, comments: ScriptComment[]): Set<ScriptComment> {
-  const notes = new Set<ScriptComment>();
+/** The use of one SAFETY reason in a file from which TS0008 stops accepting it as a reason. */
+export const pastedReasonUses = 2;
+
+export interface SafetyNote {
+  /** The comment that holds `SAFETY:` and the comments that continue it. */
+  comments: ScriptComment[];
+  /** The text after `SAFETY:`, lowercased with whitespace and trailing dots collapsed. */
+  reason: string;
+  /** How many notes with the same reason come before this one in the file. */
+  earlierUses: number;
+}
+
+const notesByProgram = new WeakMap<object, Map<ScriptComment, SafetyNote>>();
+
+/** Distinct notes selected by qualifying assertions, in comment order. */
+export function safetyNotes(ctx: RuleContext): Map<ScriptComment, SafetyNote> {
+  const program = ctx.file.scriptAst;
+  const comments = scriptComments(ctx);
+  const notes = new Map<ScriptComment, SafetyNote>();
+  if (!program || !comments.length) return notes;
+  const cached = notesByProgram.get(program);
+  if (cached) return cached;
+  const candidates = collectSafetyNotes(ctx.file.text, comments);
+  const selected = new Set<ScriptComment>();
+  if (candidates.size) {
+    walk(program, (node) => {
+      if (!isTypeAssertion(node) || isConstAssertion(node) || isVuePropTypeAssertion(ctx, node))
+        return;
+      const marker = findSafetyMarker(ctx.file.text, comments, node);
+      if (marker) selected.add(marker);
+    });
+  }
+  const uses = new Map<string, number>();
+  for (const [marker, note] of candidates) {
+    if (!selected.has(marker)) continue;
+    const earlierUses = uses.get(note.reason) ?? 0;
+    notes.set(marker, { ...note, earlierUses });
+    uses.set(note.reason, earlierUses + 1);
+  }
+  notesByProgram.set(program, notes);
+  return notes;
+}
+
+function collectSafetyNotes(
+  source: string,
+  comments: ScriptComment[],
+): Map<ScriptComment, Omit<SafetyNote, "earlierUses">> {
+  const notes = new Map<ScriptComment, Omit<SafetyNote, "earlierUses">>();
   let runStart = 0;
   for (let index = 1; index <= comments.length; index++) {
     const gap =
       index < comments.length && source.slice(comments[index - 1].end, comments[index].start);
     if (gap !== false && /^\s*$/.test(gap) && !hasBlankLine(gap)) continue;
     const texts = comments.slice(runStart, index).map(commentText);
-    let marker = -1;
-    for (const match of texts.join("\n").matchAll(safetyMarkers)) {
-      // The `d` flag sets `indices`, and group 1 is not optional.
-      marker = match.indices![1]![0];
-    }
-    if (marker >= 0) {
-      let first = runStart;
-      while (marker >= texts[first - runStart].length) {
-        marker -= texts[first - runStart].length + 1;
+    const joined = texts.join("\n");
+    const markers = new Map<number, number>();
+    let first = runStart;
+    let offset = 0;
+    for (const match of joined.matchAll(safetyMarkers)) {
+      const marker = match.indices![1]![0];
+      while (marker >= offset + texts[first - runStart].length) {
+        offset += texts[first - runStart].length + 1;
         first++;
       }
-      for (; first < index; first++) notes.add(comments[first]);
+      markers.set(first, match.index + match[0].length - offset);
+    }
+    const starts = [...markers.keys(), index];
+    for (let noteIndex = 0; noteIndex < starts.length - 1; noteIndex++) {
+      const start = starts[noteIndex];
+      const end = starts[noteIndex + 1];
+      const reason = [
+        texts[start - runStart].slice(markers.get(start)),
+        ...texts.slice(start + 1 - runStart, end - runStart),
+      ]
+        .join("\n")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[.\s]+$/, "")
+        .toLowerCase();
+      notes.set(comments[start], { comments: comments.slice(start, end), reason });
     }
     runStart = index;
   }
   return notes;
+}
+
+/** Every comment that `hasSafetyComment` could read as the SAFETY note of an assertion. */
+export function safetyNoteComments(source: string, comments: ScriptComment[]): Set<ScriptComment> {
+  return new Set(
+    [...collectSafetyNotes(source, comments).values()].flatMap((note) => note.comments),
+  );
 }
 
 export function isVuePropTypeAssertion(

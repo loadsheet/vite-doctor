@@ -165,6 +165,14 @@ test.each([
     "function hasByteBrand(input: unknown) { return Object.prototype.toString.call(input) === '[object Uint8Array]' } export const f = (value: unknown) => value instanceof Uint8Array || hasByteBrand(value)",
   ],
   [
+    "same-file overloaded brand helper in a disjunct",
+    `function hasByteBrand(input: unknown): input is Uint8Array;
+     function hasByteBrand(input: unknown): input is Uint8Array {
+       return Object.prototype.toString.call(input) === '[object Uint8Array]';
+     }
+     export const f = (value: unknown) => value instanceof Uint8Array || hasByteBrand(value);`,
+  ],
+  [
     "same-file brand helper after a fast path",
     "const hasByteBrand = (input: unknown) => Object.prototype.toString.call(input) === '[object Uint8Array]'; export function f(value: unknown): value is Uint8Array { if (value instanceof Uint8Array) return true; return hasByteBrand(value) }",
   ],
