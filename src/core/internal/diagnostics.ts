@@ -13,7 +13,12 @@ import { unresolvedRuntimeInventory } from "./runtime-packages.js";
 import type { GraphSummary } from "./cache-store.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 import { defaultConfigDiagnosticMetadata } from "../diagnostic-metadata.js";
-import { pruneBaselineEntries, type BaselineEntry, type StaleBaseline } from "./baseline.js";
+import {
+  pruneBaselineEntries,
+  staleBaselineRecovery,
+  type BaselineEntry,
+  type StaleBaseline,
+} from "./baseline.js";
 import {
   applyDiagnosticPolicy,
   settleDiagnosticIdentity,
@@ -29,12 +34,13 @@ import {
 import {
   analyzesTestFiles,
   fileRuleConfig,
+  ruleInScope,
   topLevelRuleConfig,
   type ScanSession,
 } from "./scan-session.js";
 import { GitChangeUnavailableError, type ScanFileEntry } from "./source-inventory.js";
 import { scoreDiagnostics } from "./scoring.js";
-import { VERSION, isRecord, sha256, shellArgument, readFileSyncIfExists } from "./utils.js";
+import { VERSION, isRecord, sha256, readFileSyncIfExists } from "./utils.js";
 import { allDiagnosticCodesByRuleId, allDiagnostics } from "../diagnostic-code-map.js";
 import { codeForRuleId, diagnosticForCode } from "../diagnostics.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
@@ -110,7 +116,7 @@ function reportStaleBaseline(session: ScanSession, baseline: StaleBaseline): voi
     category: "baseline",
     file: baseline.file,
     why: `Baseline "${path}"${baseline.doctorVersion ? ` (Doctor ${baseline.doctorVersion})` : ""} ${writer}, but this Doctor uses fingerprint scheme ${FINGERPRINT_SCHEME}. Recorded findings whose fingerprints changed are reported as new by --new-only.`,
-    suggestion: `Regenerate the baseline with a full Doctor Run, without --changed, --since, or --rules: vite-doctor . --baseline ${shellArgument(path)} --update-baseline. Then commit the updated baseline.`,
+    suggestion: `${staleBaselineRecovery(path)} Then commit the updated baseline.`,
     confidence: "proven",
     analysisPhase: "manifest",
   });
@@ -132,7 +138,7 @@ function isCompleteRun(session: ScanSession): boolean {
 // A missing fingerprint only proves resolution when a full run covered the recorded file,
 // or proved that the file or required syntax is gone. For Rules that execute or report across
 // files, the baseline location alone does not identify the inputs needed to reproduce the finding,
-// so only `projectScoped` callers, which accept a complete run as that proof, count their entries.
+// so only count their entries when the run has no known gaps in project coverage.
 function resolvedBaselineEntries(
   session: ScanSession,
   entries: BaselineEntry[],
@@ -142,6 +148,12 @@ function resolvedBaselineEntries(
   const { root } = session;
   const reported = new Set(emittedDiagnostics.map((diagnostic) => diagnostic.fingerprint));
   const coverage = ruleCoverage(session);
+  const coversProjectInputs =
+    projectScoped &&
+    session.config.include === undefined &&
+    !session.config.exclude?.length &&
+    !session.hasGitIgnoredSources &&
+    !session.project.evidenceGaps?.length;
   const rules = new Map(session.enabledRules.map((rule) => [rule.meta.id, rule] as const));
   return entries.filter((entry): entry is Required<BaselineEntry> => {
     const { fingerprint, ruleId, file } = entry;
@@ -149,10 +161,10 @@ function resolvedBaselineEntries(
     const rule = rules.get(ruleId);
     if (!rule || coverage.partial.has(ruleId) || !topLevelRuleConfig(session, ruleId).enabled)
       return false;
-    const crossFile =
-      (rule.meta.execution ?? "file") !== "file" || rule.meta.reportScope === "project";
-    if (crossFile && !projectScoped) return false;
+    const executesOnFile = (rule.meta.execution ?? "file") === "file";
+    const crossFile = !executesOnFile || rule.meta.reportScope === "project";
     const path = resolve(root, file);
+    if (crossFile && (!coversProjectInputs || !ruleInScope(session, ruleId, path))) return false;
     if (
       coverage.unproven.has(relative(root, path)) ||
       !fileRuleConfig(session, ruleId, path).enabled
@@ -160,7 +172,7 @@ function resolvedBaselineEntries(
       return false;
     const handle = session.handlesByPath.get(path);
     if (handle && isTestFileHandle(handle) && !analyzesTestFiles(rule)) return false;
-    if (crossFile) return true;
+    if (!executesOnFile) return true;
     return handle ? hasRuleSourceCoverage(rule, handle) : !existsSync(path);
   });
 }

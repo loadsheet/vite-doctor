@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "pathe";
@@ -107,6 +108,47 @@ test("a prune that resolves nothing leaves the file byte-identical", async () =>
   expect(result.summary.baseline).toEqual({ recorded: 2, resolved: 0, added: 0 });
 });
 
+test.each([{ exclude: ["src/proj.ts"] }, { include: ["src/other.ts"] }])(
+  "prune preserves a project-scoped finding when its input is skipped by %j",
+  async (config) => {
+    const { run, baseline } = project(["src/proj.ts", "src/other.ts"]);
+    await run({ updateBaseline: true });
+    const recorded = baseline();
+
+    const result = await run({ pruneBaseline: true, config });
+
+    expect(result.summary.baseline).toEqual({ recorded: 1, resolved: 0, added: 0 });
+    expect(baseline()).toBe(recorded);
+    expect((await run({ newOnly: true })).diagnostics).toHaveLength(0);
+  },
+);
+
+test("prune preserves project-scoped entries when another input may have been skipped", async () => {
+  const { remove, run, baseline } = project(["src/proj.ts", "src/other.ts"]);
+  await run({ updateBaseline: true });
+  const recorded = baseline();
+  remove("src/proj.ts");
+
+  const result = await run({ pruneBaseline: true, config: { exclude: ["src/other.ts"] } });
+
+  expect(result.summary.baseline?.resolved).toBe(0);
+  expect(baseline()).toBe(recorded);
+});
+
+test("prune preserves project-scoped entries when Git ignores an authored source", async () => {
+  const { root, remove, run, baseline } = project(["src/proj.ts", "src/other.ts"]);
+  execFileSync("git", ["init", "-q"], { cwd: root, stdio: "ignore" });
+  await run({ updateBaseline: true });
+  const recorded = baseline();
+  remove("src/proj.ts");
+  writeFileSync(join(root, ".gitignore"), "src/other.ts\n");
+
+  const result = await run({ pruneBaseline: true });
+
+  expect(result.summary.baseline?.resolved).toBe(0);
+  expect(baseline()).toBe(recorded);
+});
+
 test.each([
   ["changed", { changed: true }, "--changed"],
   ["since", { since: "HEAD" }, "--since"],
@@ -168,6 +210,29 @@ test("a baseline from another fingerprint scheme is not pruned", async () => {
     "vite-doctor . --baseline baseline.json --update-baseline",
   );
   expect(baseline()).toBe(old);
+});
+
+test("stale-scheme recovery explains how to approve changed fingerprints", async () => {
+  const { root, run, baseline } = project(["src/bad1.ts"]);
+  await run({ updateBaseline: true });
+  const old = JSON.parse(baseline());
+  old.fingerprintScheme = FINGERPRINT_SCHEME - 1;
+  old.diagnostics[0].fingerprint = "old-fingerprint";
+  writeFileSync(join(root, "baseline.json"), JSON.stringify(old));
+  const recorded = baseline();
+
+  await expect(run({ pruneBaseline: true })).rejects.toThrow(/review.*--allow-raise/i);
+  const result = await run({ newOnly: true });
+  expect(result.diagnostics.find(({ code }) => code === "DOC0032")?.suggestion).toMatch(
+    /review.*--allow-raise/i,
+  );
+  expect(result.summary.baseline).toEqual({ recorded: 1, added: 1 });
+  await expect(run({ updateBaseline: true })).rejects.toThrow("--allow-raise DOC9999");
+  expect(baseline()).toBe(recorded);
+
+  await run({ updateBaseline: true, allowRaise: ["DOC9999"] });
+
+  expect(JSON.parse(baseline()).fingerprintScheme).toBe(FINGERPRINT_SCHEME);
 });
 
 test("a run without a baseline file reports no baseline totals", async () => {
