@@ -7,14 +7,14 @@ import type {
   ImportGraph,
   ImportGraphEdge,
   RuleFileSystem,
-  ScriptProgram,
   WorkspaceGraph,
 } from "../primitives.js";
-import type { ScanSession } from "./scan-session.js";
-import { isNode } from "../ast.js";
+import { fileRuleConfig, type ScanSession } from "./scan-session.js";
 import { nativeMatch, sha256 } from "./utils.js";
 import { pushDiagnostic, scopedReportLocations } from "./diagnostics.js";
-import { sourceFacts, walkAstFacts } from "./facts.js";
+import { sourceFacts } from "./facts.js";
+import { functionComplexities } from "./function-complexity.js";
+import { complexityRuleId, readComplexityOptions } from "./workspace-rule-options.js";
 import {
   buildImportGraph,
   computeSccs,
@@ -465,33 +465,118 @@ function runCycleAndDuplicateExportRules(
   }
 }
 
+interface WindowAt {
+  index: number;
+  start: number;
+  end: number;
+}
+
+interface CloneRun {
+  primary: string;
+  first: WindowAt;
+  last: WindowAt;
+  others: Map<string, { first: WindowAt; last: WindowAt }>;
+  windows: number;
+}
+
 export function runDuplicationRules(session: ScanSession) {
   if (!selectedAnalyses(session).has("dupes")) return;
-  const byHash = new Map<string, string[]>();
+  const reported = clonedFunctionExtents(session);
+  const texts = new Map<string, string>();
+  const byHash = new Map<string, Map<string, WindowAt>>();
   for (const file of session.handles) {
     if (!file.facts) continue;
-    for (const hash of new Set(tokenWindowHashes(file.text))) {
-      const list = byHash.get(hash) ?? [];
-      list.push(file.path);
-      byHash.set(hash, list);
+    texts.set(file.path, file.text);
+    const extents = reported.get(file.path) ?? [];
+    for (const [index, window] of tokenWindows(file.text).entries()) {
+      if (extents.some(([start, end]) => window.start >= start && window.end <= end)) continue;
+      const files = byHash.get(window.hash) ?? new Map<string, WindowAt>();
+      if (!files.has(file.path))
+        files.set(file.path, { index, start: window.start, end: window.end });
+      byHash.set(window.hash, files);
     }
   }
-  for (const [hash, paths] of byHash) {
-    const files = [...new Set(paths)];
-    if (files.length < 2) continue;
-    reportWorkspaceDiagnostic(session, {
-      ruleId: "workspace/duplication/exact-clone",
-      severity: "info",
-      category: "duplication",
-      message: `Repeated token window detected in ${files.length} files.`,
-      suggestion: "Extract the repeated code into a shared helper or keep one intentional copy.",
-      file: files[0],
-      related: files.slice(1).map((file) => ({ file, message: `Clone fingerprint ${hash}` })),
-      confidence: "heuristic-high",
-      evidence: [{ kind: "facts", summary: "Matching normalized token-window hash." }],
-      analysisPhase: "duplication",
+  const runs = new Map<string, CloneRun[]>();
+  const anchors = [...byHash.values()]
+    .filter((files) => files.size > 1)
+    .map((files) => [...files.entries()])
+    .toSorted((a, b) => a[0][1].index - b[0][1].index);
+  for (const [[primary, first], ...rest] of anchors) {
+    const key = [primary, ...rest.map(([file]) => file)].join("\0");
+    const list = runs.get(key) ?? [];
+    runs.set(key, list);
+    const current = list.at(-1);
+    if (
+      current &&
+      current.last.index + 1 === first.index &&
+      rest.every(([file, at]) => current.others.get(file)?.last.index === at.index - 1)
+    ) {
+      current.last = first;
+      current.windows++;
+      for (const [file, at] of rest) current.others.get(file)!.last = at;
+      continue;
+    }
+    list.push({
+      primary,
+      first,
+      last: first,
+      others: new Map(rest.map(([file, at]) => [file, { first: at, last: at }])),
+      windows: 1,
     });
   }
+  for (const run of [...runs.values()].flat()) reportCloneRun(session, run, texts);
+}
+
+function reportCloneRun(session: ScanSession, run: CloneRun, texts: ReadonlyMap<string, string>) {
+  const lines = (file: string, first: WindowAt, last: WindowAt) => {
+    const text = texts.get(file) ?? "";
+    return {
+      range: session.helpers.rangeFromOffsets(file, text, first.start, last.end),
+      endLine: session.helpers.rangeFromOffsets(file, text, last.end).line,
+    };
+  };
+  const primary = lines(run.primary, run.first, run.last);
+  const tokens = tokenWindowSize + (run.windows - 1) * tokenWindowStride;
+  reportWorkspaceDiagnostic(session, {
+    ruleId: "workspace/duplication/exact-clone",
+    severity: "info",
+    category: "duplication",
+    message: `Repeated sequence of at least ${tokens} tokens at lines ${primary.range.line}-${primary.endLine} appears in ${run.others.size + 1} files.`,
+    suggestion: "Extract the repeated code into a shared helper or keep one intentional copy.",
+    file: run.primary,
+    range: primary.range,
+    related: [...run.others].map(([file, { first, last }]) => {
+      const where = lines(file, first, last);
+      return {
+        file,
+        range: where.range,
+        message: `Repeats it at lines ${where.range.line}-${where.endLine}`,
+      };
+    }),
+    confidence: "heuristic-high",
+    evidence: [
+      {
+        kind: "facts",
+        summary: `${run.windows} adjacent normalized token windows with matching hashes, merged into one range.`,
+      },
+    ],
+    analysisPhase: "duplication",
+  });
+}
+
+/** Where each file has a function TS0023 already reports as a copy, so DOC0009 does not repeat it. */
+function clonedFunctionExtents(session: ScanSession): Map<string, Array<[number, number]>> {
+  const extents = new Map<string, Array<[number, number]>>();
+  for (const diagnostic of session.diagnostics) {
+    if (diagnostic.code !== "TS0023") continue;
+    const members: unknown = diagnostic.data?.members;
+    if (!Array.isArray(members)) continue;
+    for (const member of members as Array<{ file: string; start: number; end: number }>) {
+      const file = resolve(session.root, member.file);
+      extents.set(file, [...(extents.get(file) ?? []), [member.start, member.end]]);
+    }
+  }
+  return extents;
 }
 
 export function runHealthRules(session: ScanSession) {
@@ -499,17 +584,25 @@ export function runHealthRules(session: ScanSession) {
   for (const file of session.handles) {
     const fact = file.facts;
     if (!fact) continue;
-    const cyclomatic = cyclomaticComplexity(file.scriptAst);
-    if (cyclomatic >= 15) {
+    const { threshold } = readComplexityOptions(
+      fileRuleConfig(session, complexityRuleId, fact.path).options,
+    );
+    for (const fn of functionComplexities(file.scriptAst)) {
+      if (fn.complexity < threshold) continue;
       reportWorkspaceDiagnostic(session, {
-        ruleId: "workspace/health/high-cyclomatic-complexity",
+        ruleId: complexityRuleId,
         severity: "warn",
         category: "health",
-        message: `File has cyclomatic complexity ${cyclomatic}.`,
-        suggestion: "Split complex branches into smaller rules, helpers, or modules.",
+        message: `Function ${fn.name} has cyclomatic complexity ${fn.complexity}, over the threshold of ${threshold}.`,
+        suggestion:
+          "Split the branches of this function into smaller functions, or remove the ones that do nothing.",
         file: fact.path,
+        range: session.helpers.rangeFromOffsets(fact.path, file.text, fn.start, fn.end),
+        data: { name: fn.name, complexity: fn.complexity, threshold },
         confidence: "heuristic-high",
-        evidence: [{ kind: "facts", summary: "Complexity counted from branch syntax." }],
+        evidence: [
+          { kind: "facts", summary: "Complexity counted from branch syntax in the function." },
+        ],
         analysisPhase: "health",
       });
     }
@@ -529,38 +622,27 @@ export function runHealthRules(session: ScanSession) {
   }
 }
 
-const BRANCH_NODE_TYPES = new Set([
-  "IfStatement",
-  "ForStatement",
-  "ForInStatement",
-  "ForOfStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-  "CatchClause",
-  "ConditionalExpression",
-  "LogicalExpression",
-  "SwitchCase",
-]);
+const tokenWindowSize = 30;
+const tokenWindowStride = 10;
 
-function cyclomaticComplexity(ast: ScriptProgram | null | undefined): number {
-  let cyclomatic = 1;
-  if (ast)
-    walkAstFacts(ast, (node) => {
-      if (isNode(node) && BRANCH_NODE_TYPES.has(node.type)) cyclomatic++;
+function tokenWindows(text: string): Array<{ hash: string; start: number; end: number }> {
+  const tokens = [
+    ...text.matchAll(/[A-Za-z_$][\w$]*|\d+|=>|===|!==|==|!=|[{}()[\].,;:+\-*/%<>]/g),
+  ].map((match) => ({
+    value: /^[A-Za-z_$]/.test(match[0]) ? match[0] : match[0].replace(/\d+/g, "0"),
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+  const windows: Array<{ hash: string; start: number; end: number }> = [];
+  for (let index = 0; index + tokenWindowSize <= tokens.length; index += tokenWindowStride) {
+    const slice = tokens.slice(index, index + tokenWindowSize);
+    windows.push({
+      hash: sha256(slice.map((token) => token.value).join(" ")).slice(0, 16),
+      start: slice[0].start,
+      end: slice[slice.length - 1].end,
     });
-  return cyclomatic;
-}
-
-function tokenWindowHashes(text: string): string[] {
-  const tokens = (
-    text.match(/[A-Za-z_$][\w$]*|\d+|=>|===|!==|==|!=|[{}()[\].,;:+\-*/%<>]/g) ?? []
-  ).map((token) => (/^[A-Za-z_$]/.test(token) ? token : token.replace(/\d+/g, "0")));
-  const hashes: string[] = [];
-  const window = 30;
-  for (let index = 0; index + window <= tokens.length; index += 10) {
-    hashes.push(sha256(tokens.slice(index, index + window).join(" ")).slice(0, 16));
   }
-  return hashes;
+  return windows;
 }
 
 function selectedAnalyses(session: ScanSession): Set<string> {

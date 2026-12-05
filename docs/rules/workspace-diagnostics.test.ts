@@ -66,9 +66,7 @@ const cases = [
     code: "DOC0010",
     analysis: "health",
     files: {
-      "src/main.ts": Array.from({ length: 14 }, (_, index) => `if (flag${index}) run();`).join(
-        "\n",
-      ),
+      "src/main.ts": `export function run() {\n${Array.from({ length: 14 }, (_, index) => `if (flag${index}) run();`).join("\n")}\n}`,
     },
   },
   {

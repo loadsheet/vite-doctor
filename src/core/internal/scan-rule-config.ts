@@ -12,6 +12,7 @@ import type {
 } from "../primitives.js";
 import { workspaceProjectView, workspaceViewRoots } from "./workspace-nuxt.js";
 import { isRecord, nativeMatch } from "./utils.js";
+import { validateWorkspaceRuleOptions } from "./workspace-rule-options.js";
 import { packageFrameworks } from "./workspace-packages.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
 import { RETIRED_DIAGNOSTIC_CODES } from "../diagnostic-constants.js";
@@ -355,6 +356,7 @@ export function resolveRuleConfigs(
       if (!isSeverity(severity))
         throw doctorInternalDiagnostics.DOC0019({ ruleId, severity: String(severity) });
       registeredRules.get(ruleId)?.validateOptions?.(options);
+      validateWorkspaceRuleOptions(ruleId, options);
       resolved.set(ruleId, { enabled: true, severity, options });
       continue;
     }
