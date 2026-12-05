@@ -248,6 +248,36 @@ describe("cloned functions", () => {
     expect(found[0].suggestion).toContain("reuse `isRecord` in this file");
   });
 
+  test.each([
+    [
+      'const copy = HELPER; export const eager = copy("x"); export const keep = HELPER;',
+      "consolidate",
+      "Initialize `keep` where `copy` is declared",
+    ],
+    [
+      'export const keep = HELPER; const copy = HELPER; export const eager = copy("x");',
+      "reuse",
+      "reuse `keep` in this file",
+    ],
+    [
+      'export const eager = copy("x"); function copy PARAMS BODY export function keep PARAMS BODY',
+      "reuse",
+      "reuse `keep` in this file",
+    ],
+  ])("accounts for initialization order in %s", async (source, action, advice) => {
+    const params = "(value: string)";
+    const body = "{ const result = value.trim(); return result.toUpperCase(); }";
+    const found = await run({
+      "src/a.ts": source
+        .replaceAll("HELPER", `${params} => ${body}`)
+        .replaceAll("PARAMS", params)
+        .replaceAll("BODY", body),
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0].data).toMatchObject({ name: "copy", keep: { name: "keep" }, action });
+    expect(found[0].suggestion).toContain(advice);
+  });
+
   test("is in no preset", () => {
     expect(typescriptRulePack.presets.recommended).not.toContain(ruleId);
     expect(typescriptRulePack.presets.strict).not.toContain(ruleId);

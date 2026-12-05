@@ -21,6 +21,7 @@ export interface FunctionCandidate {
   end: number;
   nameStart: number;
   nameEnd: number;
+  hoisted: boolean;
   exportNames: readonly string[];
   tokens: number;
   digest: string;
@@ -76,6 +77,7 @@ export function readFunctionCandidates(
         end: fn.end,
         nameStart: id.start,
         nameEnd: id.end,
+        hoisted: fn.type === "FunctionDeclaration",
         exportNames: [...exportNames],
         tokens,
         digest: digestFunction(scope, file, fn, id, imports),
