@@ -14,8 +14,8 @@ import type { GraphSummary } from "./cache-store.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 import { defaultConfigDiagnosticMetadata } from "../diagnostic-metadata.js";
 import {
-  baselineCommandName,
   pruneBaselineEntries,
+  type Baseline,
   type BaselineEntry,
   type StaleBaseline,
 } from "./baseline.js";
@@ -52,7 +52,20 @@ type ScopedReportLocations = {
 };
 
 export async function applyPolicyFilters(session: ScanSession): Promise<void> {
-  session.diagnostics = settleDiagnosticIdentity(session.diagnostics);
+  const occurrences = new Map<string, { fingerprint: string; occurrence: number }>();
+  session.diagnostics = settleDiagnosticIdentity(session.diagnostics, occurrences);
+  const fingerprintAt: BaselineFingerprint = (diagnostic, projectRoot) => {
+    if (projectRoot === session.root || !diagnostic.fingerprint) return diagnostic.fingerprint;
+    const source = sourceTextFor(session, diagnostic.file);
+    const entry = occurrences.get(diagnostic.fingerprint);
+    if (
+      (entry?.fingerprint ?? diagnostic.fingerprint) !==
+      createDiagnosticFingerprint(session.root, diagnostic, source)
+    )
+      return diagnostic.fingerprint;
+    const fingerprint = createDiagnosticFingerprint(projectRoot, diagnostic, source);
+    return entry ? sha256(`${fingerprint}:${entry.occurrence}`) : fingerprint;
+  };
   reportUnusedInlineSuppressions(session);
   reportUnusedConfigSuppressions(session);
   reportDefaultDeclarativeConfig(session);
@@ -67,16 +80,20 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
       diagnostics: session.diagnostics,
       packageRoots: baselinePackageRoots(session),
       completeRun: isCompleteRun(session),
+      fingerprintAt,
     },
     preferModuleStateDiagnostics,
   );
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
-  if (session.options.baseline) settleBaselineTotals(session, result, beforeOverlapSelection);
+  if (session.options.baseline)
+    settleBaselineTotals(session, result, beforeOverlapSelection, fingerprintAt);
   for (const baseline of result.staleBaselines) reportStaleBaseline(session, baseline);
   for (const baseline of result.currentBaselines)
-    reportResolvedBaselineEntries(session, baseline, beforeOverlapSelection);
+    reportResolvedBaselineEntries(session, baseline, beforeOverlapSelection, fingerprintAt);
 }
+
+type BaselineFingerprint = (diagnostic: Diagnostic, projectRoot: string) => string | undefined;
 
 function baselinePackageRoots(session: ScanSession): string[] {
   return (session.project.workspacePackages ?? []).map((item) => item.root);
@@ -119,7 +136,7 @@ function reportStaleBaseline(session: ScanSession, baseline: StaleBaseline): voi
   const severity = configuredDiagnosticSeverity(session, ruleId, baseline.file, "warn");
   if (!severity || !meetsMinimumSeverity(session, severity)) return;
   const path = relative(session.root, baseline.file) || baseline.file;
-  const name = baselineCommandName(session.root, session.options.baseline ?? path, baseline.file);
+  const name = session.options.baseline ?? path;
   const writer =
     baseline.fingerprintScheme === undefined
       ? "does not record the fingerprint scheme it was written with"
@@ -155,15 +172,19 @@ function isCompleteRun(session: ScanSession): boolean {
 // so only `projectScoped` callers, which accept a complete run as that proof, count their entries.
 function resolvedBaselineEntries(
   session: ScanSession,
-  entries: BaselineEntry[],
+  baseline: Baseline,
   emittedDiagnostics: Diagnostic[],
   projectScoped: boolean,
+  fingerprintAt: BaselineFingerprint,
 ): Array<Required<BaselineEntry>> {
   const { root } = session;
-  const reported = new Set(emittedDiagnostics.map((diagnostic) => diagnostic.fingerprint));
+  const { projectRoot } = baseline;
+  const reported = new Set(
+    emittedDiagnostics.map((diagnostic) => fingerprintAt(diagnostic, projectRoot)),
+  );
   const coverage = ruleCoverage(session);
   const rules = new Map(session.enabledRules.map((rule) => [rule.meta.id, rule] as const));
-  return entries.filter((entry): entry is Required<BaselineEntry> => {
+  return baseline.entries.filter((entry): entry is Required<BaselineEntry> => {
     const { fingerprint, ruleId, file } = entry;
     if (reported.has(fingerprint) || !ruleId || !file) return false;
     const rule = rules.get(ruleId);
@@ -171,9 +192,10 @@ function resolvedBaselineEntries(
       return false;
     const crossFile =
       (rule.meta.execution ?? "file") !== "file" || rule.meta.reportScope === "project";
-    if (crossFile && !projectScoped) return false;
-    const path = resolve(root, file);
+    if (crossFile && (!projectScoped || !isPathInside(root, projectRoot))) return false;
+    const path = resolve(projectRoot, file);
     if (
+      (projectRoot !== root && !isPathInside(root, path)) ||
       coverage.unproven.has(relative(root, path)) ||
       !fileRuleConfig(session, ruleId, path).enabled
     )
@@ -189,6 +211,7 @@ function settleBaselineTotals(
   session: ScanSession,
   result: DiagnosticPolicyResult,
   emittedDiagnostics: Diagnostic[],
+  fingerprintAt: BaselineFingerprint,
 ): void {
   const { recorded } = result;
   // Entries from another fingerprint scheme cannot match, so a missing one proves nothing.
@@ -196,14 +219,14 @@ function settleBaselineTotals(
     isCompleteRun(session) &&
     recorded.every((baseline) => baseline.fingerprintScheme === FINGERPRINT_SCHEME);
   const resolved = recorded.map((baseline) =>
-    provable ? resolvedBaselineEntries(session, baseline.entries, emittedDiagnostics, true) : [],
+    provable
+      ? resolvedBaselineEntries(session, baseline, emittedDiagnostics, true, fingerprintAt)
+      : [],
   );
-  const known = new Set(recorded.flatMap((baseline) => [...baseline.fingerprints]));
   session.baselineSummary = {
     recorded: recorded.reduce((sum, baseline) => sum + baseline.entries.length, 0),
     ...(provable ? { resolved: resolved.reduce((sum, entries) => sum + entries.length, 0) } : {}),
-    added: result.diagnostics.filter((diagnostic) => !known.has(diagnostic.fingerprint ?? ""))
-      .length,
+    added: result.diagnostics.filter((diagnostic) => !result.isRecorded(diagnostic)).length,
   };
   const { baseline: name } = session.options;
   if (session.options.pruneBaseline && name) {
@@ -218,15 +241,22 @@ function settleBaselineTotals(
 
 function reportResolvedBaselineEntries(
   session: ScanSession,
-  baseline: { file: string; entries: BaselineEntry[] },
+  baseline: Baseline,
   emittedDiagnostics: Diagnostic[],
+  fingerprintAt: BaselineFingerprint,
 ): void {
   const { root } = session;
   if (!isCompleteRun(session)) return;
   const ruleId = "doctor/baseline/resolved-entries";
   const severity = configuredDiagnosticSeverity(session, ruleId, baseline.file, "info");
   if (!severity) return;
-  const resolved = resolvedBaselineEntries(session, baseline.entries, emittedDiagnostics, false);
+  const resolved = resolvedBaselineEntries(
+    session,
+    baseline,
+    emittedDiagnostics,
+    false,
+    fingerprintAt,
+  );
   if (!resolved.length) return;
   const path = relative(root, baseline.file) || baseline.file;
   const findings = resolved.length === 1 ? "1 finding" : `${resolved.length} findings`;
@@ -242,7 +272,7 @@ function reportResolvedBaselineEntries(
     evidence: resolved.map((entry) => ({
       kind: "manifest" as const,
       summary: `${entry.ruleId} no longer reports fingerprint ${entry.fingerprint} in ${entry.file}.`,
-      file: resolve(root, entry.file),
+      file: resolve(baseline.projectRoot, entry.file),
     })),
   });
   pushBaselineDiagnostic(session, diagnostic);

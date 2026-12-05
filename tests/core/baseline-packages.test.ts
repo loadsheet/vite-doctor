@@ -197,3 +197,62 @@ test("an absolute --baseline path names one file for the whole workspace", async
   expect(entries("all.json")).toEqual(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
   expect(existsSync(join(root, "packages/a/baseline.json"))).toBe(false);
 });
+
+test("workspace and package-local runs agree on live and resolved entries", async () => {
+  const { root, run, remove, entries } = workspace([
+    "packages/a/src/bad1.ts",
+    "packages/a/src/bad2.ts",
+    "packages/b/src/bad3.ts",
+  ]);
+  await run({ updateBaseline: true });
+  const local = { root: join(root, "packages/a") };
+  const filtered = await run({ ...local, newOnly: true });
+  expect(filtered.diagnostics).toEqual([]);
+  expect(filtered.suppressedDiagnostics).toHaveLength(2);
+  expect(filtered.summary.baseline).toEqual({ recorded: 2, resolved: 0, added: 0 });
+
+  remove("packages/a/src/bad1.ts");
+  const pruned = await run({ ...local, pruneBaseline: true });
+  expect(pruned.summary.baseline).toEqual({ recorded: 2, resolved: 1, added: 0 });
+  expect(entries("packages/a/baseline.json")).toEqual(["packages/a/src/bad2.ts"]);
+  expect((await run({ newOnly: true })).diagnostics).toEqual([]);
+});
+
+test("a workspace recognizes a baseline first written from a package", async () => {
+  const { root, run } = workspace(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
+  await run({ root: join(root, "packages/a"), updateBaseline: true });
+
+  const result = await run({ newOnly: true });
+  expect(result.suppressedDiagnostics).toHaveLength(1);
+  expect(result.summary.baseline).toEqual({ recorded: 1, resolved: 0, added: 1 });
+});
+
+test("colliding relative baseline destinations are rejected before writes", async () => {
+  const { root, run } = workspace(["packages/a/src/bad1.ts", "packages/b/src/bad2.ts"]);
+
+  await expect(run({ baseline: "../shared.json", updateBaseline: true })).rejects.toThrow(
+    /shared\.json.*packages\/a.*packages\/b/,
+  );
+  expect(existsSync(join(root, "packages/shared.json"))).toBe(false);
+});
+
+test("regeneration commands preserve an absolute baseline argument", async () => {
+  const { root, run } = workspace(["packages/a/src/bad1.ts"]);
+  const baseline = join(root, "absolute.json");
+  writeFileSync(baseline, JSON.stringify({ version: 2, diagnostics: [] }));
+  await expect(run({ baseline, newOnly: true })).rejects.toThrow(
+    `--baseline ${baseline} --update-baseline`,
+  );
+
+  writeFileSync(
+    baseline,
+    JSON.stringify({ version: 3, fingerprintScheme: 0, diagnostics: ["stale"] }),
+  );
+  const filtered = await run({ baseline, newOnly: true });
+  expect(filtered.diagnostics.find(({ code }) => code === "DOC0032")?.suggestion).toContain(
+    `--baseline ${baseline} --update-baseline`,
+  );
+  await expect(run({ baseline, pruneBaseline: true })).rejects.toThrow(
+    `--baseline ${baseline} --update-baseline`,
+  );
+});

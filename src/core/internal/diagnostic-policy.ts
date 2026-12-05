@@ -35,6 +35,7 @@ export interface DiagnosticPolicyInput {
   packageRoots?: readonly string[];
   /** Whether the run covered every package, so an update may also empty a package's file. */
   completeRun?: boolean;
+  fingerprintAt?: (diagnostic: Diagnostic, projectRoot: string) => string | undefined;
 }
 
 export interface DiagnosticPolicyResult {
@@ -46,6 +47,7 @@ export interface DiagnosticPolicyResult {
   currentBaselines: Baseline[];
   /** The baseline files as they were before this run: those `options.baseline` names that exist. */
   recorded: Baseline[];
+  isRecorded: (diagnostic: Diagnostic) => boolean;
 }
 
 export interface InlineSuppression {
@@ -143,7 +145,18 @@ export function applyDiagnosticPolicy(
     ]),
   );
   const recorded = [...read.values()].filter((baseline) => baseline !== undefined);
-  const fingerprints = new Set(recorded.flatMap((baseline) => [...baseline.fingerprints]));
+  const fingerprints = new Map<string, Set<string>>();
+  for (const baseline of recorded) {
+    const known = fingerprints.get(baseline.projectRoot) ?? new Set<string>();
+    for (const fingerprint of baseline.fingerprints) known.add(fingerprint);
+    fingerprints.set(baseline.projectRoot, known);
+  }
+  const fingerprintAt = input.fingerprintAt ?? ((diagnostic: Diagnostic) => diagnostic.fingerprint);
+  const isRecorded = (diagnostic: Diagnostic) => {
+    for (const [projectRoot, known] of fingerprints)
+      if (known.has(fingerprintAt(diagnostic, projectRoot) ?? "")) return true;
+    return false;
+  };
   const eligible = input.diagnostics.filter((diagnostic) => {
     const suppression = findSuppression(input.root, input.config, diagnostic, inline);
     if (!suppression) return true;
@@ -165,7 +178,14 @@ export function applyDiagnosticPolicy(
         byOwner.has(owner) ||
         (input.completeRun !== false && (read.get(owner) || files.size === 1)),
     );
-    const known = recorded.length ? fingerprints : undefined;
+    const known = recorded.length
+      ? new Set(
+          [...byOwner.values()]
+            .flat()
+            .filter(isRecorded)
+            .map(({ fingerprint }) => fingerprint ?? ""),
+        )
+      : undefined;
     for (const [owner, file] of writes)
       refuseBaselineGrowth(root, file, known, byOwner.get(owner) ?? [], options.allowRaise);
     for (const [owner, file] of writes) writeBaseline(root, file, byOwner.get(owner) ?? []);
@@ -173,7 +193,7 @@ export function applyDiagnosticPolicy(
 
   const nextDiagnostics = input.options.newOnly
     ? selected.filter((diagnostic) => {
-        if (!fingerprints.has(diagnostic.fingerprint ?? "")) return true;
+        if (!isRecorded(diagnostic)) return true;
         suppressed.push({ ...diagnostic, suppressed: true, suppressionReason: "baseline" });
         return false;
       })
@@ -184,6 +204,7 @@ export function applyDiagnosticPolicy(
     diagnostics: nextDiagnostics,
     suppressedDiagnostics: suppressed,
     recorded,
+    isRecorded,
     staleBaselines: filtering
       .filter(
         (baseline) =>
@@ -217,7 +238,10 @@ export function diagnosticOccurrenceKey(diagnostic: Diagnostic): string {
 // different end offsets, such as a call and its callee. The first occurrence keeps the anchor
 // fingerprint so existing baselines and suppressions still match. This runs before scope and
 // severity filters so occurrence indexes never depend on which Diagnostics a run reports.
-export function settleDiagnosticIdentity(diagnostics: Diagnostic[]): Diagnostic[] {
+export function settleDiagnosticIdentity(
+  diagnostics: Diagnostic[],
+  occurrences?: Map<string, { fingerprint: string; occurrence: number }>,
+): Diagnostic[] {
   const seen = new Set<string>();
   const unique = diagnostics.filter((diagnostic) => {
     const key = diagnosticOccurrenceKey(diagnostic);
@@ -238,7 +262,9 @@ export function settleDiagnosticIdentity(diagnostics: Diagnostic[]): Diagnostic[
     group.sort((a, b) => (unique[a].range?.start ?? -1) - (unique[b].range?.start ?? -1) || a - b);
     for (const [occurrence, index] of group.entries()) {
       if (occurrence === 0) continue;
-      unique[index] = { ...unique[index], fingerprint: sha256(`${fingerprint}:${occurrence}`) };
+      const distinct = sha256(`${fingerprint}:${occurrence}`);
+      unique[index] = { ...unique[index], fingerprint: distinct };
+      occurrences?.set(distinct, { fingerprint, occurrence });
     }
   }
   return unique;

@@ -26,6 +26,7 @@ export interface StaleBaseline {
 }
 
 export interface Baseline extends StaleBaseline {
+  projectRoot: string;
   fingerprints: Set<string>;
   entries: BaselineEntry[];
 }
@@ -43,7 +44,21 @@ export function baselinePaths(
   packageRoots: readonly string[] = [],
 ): Map<string, string> {
   const owners = isAbsolute(baseline) ? ["."] : [...new Set([".", ...packageRoots])];
-  return new Map(owners.map((owner) => [owner, resolve(root, owner, baseline)]));
+  const paths = new Map(owners.map((owner) => [owner, resolve(root, owner, baseline)]));
+  if (paths.size < 2) return paths;
+  const destinations = new Map<string, string>();
+  for (const [owner, file] of paths) {
+    const target = canonicalPath(baselineTarget(file).path);
+    const previous = destinations.get(target);
+    if (previous !== undefined) {
+      throw doctorInternalDiagnostics.DOC0025({
+        file,
+        reason: `The baseline name selects the same file for "${previous}" and "${owner}". Use a distinct name inside each package or an absolute path for one shared file.`,
+      });
+    }
+    destinations.set(target, owner);
+  }
+  return paths;
 }
 
 export function baselineOwner(
@@ -57,11 +72,6 @@ export function baselineOwner(
     packageRoots.map((packageRoot) => ({ root: packageRoot })),
     relative(root, file),
   );
-}
-
-/** The `--baseline` value that regenerates `file`, which is the name the run was given. */
-export function baselineCommandName(root: string, baseline: string, file: string): string {
-  return isAbsolute(baseline) ? relative(root, file) || file : baseline;
 }
 
 /**
@@ -95,6 +105,7 @@ export function readBaseline(
   let entries: unknown[];
   let fingerprintScheme: number | undefined;
   let doctorVersion: string | undefined;
+  let projectRoot = root;
   let report = false;
   if (Array.isArray(json)) entries = json;
   else if (json && typeof json === "object" && "diagnostics" in json) {
@@ -110,7 +121,7 @@ export function readBaseline(
     } else if ("version" in json && (json.version === 1 || json.version === 2)) {
       if (replaceLegacy) return undefined;
       throw invalid(
-        `Version ${json.version} baselines are no longer read, because they do not record each entry's Diagnostic Code. Rewrite it as version ${BASELINE_VERSION} with: vite-doctor . --baseline ${shellArgument(baselineCommandName(root, name ?? baseline, file))} --update-baseline`,
+        `Version ${json.version} baselines are no longer read, because they do not record each entry's Diagnostic Code. Rewrite it as version ${BASELINE_VERSION} with: vite-doctor . --baseline ${shellArgument(name ?? baseline)} --update-baseline`,
       );
     } else if ("version" in json) {
       if (json.version !== BASELINE_VERSION)
@@ -119,6 +130,15 @@ export function readBaseline(
         throw invalid(`Baseline version ${BASELINE_VERSION} requires "fingerprintScheme".`);
       if ("doctorVersion" in json && typeof json.doctorVersion === "string")
         doctorVersion = json.doctorVersion;
+      if ("projectRoot" in json) {
+        if (
+          typeof json.projectRoot !== "string" ||
+          !json.projectRoot ||
+          isAbsolute(json.projectRoot)
+        )
+          throw invalid('Expected "projectRoot" to be a relative path.');
+        projectRoot = resolve(dirname(realpathSync(file)), json.projectRoot);
+      }
     }
     if (!Array.isArray(json.diagnostics)) throw invalid('Expected a "diagnostics" array.');
     const suppressedEntries =
@@ -159,6 +179,7 @@ export function readBaseline(
   }
   return {
     file,
+    projectRoot,
     fingerprints: new Set(recorded.keys()),
     entries: [...recorded.values()],
     fingerprintScheme,
@@ -174,6 +195,7 @@ export function writeBaseline(
 ): void {
   writeBaselineEntries(
     resolve(root, baseline),
+    root,
     diagnostics.map((diagnostic) => ({
       code: diagnostic.code,
       ruleId: diagnostic.ruleId,
@@ -186,16 +208,19 @@ export function writeBaseline(
 
 function writeBaselineEntries(
   file: string,
+  projectRoot: string,
   entries: readonly BaselineEntry[],
   hooks: BaselineWriteHooks = {},
 ): void {
   mkdirSync(dirname(file), { recursive: true });
   const target = baselineTarget(file);
+  const relativeRoot = relative(realpathSync(dirname(target.path)), projectRoot) || ".";
   const text = `${JSON.stringify(
     {
       version: BASELINE_VERSION,
       fingerprintScheme: FINGERPRINT_SCHEME,
       doctorVersion: viteDoctorVersion,
+      projectRoot: isAbsolute(relativeRoot) ? undefined : relativeRoot,
       diagnostics: entries
         .map(({ code, ruleId, file, fingerprint }) => ({ code, ruleId, file, fingerprint }))
         .sort((a, b) =>
@@ -226,15 +251,27 @@ export function pruneBaselineEntries(
   if (baseline.fingerprintScheme !== FINGERPRINT_SCHEME) {
     const path = relative(root, baseline.file) || baseline.file;
     throw new Error(
-      `Baseline "${path}" was not pruned: its fingerprints come from ${baseline.fingerprintScheme === undefined ? "an unknown fingerprint scheme" : `fingerprint scheme ${baseline.fingerprintScheme}`}, so Doctor cannot tell resolved entries from changed ones. Regenerate it with: vite-doctor . --baseline ${shellArgument(baselineCommandName(root, name, baseline.file))} --update-baseline`,
+      `Baseline "${path}" was not pruned: its fingerprints come from ${baseline.fingerprintScheme === undefined ? "an unknown fingerprint scheme" : `fingerprint scheme ${baseline.fingerprintScheme}`}, so Doctor cannot tell resolved entries from changed ones. Regenerate it with: vite-doctor . --baseline ${shellArgument(name)} --update-baseline`,
     );
   }
   if (!resolved.length) return;
   const drop = new Set(resolved.map((entry) => entry.fingerprint));
   writeBaselineEntries(
     baseline.file,
+    baseline.projectRoot,
     baseline.entries.filter((entry) => !drop.has(entry.fingerprint)),
   );
+}
+
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+    const parent = dirname(path);
+    if (parent === path) throw error;
+    return resolve(canonicalPath(parent), relative(parent, path));
+  }
 }
 
 /** Rejects a `pruneBaseline` run that is not complete, before it analyzes anything. */
