@@ -26,6 +26,7 @@ import { isNode, moduleExportName, patternNames, staticString, type Node } from 
 import type { EvidenceGap } from "./cache-store.js";
 import { isCachedFileFacts } from "./cached-file-facts.js";
 import { createComponentFactsCollector } from "./component-facts.js";
+import { collectFileMetrics } from "./file-metrics.js";
 import { projectWorkspacePackages } from "./applicability.js";
 import { workspaceProjectView } from "./workspace-nuxt.js";
 import { owningWorkspacePackage } from "./workspace-packages.js";
@@ -501,6 +502,7 @@ function createFileFacts(
     macros,
     diagnosticsHints: [],
     ...(componentFacts && { component: componentFacts }),
+    ...(scriptAst && { metrics: collectFileMetrics(scriptAst, text) }),
   };
 }
 

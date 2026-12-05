@@ -24,6 +24,7 @@ import {
   reportRuntimeInventoryUnknown,
 } from "./internal/diagnostics.js";
 import { applyRequestedFixes } from "./internal/fix-application.js";
+import { collectMetrics } from "./internal/metrics.js";
 import { reportRuntimeFrameworkDiagnostics } from "./internal/runtime-diagnostics.js";
 
 export * from "./primitives.js";
@@ -105,6 +106,7 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
   result.fixes = fixes;
   result.extends = options.extends ?? session.config.extends;
   result.workspacePackages = session.workspaceActivations;
+  result.metrics = await collectMetrics(session, result.scope.mode);
   result.rulePacks = session.rulePacks;
   if (session.evidenceSources.length) result.evidenceSources = session.evidenceSources;
   const reported = new Set(result.diagnostics.map((diagnostic) => diagnostic.ruleId));
