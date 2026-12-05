@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
+import { invalidRuleOptions } from "../../../core/internal-diagnostic-handles.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   cloneGroups,
@@ -42,7 +43,9 @@ export const noClonedFunctions = createRule({
     cost: "large",
     aiGeneratedCodeRisk: "high",
   },
+  validateOptions: readOptions,
   create(ctx) {
+    const { canonical } = readOptions(ctx.options);
     return {
       async onWorkspaceEnd() {
         const root = ctx.project.root;
@@ -57,16 +60,25 @@ export const noClonedFunctions = createRule({
         const files = new Set(paths);
         const packages = new PackageIndex(ctx, files, (from) => graph.importsOf(from));
         for (const group of groups) {
-          const owner = chooseOwner(group, packages);
+          const named = canonical.find((entry) =>
+            group.some((candidate) => isCanonical(entry, candidate)),
+          );
+          const owner = named
+            ? group.find((candidate) => isCanonical(named, candidate))!
+            : chooseOwner(group, packages);
           for (const copy of group) {
             if (copy === owner) continue;
-            reportCopy(ctx, copy, owner, packages, group);
+            reportCopy(ctx, copy, owner, packages, group, named?.import);
           }
         }
       },
     };
   },
 });
+
+function isCanonical(entry: CanonicalHelper, candidate: FunctionCandidate): boolean {
+  return entry.name === candidate.name && entry.file === candidate.relativePath;
+}
 
 function chooseOwner(
   group: readonly FunctionCandidate[],
@@ -77,14 +89,58 @@ function chooseOwner(
   return group.reduce((best, candidate) => (rank(candidate) > rank(best) ? candidate : best));
 }
 
+interface CanonicalHelper {
+  name: string;
+  /** Project-relative path of the file that defines it. */
+  file: string;
+  /** What the copies import it from, when that is not the package name or a relative path. */
+  import?: string;
+}
+
+interface Options {
+  canonical: CanonicalHelper[];
+}
+
+function readOptions(options: unknown): Options {
+  if (options === undefined) return { canonical: [] };
+  const invalid = invalidRuleOptions(ruleId);
+  if (!options || typeof options !== "object" || Array.isArray(options))
+    throw invalid("options must be an object with `canonical`");
+  const { canonical = [], ...unknown } = options as Record<string, unknown>;
+  const extra = Object.keys(unknown);
+  if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
+  if (!Array.isArray(canonical)) throw invalid("`canonical` must be an array");
+  return {
+    canonical: canonical.map((entry: unknown, index) => {
+      const where = `canonical[${index}]`;
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        throw invalid(`\`${where}\` must be an object with \`name\` and \`file\``);
+      const { name, file, import: source, ...rest } = entry as Record<string, unknown>;
+      const keys = Object.keys(rest);
+      if (keys.length)
+        throw invalid(
+          `\`${where}\` has unknown option ${keys.map((key) => `\`${key}\``).join(", ")}`,
+        );
+      if (typeof name !== "string" || !name)
+        throw invalid(`\`${where}.name\` must be a function name`);
+      if (typeof file !== "string" || !file || file.startsWith("/") || file.startsWith(".."))
+        throw invalid(`\`${where}.file\` must be a path relative to the project root`);
+      if (source !== undefined && (typeof source !== "string" || !source))
+        throw invalid(`\`${where}.import\` must be a module specifier`);
+      return { name, file: file.replace(/^\.\//, ""), import: source };
+    }),
+  };
+}
+
 function reportCopy(
   ctx: RuleContext,
   copy: FunctionCandidate,
   owner: FunctionCandidate,
   packages: PackageIndex,
   group: readonly FunctionCandidate[],
+  importFrom: string | undefined,
 ): void {
-  const advice = packages.advice(copy, owner);
+  const advice = packages.advice(copy, owner, importFrom);
   const location = (candidate: FunctionCandidate) =>
     ctx.helpers.rangeFromOffsets(
       candidate.file,
@@ -258,15 +314,17 @@ class PackageIndex {
     );
   }
 
-  advice(copy: FunctionCandidate, owner: FunctionCandidate): Advice {
+  /** `importFrom` is the specifier the project configured for the owner, if it named one. */
+  advice(copy: FunctionCandidate, owner: FunctionCandidate, importFrom?: string): Advice {
     const from = this.packageOf(copy.file);
     const to = this.packageOf(owner.file);
     if (from?.root === to?.root) {
+      const place = importFrom ? `"${importFrom}"` : owner.relativePath;
       return {
         action: "import",
         fix: owner.exported
-          ? `Delete this copy and import \`${owner.name}\` from ${owner.relativePath}, which is in the same package.`
-          : `Export \`${owner.name}\` from ${owner.relativePath}, delete this copy, and import \`${owner.name}\` from there. Both files are in the same package.`,
+          ? `Delete this copy and import \`${owner.name}\` from ${place}, which is in the same package.`
+          : `Export \`${owner.name}\` from ${owner.relativePath}, delete this copy, and import \`${owner.name}\` from ${place}. Both files are in the same package.`,
       };
     }
     const move = (note: string): Advice => ({
@@ -286,7 +344,7 @@ class PackageIndex {
       );
     return {
       action: "import",
-      fix: `Delete this copy and import \`${owner.name}\` from "${to.name}", which exports it from an entry this package already depends on.`,
+      fix: `Delete this copy and import \`${owner.name}\` from "${importFrom ?? to.name}", which exports it from an entry this package already depends on.`,
     };
   }
 
