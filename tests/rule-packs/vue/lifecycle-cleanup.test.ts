@@ -241,6 +241,34 @@ ${cleanup}
 );
 
 test.each([
+  ["onMounted", "getCurrentInstance", "", false, 0],
+  ["onBeforeMount", "getCurrentScope", "", false, 0],
+  ["onMounted", "getCurrentScope", "await load();", false, 1],
+  ["onMounted", "getCurrentInstance", "", true, 1],
+] as const)(
+  "%s cleanup with %s (%s, deferred probe: %s)",
+  async (hook, probe, before, deferred, count) => {
+    const cleanup = deferred
+      ? `onScopeDispose(() => { if (${probe}()) clearInterval(timer) })`
+      : `if (${probe}()) onScopeDispose(() => clearInterval(timer))`;
+    const result = await runRuleFixture({
+      rule: requireLifecycleCleanup,
+      framework: "vue",
+      files: {
+        "src/Component.vue": `<script setup>
+${hook}(${before ? "async " : ""}() => {
+  const timer = setInterval(tick, 1000)
+  ${before}
+  ${cleanup}
+})
+</script>`,
+      },
+    });
+    expect(result.diagnostics).toHaveLength(count);
+  },
+);
+
+test.each([
   ["clearInterval(poller); poller = undefined; await Promise.resolve()", 0],
   ["await Promise.resolve(); clearInterval(poller); poller = undefined", 1],
   ["for await (const item of [1]) {} clearInterval(poller); poller = undefined", 1],

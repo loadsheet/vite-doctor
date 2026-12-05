@@ -56,6 +56,10 @@ interface ScanState {
   readbacks: WeakSet<Node>;
   /** Parents inside the watchEffect callback being scanned. */
   parents: Map<Node, Node>;
+  suspensionAtRead: WeakMap<Node, boolean>;
+  loopsResumedAfterAwait: WeakSet<Node>;
+  collectingSuspension: boolean;
+  conservativeFlow: boolean;
   earliestPossibleSuspension: number;
   /** Start offsets of the watchEffect calls that read reactive state after an await. */
   result: Set<number>;
@@ -72,6 +76,10 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
       references,
       readbacks: new WeakSet<Node>(),
       parents: new Map(),
+      suspensionAtRead: new WeakMap(),
+      loopsResumedAfterAwait: new WeakSet(),
+      collectingSuspension: false,
+      conservativeFlow: false,
       earliestPossibleSuspension: Infinity,
       result: new Set<number>(),
     };
@@ -198,7 +206,7 @@ function absorb(current: ReadState, next: ReadState) {
   current.after = next.after;
   current.found ||= next.found;
   current.continues = next.continues;
-  current.breakAfter ||= next.breakAfter;
+  if (next.breakAfter !== undefined) current.breakAfter ||= next.breakAfter;
   current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
 }
 
@@ -235,7 +243,9 @@ function scan(
       if (isNode(child)) absorb(current, scan(state, child, current.after, node));
     }
   }
-  if (
+  if (state.collectingSuspension) {
+    if (node.type === "MemberExpression") state.suspensionAtRead.set(node, current.after);
+  } else if (
     current.after &&
     reactiveRead(state, node, parent) &&
     !state.readbacks.has(node) &&
@@ -261,7 +271,12 @@ function scanBlock(state: ScanState, node: NodeOf<"BlockStatement">, after: bool
   for (const statement of node.body) {
     if (!current.continues) break;
     const write = previous?.type === "ExpressionStatement" ? previous.expression : undefined;
-    if (current.after && write?.type === "AssignmentExpression" && write.operator === "=") {
+    if (
+      !state.collectingSuspension &&
+      current.after &&
+      write?.type === "AssignmentExpression" &&
+      write.operator === "="
+    ) {
       const read = immediateReadback(statement);
       if (read?.type === "MemberExpression" && write.left.type === "MemberExpression") {
         const binding = state.references.get(read.object)?.resolved;
@@ -281,6 +296,12 @@ function scanBlock(state: ScanState, node: NodeOf<"BlockStatement">, after: bool
   return current;
 }
 
+function conditionIsFalse(node: Node | null | undefined): boolean {
+  return node?.type === "SequenceExpression"
+    ? conditionIsFalse(node.expressions.at(-1))
+    : node?.type === "Literal" && !node.value;
+}
+
 function scanFor(
   state: ScanState,
   node: NodeOf<"ForStatement" | "WhileStatement">,
@@ -290,6 +311,7 @@ function scanFor(
   // `while` has neither an initializer nor an update.
   const initializer = scan(state, node.type === "ForStatement" ? node.init : null, after, node);
   const condition = scan(state, node.test, initializer.after, node);
+  if (state.collectingSuspension && conditionIsFalse(node.test)) return condition;
   const body = scan(state, node.body, condition.after, node);
   const continuation = loopContinuations(body, labels);
   const updateAfter = (body.continues && body.after) || (continuation.after ?? false);
@@ -297,6 +319,16 @@ function scanFor(
     body.continues || continuation.after !== undefined
       ? scan(state, node.type === "ForStatement" ? node.update : null, updateAfter, node)
       : body;
+  if (state.collectingSuspension) {
+    const resumes = (body.continues || continuation.after !== undefined) && update.after;
+    if (resumes) state.loopsResumedAfterAwait.add(node);
+    return {
+      after: condition.after || resumes || (body.breakAfter ?? false),
+      found: false,
+      continues: true,
+      continueAfter: continuation.remaining,
+    };
+  }
   return {
     after: condition.after || body.after || update.after,
     found: initializer.found || condition.found || body.found || update.found,
@@ -313,15 +345,20 @@ function scanDoWhile(
 ): ReadState {
   const body = scan(state, node.body, after, node);
   const continuation = loopContinuations(body, labels);
-  const condition =
-    body.continues || continuation.after !== undefined
-      ? scan(
-          state,
-          node.test,
-          (body.continues && body.after) || (continuation.after ?? false),
-          node,
-        )
-      : body;
+  const reachesTest = body.continues || continuation.after !== undefined;
+  const condition = reachesTest
+    ? scan(state, node.test, (body.continues && body.after) || (continuation.after ?? false), node)
+    : body;
+  if (state.collectingSuspension) {
+    if (reachesTest && condition.after && !conditionIsFalse(node.test))
+      state.loopsResumedAfterAwait.add(node);
+    return {
+      after: (reachesTest && condition.after) || (body.breakAfter ?? false),
+      found: false,
+      continues: reachesTest || body.breakAfter !== undefined,
+      continueAfter: continuation.remaining,
+    };
+  }
   return {
     after: condition.after,
     found: body.found || condition.found,
@@ -337,24 +374,41 @@ function scanForEach(
   labels: string[],
 ): ReadState {
   const iterable = scan(state, node.right, after, node);
-  const binding = scan(state, node.left, iterable.after, node);
+  const entryAfter =
+    iterable.after ||
+    (state.collectingSuspension && !!(node.type === "ForOfStatement" && node.await));
+  const binding = scan(state, node.left, entryAfter, node);
   const body = scan(state, node.body, binding.after, node);
+  const continuation = loopContinuations(body, labels);
+  if (state.collectingSuspension) {
+    const resumes = (body.continues && body.after) || (continuation.after ?? false);
+    if (resumes) state.loopsResumedAfterAwait.add(node);
+    return {
+      after: entryAfter || resumes || (body.breakAfter ?? false),
+      found: false,
+      continues: true,
+      continueAfter: continuation.remaining,
+    };
+  }
   return {
     after: iterable.after || binding.after || body.after,
     found: iterable.found || binding.found || body.found,
     continues: true,
-    continueAfter: loopContinuations(body, labels).remaining,
+    continueAfter: continuation.remaining,
   };
 }
 
 function scanSwitch(state: ScanState, node: NodeOf<"SwitchStatement">, after: boolean): ReadState {
   const discriminant = scan(state, node.discriminant, after, node);
+  const selectionAfter =
+    discriminant.after ||
+    (state.collectingSuspension && node.cases.some(({ test }) => scan(state, test).after));
   let fallthrough = false;
-  let afterSwitch = discriminant.after;
+  let afterSwitch = selectionAfter;
   let found = discriminant.found;
   let continueAfter = new Map<string | null, boolean>();
   for (const branch of node.cases) {
-    const selected = scan(state, branch, discriminant.after || fallthrough, node);
+    const selected = scan(state, branch, selectionAfter || fallthrough, node);
     found ||= selected.found;
     afterSwitch ||= selected.breakAfter ?? false;
     continueAfter = mergeContinuations(continueAfter, selected.continueAfter);
@@ -400,7 +454,8 @@ function scanBranch(
     after: (consequent.continues && consequent.after) || (alternate.continues && alternate.after),
     found: condition.found || consequent.found || alternate.found,
     continues: consequent.continues || alternate.continues,
-    breakAfter: consequent.breakAfter || alternate.breakAfter,
+    breakAfter:
+      consequent.breakAfter === true ? true : (alternate.breakAfter ?? consequent.breakAfter),
     continueAfter: mergeContinuations(consequent.continueAfter, alternate.continueAfter),
   };
 }
@@ -410,9 +465,15 @@ function visit(state: ScanState, node: Node) {
     const callback = node.arguments.at(0);
     if (isFunctionNode(callback) && callback.async) {
       state.parents = new Map();
+      state.conservativeFlow = false;
       state.earliestPossibleSuspension = Infinity;
       indexParents(state, callback.body);
-      if (scan(state, callback.body).found) state.result.add(node.start);
+      if (state.earliestPossibleSuspension !== Infinity) {
+        state.collectingSuspension = true;
+        scan(state, callback.body);
+        state.collectingSuspension = false;
+        if (scan(state, callback.body).found) state.result.add(node.start);
+      }
     }
   }
   for (const key of state.visitorKeys[node.type] ?? []) {
@@ -453,6 +514,8 @@ function immediateReadback(statement: Node): Node | null | undefined {
 
 function indexParents(state: ScanState, node: Node | null | undefined) {
   if (!node || isFunctionNode(node)) return;
+  if (node.type === "TryStatement" || (node.type === "BreakStatement" && node.label))
+    state.conservativeFlow = true;
   if (node.type === "AwaitExpression")
     state.earliestPossibleSuspension = Math.min(
       state.earliestPossibleSuspension,
@@ -509,11 +572,13 @@ function readBefore(state: ScanState, read: Node): boolean {
       }
     }
     if (
-      current.type === "ForStatement" ||
-      current.type === "ForOfStatement" ||
-      current.type === "ForInStatement" ||
-      current.type === "WhileStatement" ||
-      current.type === "DoWhileStatement"
+      state.loopsResumedAfterAwait.has(current) ||
+      (state.conservativeFlow &&
+        (current.type === "ForStatement" ||
+          current.type === "ForOfStatement" ||
+          current.type === "ForInStatement" ||
+          current.type === "WhileStatement" ||
+          current.type === "DoWhileStatement"))
     )
       tracked = false;
   }
@@ -523,7 +588,8 @@ function readBefore(state: ScanState, read: Node): boolean {
 function readsOnEveryPath(state: ScanState, node: Node, read: NodeOf<"MemberExpression">): boolean {
   if (sameRead(state, node, read))
     return (
-      node.end <= state.earliestPossibleSuspension &&
+      state.suspensionAtRead.get(node) === false &&
+      (!state.conservativeFlow || node.end <= state.earliestPossibleSuspension) &&
       reactiveRead(state, node, state.parents.get(node))
     );
   // Only the part of a branch or loop that always runs counts.

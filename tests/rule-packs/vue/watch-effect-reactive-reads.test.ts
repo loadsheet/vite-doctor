@@ -3,6 +3,11 @@ import { runVueSfcRuleFixture } from "../../rule-fixtures.ts";
 import { noAsyncWatchEffectAfterAwaitRead } from "../../../src/rule-packs/vue/rules/vue/no-async-watch-effect-after-await-read.ts";
 
 test.each([
+  "const count = ref(0); watchEffect(async () => { if (skip.value) { await load(); return }; log(count.value); await load(); render(count.value) })",
+  "const count = ref(0); watchEffect(async () => { if (false) await load(); log(count.value); await load(); render(count.value) })",
+  "const count = ref(0); watchEffect(async () => { for (const item of items) { log(count.value); await load(); render(count.value); break } })",
+  "const count = ref(0); watchEffect(async () => { while (enabled) { log(count.value); await load(); render(count.value); return } })",
+  "const count = ref(0); watchEffect(async () => { do { log(count.value); await load(); render(count.value) } while (false) })",
   "const count = ref(0); watchEffect(async () => { outer: for (let i=0;i<1;console.log(count.value),i++) { for (;;) { if (enabled) { await load(); continue }; break }; return } })",
   "const count = ref(0); watchEffect(async () => { outer: for (let i=0;i<1;console.log(count.value),i++) { inner: for (;;) { if (enabled) { await load(); continue inner }; break }; return } })",
   "const count = ref(0); watchEffect(async () => { outer: for (;;) { for (let i=0;i<1;console.log(count.value),i++) { await load(); continue outer } } })",
@@ -84,6 +89,10 @@ test.each([
   "const count = ref(0); watchEffect(async () => { logger?.write(count.value); await load(); render(count.value) })",
   "const count = ref(0); watchEffect(async () => { do { if (skip) break } while (count.value); await load(); render(count.value) })",
   "const state = reactive({ ready: false }); watchEffect(async () => { await load(); { state.ready = true; console.log(state.ready) }; render(state.ready) })",
+  "const count = ref(0); watchEffect(async () => { if (skip.value) await load(); log(count.value); await load(); render(count.value) })",
+  "const count = ref(0); watchEffect(async () => { for (const item of items) { if (skip(item)) { await load(); continue }; log(count.value); await load(); render(count.value); break } })",
+  "const count = ref(0); watchEffect(async () => { do { if (skip) { await load(); continue }; log(count.value); await load(); render(count.value) } while (enabled) })",
+  "const count = ref(0); watchEffect(async () => { switch (mode) { default: { log(count.value); await load(); render(count.value); break } case await select(): break } })",
 ])("reports a reactive dependency read after suspension: %s", async (script) => {
   const result = await runVueSfcRuleFixture(
     noAsyncWatchEffectAfterAwaitRead,

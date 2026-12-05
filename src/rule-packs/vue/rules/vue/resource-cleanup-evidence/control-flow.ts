@@ -85,7 +85,12 @@ function activeScopeProbe(
   if (api !== "getCurrentScope" && api !== "getCurrentInstance") return false;
   const scope = owner(state, probe, false);
   if (scope !== owner(state, registration, false) || !runsSynchronously(state, probe)) return false;
-  if (state.setupPrograms.has(scope) || isComponentSetup(state, scope)) return true;
+  if (
+    state.setupPrograms.has(scope) ||
+    isComponentSetup(state, scope) ||
+    isMountCallback(state, scope)
+  )
+    return true;
   return (
     api === "getCurrentScope" &&
     registration.type === "CallExpression" &&
