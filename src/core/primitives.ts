@@ -200,8 +200,8 @@ export interface RuleMeta {
   docsUrl?: string;
   diagnosticCodes?: string[];
   /**
-   * Ids of Rules from other Rule Packs that this Rule replaces. When this Rule runs, Doctor does
-   * not run them, so one problem gets one Diagnostic. Unknown ids are ignored.
+   * Ids of Rules from other Rule Packs that this Rule replaces where it is selected and enabled,
+   * after workspace Activation and file overrides. Unknown ids are ignored.
    */
   supersedes?: string[];
   version?: string;

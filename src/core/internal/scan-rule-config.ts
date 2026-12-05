@@ -128,8 +128,8 @@ export function selectRules(
     );
   const viewRoots = workspaceViewRoots(project);
   if (!viewRoots.length) {
-    const rules = dropSuperseded(
-      candidates.filter((rule) => evaluateRuleApplicability(rule, project).state === "active"),
+    const rules = candidates.filter(
+      (rule) => evaluateRuleApplicability(rule, project).state === "active",
     );
     return {
       rules,
@@ -157,45 +157,27 @@ export function selectRules(
     if (scope || included.length < roots.length)
       selected.scopes.set(rule.meta.id, new Set(included));
   }
-  const kept = narrowSuperseded(rules, selected.scopes, roots);
   return {
-    rules: kept,
+    rules,
     coversConfiguredPresets,
     scopes: selected.scopes,
     packs: selected.packs,
-    overrideOnly: overrideOnly(kept),
+    overrideOnly: overrideOnly(rules),
   };
 }
 
-function dropSuperseded(rules: DoctorRule[]): DoctorRule[] {
-  const superseded = new Set(rules.flatMap((rule) => rule.meta.supersedes ?? []));
-  return superseded.size ? rules.filter((rule) => !superseded.has(rule.meta.id)) : rules;
-}
-
-/** Removes the packages where a superseding Rule runs from the scope of each Rule it supersedes. */
-function narrowSuperseded(
-  rules: DoctorRule[],
-  scopes: Map<string, ReadonlySet<string>>,
-  roots: string[],
-): DoctorRule[] {
-  const covered = new Map<string, Set<string>>();
+export function collectRuleReplacements(rules: readonly DoctorRule[]): Map<string, string[]> {
+  const selectedIds = new Set(rules.map((rule) => rule.meta.id));
+  const replacements = new Map<string, string[]>();
   for (const rule of rules) {
     for (const target of rule.meta.supersedes ?? []) {
-      const set = covered.get(target) ?? new Set<string>();
-      for (const root of scopes.get(rule.meta.id) ?? roots) set.add(root);
-      covered.set(target, set);
+      if (target === rule.meta.id || !selectedIds.has(target)) continue;
+      const by = replacements.get(target) ?? [];
+      by.push(rule.meta.id);
+      replacements.set(target, by);
     }
   }
-  return rules.filter((rule) => {
-    const superseded = covered.get(rule.meta.id);
-    if (!superseded) return true;
-    const remaining = [...(scopes.get(rule.meta.id) ?? roots)].filter(
-      (root) => !superseded.has(root),
-    );
-    if (!remaining.length) return false;
-    scopes.set(rule.meta.id, new Set(remaining));
-    return true;
-  });
+  return replacements;
 }
 
 export function resolveRulePackActivations(

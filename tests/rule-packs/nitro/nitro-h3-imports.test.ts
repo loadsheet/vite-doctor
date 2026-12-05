@@ -146,12 +146,48 @@ describe("nitro/h3/prefer-nitro-h3", () => {
     expect(
       result.diagnostics
         .map((diagnostic) => [diagnostic.ruleId, diagnostic.file.replace(/^.*packages\//, "")])
-        .sort(),
+        .sort(([left], [right]) => left.localeCompare(right)),
     ).toEqual([
       ["acme/prefer-acme-h3", "hub/src/e.ts"],
       ["nitro/h3/prefer-nitro-h3", "plain/src/e.ts"],
     ]);
   });
+
+  test.each([
+    ["off", "warn"],
+    ["warn", "off"],
+  ] as const)(
+    "supersedes per file with replacement %s globally and %s in an override",
+    async (base, override) => {
+      const replacement = "acme/prefer-acme-h3";
+      const builtin = "nitro/h3/prefer-nitro-h3";
+      const source =
+        'import { defineEventHandler } from "h3"\nexport default defineEventHandler(() => "x")';
+      const result = await runProjectFixture({
+        rules: [preferNitroH3Import],
+        extensions: [acmeExtension([builtin])],
+        framework: "nuxt",
+        dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+        config: {
+          rules: { [replacement]: base },
+          overrides: [{ files: ["server/api/override.ts"], rules: { [replacement]: override } }],
+        },
+        files: {
+          ...installedNitro(),
+          "server/api/default.ts": source,
+          "server/api/override.ts": source,
+        },
+      });
+      expect(
+        result.diagnostics
+          .map(({ ruleId, file }) => [file.replace(/^.*\/server\/api\//, ""), ruleId])
+          .sort(([left], [right]) => left.localeCompare(right)),
+      ).toEqual([
+        ["default.ts", base === "off" ? builtin : replacement],
+        ["override.ts", override === "off" ? builtin : replacement],
+      ]);
+    },
+  );
 
   test.each([
     [undefined, ["acme/prefer-acme-h3", "nitro/h3/prefer-nitro-h3"]],

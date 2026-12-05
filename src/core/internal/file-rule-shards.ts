@@ -68,6 +68,7 @@ export interface FileRuleWorkerPlan {
   ruleConfigs: Map<string, ResolvedRuleConfig>;
   ruleOverrides: ResolvedRuleOverride[];
   ruleScopes: Map<string, ReadonlySet<string>>;
+  ruleReplacements: ScanSession["ruleReplacements"];
   overrideOnlyRules: ReadonlySet<string>;
   files: ScanFileEntry[];
   testFiles: ScanFileEntry[];
@@ -134,6 +135,7 @@ export function startFileRuleWorkers(session: ScanSession): FileRuleWorkers | un
     ruleConfigs: session.ruleConfigs,
     ruleOverrides: session.ruleOverrides,
     ruleScopes: session.ruleScopes,
+    ruleReplacements: session.ruleReplacements,
     overrideOnlyRules: session.overrideOnlyRules,
   } satisfies Omit<FileRuleWorkerPlan, "files" | "testFiles">;
   const shards = Array.from(
@@ -242,7 +244,7 @@ export async function runFileRuleShard(
     throw new Error("The Project Inventory changed on its way to the worker.");
   const registry = await collectRulePacks(extensions);
   const offered = new Set(plan.ruleKeys);
-  const keys = ruleKeys(registry, registry.rules, plan.contextKey);
+  const keys = ruleKeys(registry, registry.rules, plan.contextKey, plan.ruleReplacements);
   // ruleKeys keyed every Rule in registry.rules.
   const rules = registry.rules.filter((rule) => offered.has(keys.get(rule)!));
   send({ keys: rules.map((rule) => keys.get(rule)!) }); // keyed, as above
@@ -278,6 +280,7 @@ export async function runFileRuleShard(
     enabledRules: rules,
     coversConfiguredPresets: false,
     ruleScopes: plan.ruleScopes,
+    ruleReplacements: plan.ruleReplacements,
     workspaceActivations: [],
     rulePacks: [],
     evidenceSources: [],
