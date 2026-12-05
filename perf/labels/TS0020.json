@@ -1,0 +1,25 @@
+{
+  "code": "TS0020",
+  "rule": "typescript/evidence/safety-witness-runs-first",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/presets/src/babysitter/inbox/store.ts",
+      "line": 86,
+      "note": "the note cites Number.isInteger above, and Number.isInteger(input.number) is called on line 88, after the cast on line 86"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/presets/src/babysitter/inbox/store.ts",
+      "line": 84,
+      "note": "the JSON.parse note cites a validation 'below' and names no call on the asserted value"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/core/ast.ts",
+      "note": "assertions under SAFETY notes in doctor that name no later call"
+    }
+  ]
+}

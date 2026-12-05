@@ -17,4 +17,5 @@ export {
   noUnknownTypeAliases,
   noUnvalidatedDeserialization,
   requireSafetyCommentForTypeAssertion,
+  safetyWitnessRunsFirst,
 } from "./rules/index.js";
