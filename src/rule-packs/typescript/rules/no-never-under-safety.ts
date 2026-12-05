@@ -79,7 +79,7 @@ export const noNeverUnderSafety = createRule({
       if (claimed === "never") {
         let evidence = evidenceByProgram.get(program);
         if (!evidence) {
-          evidence = createLocalEvidence(program);
+          evidence = createLocalEvidence(program, { includeFunctionSignatures: true });
           evidenceByProgram.set(program, evidence);
         }
         if (parameterTypedNever(evidence, node)) return;

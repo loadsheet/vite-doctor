@@ -242,3 +242,15 @@ export function check(value: unknown, pair: [string, never]) {
   const found = await run(noNeverUnderSafety, source);
   expect(found.map((item) => item.range?.line)).toEqual([9, 11]);
 });
+
+test("TS0019 does not infer a call signature from an overload implementation", async () => {
+  const source = `function overloaded(value: never): never;
+function overloaded(value: never): never {
+  throw new Error(String(value))
+}
+export function check(value: unknown) {
+  // SAFETY: all variants were handled above.
+  overloaded(value as never)
+}`;
+  expect(await run(noNeverUnderSafety, source)).toHaveLength(1);
+});

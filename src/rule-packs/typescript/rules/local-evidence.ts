@@ -48,6 +48,7 @@ type EvidenceState = {
   /** Bindings whose object a member write changes. */
   memberWrites: Set<Binding>;
   unwrapArrayAssertions: boolean;
+  includeFunctionSignatures: boolean;
 };
 
 // Parentheses, optional chains, `satisfies` and `!`, but not `as`: a cast can claim any type.
@@ -71,7 +72,10 @@ export function arrayMethod(input: MaybeNode): { object: Node; name: string } | 
   return name === undefined ? null : { object: expression(node.object), name };
 }
 
-export function createLocalEvidence(program: Node, { unwrapArrayAssertions = true } = {}) {
+export function createLocalEvidence(
+  program: Node,
+  { unwrapArrayAssertions = true, includeFunctionSignatures = false } = {},
+) {
   const state: EvidenceState = {
     scopes: new WeakMap(),
     parents: new WeakMap(),
@@ -82,6 +86,7 @@ export function createLocalEvidence(program: Node, { unwrapArrayAssertions = tru
     writtenTargets: new Set(),
     memberWrites: new Set(),
     unwrapArrayAssertions,
+    includeFunctionSignatures,
   };
   collect(state, program, state.root);
   for (const write of state.writes) markWrite(state, write);
@@ -210,7 +215,7 @@ function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: 
   }
   if (
     node.type === "FunctionDeclaration" ||
-    node.type === "TSDeclareFunction" ||
+    (state.includeFunctionSignatures && node.type === "TSDeclareFunction") ||
     node.type === "ClassDeclaration" ||
     node.type === "TSEnumDeclaration" ||
     node.type === "TSImportEqualsDeclaration"
