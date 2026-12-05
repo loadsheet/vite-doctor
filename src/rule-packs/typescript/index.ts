@@ -8,6 +8,7 @@ export {
   noChainedTypeAssertions,
   noClonedFunctions,
   noComments,
+  noDivergentGuards,
   noCrossRealmBuiltinInstanceof,
   noCrossRealmPrototypeIdentity,
   noCrossRealmWebInstanceof,

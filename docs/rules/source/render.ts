@@ -11,6 +11,8 @@ const optInGuides: Record<string, string> = {
     "[TypeScript guide](/typescript#delete-comments-no-tool-reads) for what it keeps, its options, how to adopt it with `--since`, and how `--unsafe-fix` deletes comments once you have classified them",
   "typescript/strict/no-cloned-functions":
     "[TypeScript guide](/typescript#keep-one-copy-of-a-function) for how Doctor compares functions and what its options do",
+  "typescript/strict/no-divergent-guards":
+    "[TypeScript guide](/typescript#same-name-guards-that-accept-different-inputs) for which guards Doctor reads and how it picks the one to match",
 };
 
 function optInSetup(ruleId: string): string | undefined {
