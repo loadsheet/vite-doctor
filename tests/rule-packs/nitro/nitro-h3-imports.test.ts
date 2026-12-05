@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { runProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
+import {
+  createRule,
+  defineDoctorDiagnostics,
+  defineDoctorExtension,
+  defineRulePack,
+} from "../../../src/extension.ts";
 import { runViteDoctor } from "../../../src/doctor.ts";
 import {
   declareNitroDependency,
@@ -69,7 +75,193 @@ const blob = {
   peerDependencies: { nitro: "catalog:nitro-compat" },
 };
 
+const hubDiagnostics = defineDoctorDiagnostics([
+  { code: "ACME0001", ruleId: "acme/prefer-acme-h3" },
+]);
+
+function acmeExtension(supersedes?: string[], activation?: { packages: string[] }) {
+  const rule = createRule({
+    meta: {
+      id: "acme/prefer-acme-h3",
+      title: "Import H3 through acme/server",
+      category: "h3",
+      severity: "warn",
+      ...(supersedes ? { supersedes } : {}),
+    },
+    create(ctx) {
+      return {
+        ImportDeclaration(node) {
+          if (node.source.value !== "h3") return;
+          ctx.report(
+            hubDiagnostics.diagnostics.ACME0001({
+              why: "acme/server wraps h3.",
+              fix: 'Import from "acme/server".',
+            }),
+            { range: ctx.range(node) },
+          );
+        },
+      };
+    },
+  });
+  return defineDoctorExtension({
+    name: "acme",
+    rulePacks: [
+      defineRulePack({
+        name: "acme",
+        version: "1.0.0",
+        rules: [rule],
+        diagnostics: hubDiagnostics,
+        ...(activation ? { activation } : {}),
+        presets: { recommended: [rule.meta.id] },
+      }),
+    ],
+  });
+}
+
 describe("nitro/h3/prefer-nitro-h3", () => {
+  test("a superseding rule replaces the built-in rule only in the packages where it runs", async () => {
+    const source = 'import { createError } from "h3"\nexport const e = () => createError({})';
+    const result = await runProjectFixture({
+      rules: [preferNitroH3Import],
+      extensions: [acmeExtension(["nitro/h3/prefer-nitro-h3"], { packages: ["acme"] })],
+      framework: "nitro",
+      dependencies: { nitro: "3.0.261103-rc" },
+      files: workspace(
+        {
+          "packages/hub": {
+            ...blob,
+            name: "@acme/hub",
+            dependencies: { h3: "^2.0.8", acme: "1.0.0" },
+          },
+          "packages/plain": { ...blob, name: "@acme/plain" },
+        },
+        {
+          ...installedNitro("packages/hub"),
+          ...installedNitro("packages/plain"),
+          "packages/hub/src/e.ts": source,
+          "packages/plain/src/e.ts": source,
+        },
+      ),
+    });
+    expect(
+      result.diagnostics
+        .map((diagnostic) => [diagnostic.ruleId, diagnostic.file.replace(/^.*packages\//, "")])
+        .sort(([left], [right]) => left.localeCompare(right)),
+    ).toEqual([
+      ["acme/prefer-acme-h3", "hub/src/e.ts"],
+      ["nitro/h3/prefer-nitro-h3", "plain/src/e.ts"],
+    ]);
+  });
+
+  test.each([
+    ["off", "warn"],
+    ["warn", "off"],
+  ] as const)(
+    "supersedes per file with replacement %s globally and %s in an override",
+    async (base, override) => {
+      const replacement = "acme/prefer-acme-h3";
+      const builtin = "nitro/h3/prefer-nitro-h3";
+      const source =
+        'import { defineEventHandler } from "h3"\nexport default defineEventHandler(() => "x")';
+      const result = await runProjectFixture({
+        rules: [preferNitroH3Import],
+        extensions: [acmeExtension([builtin])],
+        framework: "nuxt",
+        dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+        config: {
+          rules: { [replacement]: base },
+          overrides: [{ files: ["server/api/override.ts"], rules: { [replacement]: override } }],
+        },
+        files: {
+          ...installedNitro(),
+          "server/api/default.ts": source,
+          "server/api/override.ts": source,
+        },
+      });
+      expect(
+        result.diagnostics
+          .map(({ ruleId, file }) => [file.replace(/^.*\/server\/api\//, ""), ruleId])
+          .sort(([left], [right]) => left.localeCompare(right)),
+      ).toEqual([
+        ["default.ts", base === "off" ? builtin : replacement],
+        ["override.ts", override === "off" ? builtin : replacement],
+      ]);
+    },
+  );
+
+  test.each([true, false])(
+    "checks config suppression coverage with supersession %s",
+    async (supersedes) => {
+      const replacement = "acme/prefer-acme-h3";
+      const builtin = preferNitroH3Import.meta.id;
+      const result = await runProjectFixture({
+        rules: [preferNitroH3Import],
+        extensions: [acmeExtension(supersedes ? [builtin] : undefined)],
+        framework: "nuxt",
+        dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+        config: {
+          rules: { [replacement]: "off" },
+          overrides: [{ files: ["server/api/override.ts"], rules: { [replacement]: "warn" } }],
+          suppressions: [
+            { ruleId: builtin, file: "server/api/override.ts", reason: "Accepted fallback." },
+            { ruleId: builtin, file: "server/api/clean.ts", reason: "Stale entry." },
+          ],
+        },
+        files: {
+          ...installedNitro(),
+          "server/api/override.ts":
+            'import { defineEventHandler } from "h3"\nexport default defineEventHandler(() => "x")',
+          "server/api/clean.ts": 'export default "clean"',
+        },
+      });
+      expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(["ACME0001", "DOC0031"]);
+      expect(result.diagnostics.find(({ code }) => code === "DOC0031")?.why).toContain(
+        "server/api/clean.ts",
+      );
+    },
+  );
+
+  test.each([true, false])(
+    "checks broad config suppressions with supersession %s",
+    async (supersedes) => {
+      const builtin = preferNitroH3Import.meta.id;
+      const result = await runProjectFixture({
+        rules: [preferNitroH3Import],
+        extensions: [acmeExtension(supersedes ? [builtin] : undefined)],
+        framework: "nuxt",
+        dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+        config: {
+          suppressions: [
+            { ruleId: builtin, reason: "Accepted fallback across files." },
+            { fingerprint: "0000", reason: "Accepted finding without a rule ID." },
+          ],
+        },
+        files: { ...installedNitro(), "server/api/clean.ts": 'export default "clean"' },
+      });
+      expect(result.diagnostics.map(({ code }) => code)).toEqual(
+        supersedes ? [] : ["DOC0031", "DOC0031"],
+      );
+    },
+  );
+
+  test.each([
+    [undefined, ["acme/prefer-acme-h3", "nitro/h3/prefer-nitro-h3"]],
+    [["nitro/h3/prefer-nitro-h3"], ["acme/prefer-acme-h3"]],
+  ])("an extension rule that supersedes %j leaves %j", async (supersedes, expected) => {
+    const result = await runProjectFixture({
+      rules: [preferNitroH3Import],
+      extensions: [acmeExtension(supersedes)],
+      framework: "nuxt",
+      dependencies: { nuxt: "5.0.0", nitro: "3.0.0" },
+      files: {
+        ...installedNitro(),
+        "server/api/x.ts":
+          'import { defineEventHandler } from "h3"\nexport default defineEventHandler(() => "x")',
+      },
+    });
+    expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId).sort()).toEqual(expected);
+  });
+
   test("does not automatically migrate legacy APIs even when their names exist", async () => {
     const result = await runRuleFixture({
       rule: preferNitroH3Import,

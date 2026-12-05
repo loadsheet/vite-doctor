@@ -39,12 +39,10 @@ function diagnosticPenalty(
   summary: { blocker: number; error: number; warn: number; info: number },
   weights: typeof DEFAULT_WEIGHTS,
 ) {
-  const blockerPenalty = Math.min(100, summary.blocker * weights.blocker);
-  const errorPenalty = Math.min(summary.blocker ? 100 : 60, summary.error * weights.error);
-  const warnPenalty = Math.min(
-    summary.error || summary.blocker ? 30 : 25,
-    summary.warn * weights.warn,
+  return (
+    summary.blocker * weights.blocker +
+    summary.error * weights.error +
+    summary.warn * weights.warn +
+    summary.info * weights.info
   );
-  const infoPenalty = Math.min(10, summary.info * weights.info);
-  return Math.min(100, blockerPenalty + errorPenalty + warnPenalty + infoPenalty);
 }

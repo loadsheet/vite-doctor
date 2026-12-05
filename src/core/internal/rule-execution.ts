@@ -526,9 +526,19 @@ export function canReportFromWorkspace(
 }
 
 function projectDiagnosticConfig(session: ScanSession, ruleId: string): ResolvedRuleConfig {
-  return session.overrideOnlyRules.has(ruleId)
-    ? { enabled: false }
-    : topLevelRuleConfig(session, ruleId);
+  if (
+    session.overrideOnlyRules.has(ruleId) ||
+    session.ruleReplacements
+      .get(ruleId)
+      ?.some(
+        (replacement) =>
+          !session.overrideOnlyRules.has(replacement) &&
+          ruleInScope(session, replacement, session.root) &&
+          topLevelRuleConfig(session, replacement).enabled,
+      )
+  )
+    return { enabled: false };
+  return topLevelRuleConfig(session, ruleId);
 }
 
 function createRuleRun(

@@ -1798,7 +1798,25 @@ test("safe fixes are rerun and the report contains only remaining diagnostics", 
   });
 });
 
-test("health score is not exhausted by warnings alone", async () => {
+test("every Diagnostic costs its weight, with no cap per severity", () => {
+  const warnings = (count: number) =>
+    Array.from({ length: count }, () => diagnostic("warn", "architecture"));
+
+  expect(scoreDiagnostics(warnings(9), {}).score).toBe(73);
+  expect(scoreDiagnostics(warnings(10), {}).score).toBe(70);
+  expect(scoreDiagnostics(warnings(30), {}).score).toBe(10);
+  expect(scoreDiagnostics(warnings(1000), {}).score).toBe(0);
+  expect(scoreDiagnostics(warnings(10), { score: { weights: { warn: 1 } } }).score).toBe(90);
+  expect(scoreDiagnostics(warnings(1000), {}).categoryScores).toEqual({ architecture: 0 });
+  expect(
+    scoreDiagnostics(
+      Array.from({ length: 25 }, () => diagnostic("info", "architecture")),
+      {},
+    ).score,
+  ).toBe(75);
+});
+
+test("a run's score drops by the weight of each warning", async () => {
   await withFixture(
     Object.fromEntries(
       Array.from({ length: 20 }, (_, index) => [`src/app${index}.ts`, "const ok = true"]),
@@ -1813,7 +1831,7 @@ test("health score is not exhausted by warnings alone", async () => {
       expect(result.summary.warn).toBe(20);
       expect(result.summary.blocker).toBe(0);
       expect(result.summary.error).toBe(0);
-      expect(result.score).toBeGreaterThan(0);
+      expect(result.score).toBe(40);
     },
   );
 });
