@@ -198,6 +198,7 @@ export const ruleNavigationTitles: Record<string, string> = {
   "typescript/evidence/no-known-value-widening": "Value widening",
   "typescript/evidence/no-object-parameters": "object parameters",
   "typescript/evidence/no-unknown-type-aliases": "unknown aliases",
+  "typescript/evidence/no-any-type-aliases": "any aliases",
   "typescript/evidence/no-widen-then-assert": "Widen then assert",
   "typescript/performance/no-array-filter-map": "filter().map()",
   "typescript/performance/no-reduce-accumulator-copy": "Reducer copies",

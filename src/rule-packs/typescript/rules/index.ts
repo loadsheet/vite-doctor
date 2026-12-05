@@ -1,3 +1,4 @@
+export { noAnyTypeAliases } from "./no-any-type-aliases.js";
 export { noArrayFilterMap } from "./no-array-filter-map.js";
 export { noKnownValueWidening } from "./no-known-value-widening.js";
 export { noWidenThenAssert } from "./no-widen-then-assert.js";
@@ -27,6 +28,7 @@ import { noUnknownTypeAliases } from "./no-unknown-type-aliases.js";
 import { noUnvalidatedDeserialization } from "./no-unvalidated-deserialization.js";
 import { requireSafetyCommentForTypeAssertion } from "./require-safety-comment-for-type-assertion.js";
 
+import { noAnyTypeAliases } from "./no-any-type-aliases.js";
 import { noArrayFilterMap } from "./no-array-filter-map.js";
 import { noKnownValueWidening } from "./no-known-value-widening.js";
 import { noWidenThenAssert } from "./no-widen-then-assert.js";
@@ -47,6 +49,7 @@ const strictRules = [
   noInheritedKeyLookup,
   noObjectParameters,
   noUnknownTypeAliases,
+  noAnyTypeAliases,
   requireSafetyCommentForTypeAssertion,
 ];
 

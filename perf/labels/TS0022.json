@@ -1,0 +1,32 @@
+{
+  "code": "TS0022",
+  "rule": "typescript/evidence/no-any-type-aliases",
+  "positives": [
+    {
+      "corpus": "doctor",
+      "file": "src/core/rule-authoring.ts",
+      "line": 23,
+      "note": "export type AnyNode = any: the alias Doctor is removing directory by directory, reported at its definition and not at its uses"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/source/src/core/collection.ts",
+      "line": 85,
+      "note": "AnyCollection = Collection<any, any, any> is an object type with any arguments, not any itself"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/content/src/documents.ts",
+      "line": 548,
+      "note": "a function type that returns any is not any"
+    },
+    {
+      "corpus": "doctor",
+      "file": "tests/core/script-parse.test.ts",
+      "line": 16,
+      "note": "Record<string, any> keeps the object shape"
+    }
+  ]
+}
