@@ -4,7 +4,7 @@ import { join } from "pathe";
 import { afterEach, expect, test } from "vite-plus/test";
 import { FINGERPRINT_SCHEME } from "../../src/core/diagnostic-constants.ts";
 import { applyDiagnosticPolicy } from "../../src/core/internal/diagnostic-policy.ts";
-import { normalizeDiagnosticFromRuleCode } from "../../src/core/internal/diagnostics.ts";
+import type { Diagnostic } from "../../src/core/primitives.ts";
 import type { DoctorRunOptions } from "../../src/core/config.ts";
 
 const roots: string[] = [];
@@ -14,17 +14,15 @@ afterEach(() => {
 });
 
 function finding(root: string, code: string, file: string, fingerprint: string) {
-  const diagnostic = normalizeDiagnosticFromRuleCode({
+  return {
     code,
     ruleId: `test/${code.toLowerCase()}`,
     severity: "warn",
     category: "correctness",
-    why: "A fixture finding.",
-    suggestion: "Correct the fixture.",
+    message: "A fixture finding.",
     file: join(root, file),
-  });
-  diagnostic.fingerprint = fingerprint;
-  return diagnostic;
+    fingerprint,
+  } as Diagnostic;
 }
 
 function baselineFile(entries: Array<{ code: string; file: string; fingerprint: string }>) {
@@ -40,7 +38,7 @@ function setup(recorded?: string) {
   roots.push(root);
   const path = join(root, "baseline.json");
   if (recorded !== undefined) writeFileSync(path, recorded);
-  const update = (diagnostics: ReturnType<typeof finding>[], options: DoctorRunOptions = {}) =>
+  const update = (diagnostics: Diagnostic[], options: DoctorRunOptions = {}) =>
     applyDiagnosticPolicy({
       root,
       config: {},

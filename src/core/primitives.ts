@@ -453,6 +453,7 @@ export type RuleReportMetadata = Omit<
   "ruleId" | "severity" | "category"
 > &
   Partial<Pick<DoctorDiagnosticMetadata, "ruleId" | "severity" | "category">> & {
+    fingerprintAnchor?: string;
     /** A workspace-rule finding with no source owner; anchored at the project root. */
     projectLevel?: boolean;
   };
