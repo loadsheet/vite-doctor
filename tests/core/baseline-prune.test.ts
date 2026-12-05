@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 import { dirname, join } from "pathe";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { FINGERPRINT_SCHEME } from "../../src/core/diagnostic-constants.ts";
@@ -29,6 +30,7 @@ function markerRule(id: string, marker: string, reportScope: "file" | "project")
       category: "correctness",
       severity: "warn",
       reportScope,
+      includeTestFiles: reportScope === "project",
       requires: { script: true },
     },
     create(ctx) {
@@ -143,6 +145,27 @@ test("prune preserves project-scoped entries when another input may have been sk
 
   expect(result.summary.baseline?.resolved).toBe(0);
   expect(baseline()).toBe(recorded);
+});
+
+test("prune preserves cross-file findings from opted-in Git-ignored test files", async () => {
+  const { root, remove, run, baseline } = project(["src/proj.test.ts"]);
+  await promisify(execFile)("git", ["init", "-q"], { cwd: root });
+  await run({ updateBaseline: true });
+  const recorded = baseline();
+  expect(JSON.parse(recorded).diagnostics).toMatchObject([
+    { ruleId: projectRule.meta.id, file: "package.json" },
+  ]);
+  writeFileSync(join(root, ".gitignore"), "src/proj.test.ts\n");
+
+  const result = await run({ pruneBaseline: true });
+
+  expect(result.summary.baseline?.resolved).toBe(0);
+  expect(baseline()).toBe(recorded);
+  remove(".gitignore");
+  const unrestricted = await run({ newOnly: true });
+  expect(
+    unrestricted.diagnostics.some((diagnostic) => diagnostic.ruleId === projectRule.meta.id),
+  ).toBe(false);
 });
 
 test.each([false, true])(

@@ -232,7 +232,11 @@ async function selectAllFiles(
         return !isNativeAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
       });
     for (const file of await selectProjectFiles(walk, include, withTests, memo)) {
-      if (files.has(file) || ignored(relative(root, file)) || inModuleSource(file)) continue;
+      if (files.has(file) || inModuleSource(file)) continue;
+      if (ignored(relative(root, file))) {
+        recordIgnoredSource(file);
+        continue;
+      }
       if (authored(file)) files.set(file, { ...createAppFileEntry(root, file), testFile: true });
     }
   }

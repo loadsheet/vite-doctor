@@ -54,7 +54,10 @@ type ScopedReportLocations = {
 
 export type AnchoredDiagnostic = Diagnostic & { fingerprintAnchor?: string };
 
-export async function applyPolicyFilters(session: ScanSession): Promise<void> {
+export async function applyPolicyFilters(
+  session: ScanSession,
+  deferBaselineWrite = false,
+): Promise<void> {
   const occurrences = new Map<string, { fingerprint: string; occurrence: number }>();
   session.diagnostics = settleDiagnosticIdentity(session.diagnostics, occurrences);
   const fingerprintAt: BaselineFingerprint = (diagnostic, projectRoot) => {
@@ -80,17 +83,18 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
       root: session.root,
       config: session.config,
       options: session.options,
-      diagnostics: session.diagnostics,
+      diagnostics: beforeOverlapSelection,
       packageRoots: baselinePackageRoots(session),
       completeRun: isCompleteRun(session),
       fingerprintAt,
+      deferBaselineWrite,
     },
     preferModuleStateDiagnostics,
   );
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
   if (session.options.baseline)
-    settleBaselineTotals(session, result, beforeOverlapSelection, fingerprintAt);
+    settleBaselineTotals(session, result, beforeOverlapSelection, fingerprintAt, deferBaselineWrite);
   for (const baseline of result.staleBaselines) reportStaleBaseline(session, baseline);
   for (const baseline of result.currentBaselines)
     reportResolvedBaselineEntries(session, baseline, beforeOverlapSelection, fingerprintAt);
@@ -223,6 +227,7 @@ function settleBaselineTotals(
   result: DiagnosticPolicyResult,
   emittedDiagnostics: Diagnostic[],
   fingerprintAt: BaselineFingerprint,
+  deferBaselineWrite: boolean,
 ): void {
   const { recorded } = result;
   // Entries from another fingerprint scheme cannot match, so a missing one proves nothing.
@@ -245,7 +250,7 @@ function settleBaselineTotals(
     ).length,
   };
   const { baseline: name } = session.options;
-  if (session.options.pruneBaseline && name) {
+  if (session.options.pruneBaseline && name && !deferBaselineWrite) {
     // A file with another scheme throws, and it must do so before any other file is rewritten.
     const stale = (index: number) =>
       Number(recorded[index].fingerprintScheme !== FINGERPRINT_SCHEME);

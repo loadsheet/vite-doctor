@@ -36,6 +36,7 @@ export interface DiagnosticPolicyInput {
   /** Whether the run covered every package, so an update may also empty a package's file. */
   completeRun?: boolean;
   fingerprintAt?: (diagnostic: Diagnostic, projectRoot: string) => string | undefined;
+  deferBaselineWrite?: boolean;
 }
 
 export interface DiagnosticPolicyResult {
@@ -141,7 +142,7 @@ export function applyDiagnosticPolicy(
   const read = new Map(
     [...files].map(([owner, file]): [string, Baseline | undefined] => [
       owner,
-      readBaseline(root, file, { replaceLegacy: options.updateBaseline, name: options.baseline }),
+      readBaseline(root, file, { allowLegacy: options.updateBaseline, name: options.baseline }),
     ]),
   );
   const recorded = [...read.values()].filter((baseline) => baseline !== undefined);
@@ -165,7 +166,7 @@ export function applyDiagnosticPolicy(
   });
   const selected = selectOverlappingDiagnostics?.(eligible) ?? eligible;
 
-  if (options.updateBaseline && options.baseline) {
+  if (options.updateBaseline && options.baseline && !input.deferBaselineWrite) {
     const byOwner = new Map<string, Diagnostic[]>();
     for (const diagnostic of [...selected, ...suppressed]) {
       const owner = baselineOwner(root, options.baseline, [...files.keys()], diagnostic.file);
