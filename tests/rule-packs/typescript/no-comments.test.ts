@@ -542,7 +542,9 @@ describe("presets", () => {
     expect(typescriptRulePack.presets.recommended).not.toContain(ruleId);
     expect(typescriptRulePack.presets.strict).not.toContain(ruleId);
     expect(typescriptRulePack.presets.strict).toEqual(
-      typescriptRulePack.rules.map((rule) => rule.meta.id).filter((id) => id !== ruleId),
+      typescriptRulePack.rules
+        .map((rule) => rule.meta.id)
+        .filter((id) => id !== ruleId && id !== "typescript/strict/no-cloned-functions"),
     );
   });
 

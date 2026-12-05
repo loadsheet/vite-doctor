@@ -6,8 +6,20 @@ import { escapeMarkdownText, trimCode, yamlString } from "./text.js";
 import { ruleUsefulLinks } from "./useful-links.js";
 import type { DiagnosticDocument, RuleDocument, RuleExample, RuleUsefulLink } from "./types.js";
 
-const noCommentsSetup =
-  'This opt-in rule is in no preset, `strict` included. Turn it on with `"rules": { "typescript/strict/no-comments": "warn" }` in `doctor.config.json`. See the [TypeScript guide](/typescript#delete-comments-no-tool-reads) for what it keeps, its options, how to adopt it with `--since`, and how `--unsafe-fix` deletes comments once you have classified them.';
+const optInGuides: Record<string, string> = {
+  "typescript/strict/no-comments":
+    "[TypeScript guide](/typescript#delete-comments-no-tool-reads) for what it keeps, its options, how to adopt it with `--since`, and how `--unsafe-fix` deletes comments once you have classified them",
+  "typescript/strict/no-cloned-functions":
+    "[TypeScript guide](/typescript#keep-one-copy-of-a-function) for how Doctor compares functions and what its options do",
+};
+
+function optInSetup(ruleId: string): string | undefined {
+  const guide = optInGuides[ruleId];
+  return (
+    guide &&
+    `This opt-in rule is in no preset, \`strict\` included. Turn it on with \`"rules": { "${ruleId}": "warn" }\` in \`doctor.config.json\`. See the ${guide}.`
+  );
+}
 
 export function renderDiagnosticPage(diagnostic: DiagnosticDocument) {
   const lines = [
@@ -66,7 +78,8 @@ export function renderDiagnosticPage(diagnostic: DiagnosticDocument) {
     );
   } else if (diagnostic.rulePath && diagnostic.framework) {
     lines.push("## Verify the fix", "");
-    if (diagnostic.ruleId === "typescript/strict/no-comments") lines.push(noCommentsSetup, "");
+    const setup = optInSetup(diagnostic.ruleId);
+    if (setup) lines.push(setup, "");
     lines.push(
       ...renderRuleInstructions(
         { id: diagnostic.ruleId, framework: diagnostic.framework },
@@ -120,7 +133,8 @@ export function renderRulePage(rule: RuleDocument) {
       "This opt-in rule requires a `doctor.config.ts` that registers `createNuxtAuthorizationReviewExtension`. See the [Nuxt authorization review setup](/nuxt#optional-api-authorization-review) before running it.",
       "",
     );
-  if (rule.id === "typescript/strict/no-comments") lines.push(noCommentsSetup, "");
+  const setup = optInSetup(rule.id);
+  if (setup) lines.push(setup, "");
   lines.push("## Run this rule", "", ...renderRuleInstructions(rule));
   if (rule.why) lines.push("## Why it matters", "", escapeMarkdownText(rule.why), "");
   if (rule.recommendedReplacement) {

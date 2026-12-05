@@ -1,0 +1,62 @@
+{
+  "code": "TS0023",
+  "rule": "typescript/strict/no-cloned-functions",
+  "positives": [
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/capabilities/git.ts",
+      "line": 285,
+      "note": "isGitRecord repeats isRecord of packages/internal/src/object.ts token for token"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/env/src/internal/runtime-type.ts",
+      "line": 1,
+      "note": "isRuntimeRecord is the same guard under a third name"
+    },
+    {
+      "corpus": "vitehub",
+      "file": "packages/agent/src/internal/forge-channel.ts",
+      "line": 201,
+      "note": "maybeString is a same-named copy of the one in channels/values.ts, written on one line"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/nuxt/rules/nuxt/storage-render-context.ts",
+      "line": 141,
+      "note": "propertiesAreStatic renames the callback parameter of staticObject and nothing else"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/core/internal/sfc.ts",
+      "line": 319,
+      "note": "sha256 is a copy of the shared sha256 in core/internal/utils.ts, and both read the same createHash import"
+    },
+    {
+      "corpus": "loadsheet",
+      "file": "packages/ui/src/lib/report.ts",
+      "line": 45,
+      "note": "lastSegment is baseOf of packages/harnesses/src/dirs.ts"
+    }
+  ],
+  "controls": [
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/h3/rules/shared.ts",
+      "line": 53,
+      "note": "report has the text of the nitro and vue report helpers but closes over this pack's diagnostics registry"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/nitro/rules/shared.ts",
+      "line": 32,
+      "note": "report closes over the nitro diagnostics registry, so it is not a copy of the h3 helper"
+    },
+    {
+      "corpus": "doctor",
+      "file": "src/rule-packs/vue/rules/vue/shared.ts",
+      "line": 85,
+      "note": "report closes over the vue diagnostics registry"
+    }
+  ]
+}
