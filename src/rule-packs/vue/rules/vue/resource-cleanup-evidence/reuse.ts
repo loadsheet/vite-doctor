@@ -154,6 +154,14 @@ function exitsWhenPresent(state: ResourceState, resource: Resource, handle: stri
     current && current !== resource.owner;
     child = current, current = parentNode(state, current)
   ) {
+    if (
+      current.type === "ForStatement" ||
+      current.type === "ForInStatement" ||
+      current.type === "ForOfStatement" ||
+      current.type === "WhileStatement" ||
+      current.type === "DoWhileStatement"
+    )
+      return false;
     if (current.type !== "BlockStatement") continue;
     for (const statement of current.body) {
       if (statement === child) break;

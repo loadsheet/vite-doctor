@@ -56,6 +56,7 @@ interface ScanState {
   readbacks: WeakSet<Node>;
   /** Parents inside the watchEffect callback being scanned. */
   parents: Map<Node, Node>;
+  earliestPossibleSuspension: number;
   /** Start offsets of the watchEffect calls that read reactive state after an await. */
   result: Set<number>;
 }
@@ -71,6 +72,7 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
       references,
       readbacks: new WeakSet<Node>(),
       parents: new Map(),
+      earliestPossibleSuspension: Infinity,
       result: new Set<number>(),
     };
     visit(state, scopeProgram(scope));
@@ -408,6 +410,7 @@ function visit(state: ScanState, node: Node) {
     const callback = node.arguments.at(0);
     if (isFunctionNode(callback) && callback.async) {
       state.parents = new Map();
+      state.earliestPossibleSuspension = Infinity;
       indexParents(state, callback.body);
       if (scan(state, callback.body).found) state.result.add(node.start);
     }
@@ -450,6 +453,13 @@ function immediateReadback(statement: Node): Node | null | undefined {
 
 function indexParents(state: ScanState, node: Node | null | undefined) {
   if (!node || isFunctionNode(node)) return;
+  if (node.type === "AwaitExpression")
+    state.earliestPossibleSuspension = Math.min(
+      state.earliestPossibleSuspension,
+      node.argument.end,
+    );
+  if (node.type === "ForOfStatement" && node.await)
+    state.earliestPossibleSuspension = Math.min(state.earliestPossibleSuspension, node.right.end);
   for (const key of state.visitorKeys[node.type] ?? []) {
     const value: unknown = Reflect.get(node, key);
     for (const child of Array.isArray(value) ? value : [value]) {
@@ -475,6 +485,7 @@ function readBefore(state: ScanState, read: Node): boolean {
   if (read.type !== "MemberExpression" || memberName(read) === undefined) return false;
   const reads = (node: Node | null | undefined): boolean =>
     !!node && readsOnEveryPath(state, node, read);
+  let tracked = false;
   for (
     let child: Node = read, current = state.parents.get(read);
     current;
@@ -485,28 +496,41 @@ function readBefore(state: ScanState, read: Node): boolean {
       child !== current.test &&
       reads(current.test)
     )
-      return true;
+      tracked = true;
     if (current.type === "LogicalExpression" && child === current.right && reads(current.left))
-      return true;
+      tracked = true;
     if (current.type === "BlockStatement") {
       for (const statement of current.body) {
         if (statement === child) break;
-        if (reads(statement)) return true;
+        if (reads(statement)) {
+          tracked = true;
+          break;
+        }
       }
     }
+    if (
+      current.type === "ForStatement" ||
+      current.type === "ForOfStatement" ||
+      current.type === "ForInStatement" ||
+      current.type === "WhileStatement" ||
+      current.type === "DoWhileStatement"
+    )
+      tracked = false;
   }
-  return false;
+  return tracked;
 }
 
 function readsOnEveryPath(state: ScanState, node: Node, read: NodeOf<"MemberExpression">): boolean {
-  if (isFunctionNode(node) || node.type === "TryStatement") return false;
-  if (sameRead(state, node, read)) return reactiveRead(state, node, state.parents.get(node));
+  if (sameRead(state, node, read))
+    return (
+      node.end <= state.earliestPossibleSuspension &&
+      reactiveRead(state, node, state.parents.get(node))
+    );
   // Only the part of a branch or loop that always runs counts.
   const always =
     node.type === "IfStatement" ||
     node.type === "ConditionalExpression" ||
-    node.type === "WhileStatement" ||
-    node.type === "DoWhileStatement"
+    node.type === "WhileStatement"
       ? node.test
       : node.type === "LogicalExpression"
         ? node.left
@@ -514,10 +538,35 @@ function readsOnEveryPath(state: ScanState, node: Node, read: NodeOf<"MemberExpr
           ? node.discriminant
           : undefined;
   if (always) return readsOnEveryPath(state, always, read);
+  if (node.type === "AssignmentExpression")
+    return (
+      readsOnEveryPath(state, node.left, read) ||
+      (!["&&=", "||=", "??="].includes(node.operator) && readsOnEveryPath(state, node.right, read))
+    );
   if (
-    node.type === "ForStatement" ||
-    node.type === "ForOfStatement" ||
-    node.type === "ForInStatement"
+    ![
+      "ArrayExpression",
+      "AwaitExpression",
+      "BinaryExpression",
+      "BlockStatement",
+      "CallExpression",
+      "ExpressionStatement",
+      "MemberExpression",
+      "NewExpression",
+      "ObjectExpression",
+      "Property",
+      "SequenceExpression",
+      "SpreadElement",
+      "TemplateLiteral",
+      "UnaryExpression",
+      "UpdateExpression",
+      "VariableDeclaration",
+      "VariableDeclarator",
+      "TSAsExpression",
+      "TSNonNullExpression",
+      "TSSatisfiesExpression",
+      "TSTypeAssertion",
+    ].includes(node.type)
   )
     return false;
   for (const property of state.visitorKeys[node.type] ?? []) {

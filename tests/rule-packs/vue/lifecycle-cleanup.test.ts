@@ -148,6 +148,7 @@ const helperCleanup = ({
   caller = "watch(open, (value) => { if (value) startWatching(); else stopWatching() })",
   stopKeyword = "function",
   teardown = "onBeforeUnmount(() => {\n  stopWatching()\n})",
+  acquire = "poller = setInterval(checkLanded, 3000)",
 } = {}) => `<script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from "vue"
 const open = ref(false)
@@ -155,7 +156,7 @@ let poller: ReturnType<typeof setInterval> | undefined
 function checkLanded() {}
 function startWatching() {
   ${start}
-  poller = setInterval(checkLanded, 3000)
+  ${acquire}
 }
 ${stopKeyword} stopWatching() {
   ${stop}
@@ -194,6 +195,14 @@ test.each([
   ["the guard does not exit", { start: "if (poller) console.log(poller)" }],
   ["the guard needs both conditions", { start: "if (open.value && poller) return" }],
   [
+    "the guard runs only before entering the loop",
+    {
+      start: "if (poller) return",
+      acquire:
+        "for (const channel of [1, 2]) { poller = setInterval(() => checkLanded(channel), 3000) }",
+    },
+  ],
+  [
     "a later stop forgets the handle without clearing it",
     { start: "if (poller) return", stop: "poller = undefined" },
   ],
@@ -205,6 +214,31 @@ test.each([
   });
   expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0004"]);
 });
+
+test.each([
+  ["getCurrentInstance", true],
+  ["getCurrentScope", true],
+  ["getCurrentInstance", false],
+  ["getCurrentScope", false],
+] as const)(
+  "cleanup trusts %s only at setup registration (guard at registration: %s)",
+  async (probe, atRegistration) => {
+    const cleanup = atRegistration
+      ? `if (${probe}()) onScopeDispose(() => clearInterval(timer))`
+      : `onScopeDispose(() => { if (${probe}()) clearInterval(timer) })`;
+    const result = await runRuleFixture({
+      rule: requireLifecycleCleanup,
+      framework: "vue",
+      files: {
+        "src/Component.vue": `<script setup>
+const timer = setInterval(() => {}, 1000)
+${cleanup}
+</script>`,
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(atRegistration ? [] : ["VUE0004"]);
+  },
+);
 
 test.each([
   ["clearInterval(poller); poller = undefined; await Promise.resolve()", 0],

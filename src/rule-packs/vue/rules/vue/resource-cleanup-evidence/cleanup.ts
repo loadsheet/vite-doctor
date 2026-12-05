@@ -258,30 +258,38 @@ export function lifecycleCleanup(
   reached?: Node,
 ): boolean {
   if (!acquiresBeforeTeardown(state, resource.node)) return false;
-  return executes(
-    state,
-    bodyOf(scope),
-    (node) => {
-      if (!isCleanupRegistration(state, node) || owner(state, node) !== scope) return false;
-      if (!runsSynchronously(state, node, resource)) return false;
-      const cleanup = callback(state, node.arguments.at(0));
-      return (
-        !!cleanup &&
+  return (
+    executes(state, bodyOf(scope), releasesAtRegistration, resource, mayExit, reached) ||
+    state.nodes.some(
+      (registration) =>
+        releasesAtRegistration(registration) &&
         executes(
           state,
-          cleanup.body,
-          (call) =>
-            resource.event
-              ? disposesThrough(state, call, resource)
-              : disposes(state, call, resource),
+          bodyOf(scope),
+          (node) => node === registration,
           resource,
-        )
-      );
-    },
-    resource,
-    mayExit,
-    reached,
+          mayExit,
+          reached,
+          registration,
+        ),
+    )
   );
+
+  function releasesAtRegistration(node: Node): boolean {
+    if (!isCleanupRegistration(state, node) || owner(state, node) !== scope) return false;
+    if (!runsSynchronously(state, node, resource)) return false;
+    const cleanup = callback(state, node.arguments.at(0));
+    return (
+      !!cleanup &&
+      executes(
+        state,
+        cleanup.body,
+        (call) =>
+          resource.event ? disposesThrough(state, call, resource) : disposes(state, call, resource),
+        resource,
+      )
+    );
+  }
 }
 
 export function disposesThrough(

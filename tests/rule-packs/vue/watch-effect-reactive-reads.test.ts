@@ -80,6 +80,10 @@ test.each([
   "const count = ref(0); const other = ref(0); watchEffect(async () => { console.log(count.value); await load(); console.log(other.value) })",
   "const count = ref(0); watchEffect(async () => { try { console.log(count.value) } catch {}; await load(); console.log(count.value) })",
   "const count = ref(0); watchEffect(async () => { console.log(() => count.value); await load(); console.log(count.value) })",
+  "const count = ref(0); watchEffect(async () => { logger?.(count.value); await load(); render(count.value) })",
+  "const count = ref(0); watchEffect(async () => { logger?.write(count.value); await load(); render(count.value) })",
+  "const count = ref(0); watchEffect(async () => { do { if (skip) break } while (count.value); await load(); render(count.value) })",
+  "const state = reactive({ ready: false }); watchEffect(async () => { await load(); { state.ready = true; console.log(state.ready) }; render(state.ready) })",
 ])("reports a reactive dependency read after suspension: %s", async (script) => {
   const result = await runVueSfcRuleFixture(
     noAsyncWatchEffectAfterAwaitRead,
