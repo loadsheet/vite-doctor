@@ -51,7 +51,10 @@ type ScopedReportLocations = {
   [scopedReportLocations]?: readonly { file: string; range: SourceRange }[];
 };
 
-export async function applyPolicyFilters(session: ScanSession): Promise<void> {
+export async function applyPolicyFilters(
+  session: ScanSession,
+  deferBaselineWrite = false,
+): Promise<void> {
   session.diagnostics = settleDiagnosticIdentity(session.diagnostics);
   reportUnusedInlineSuppressions(session);
   reportUnusedConfigSuppressions(session);
@@ -59,10 +62,15 @@ export async function applyPolicyFilters(session: ScanSession): Promise<void> {
   await applyReportEligibility(session);
   applySeverityFilter(session);
   const beforeOverlapSelection = session.diagnostics;
-  const result = applyDiagnosticPolicy(session, preferModuleStateDiagnostics);
+  const { root, config, options } = session;
+  const result = applyDiagnosticPolicy(
+    { root, config, options, diagnostics: beforeOverlapSelection, deferBaselineWrite },
+    preferModuleStateDiagnostics,
+  );
   session.diagnostics = result.diagnostics;
   session.suppressedDiagnostics = result.suppressedDiagnostics;
-  if (session.options.baseline) settleBaselineTotals(session, result, beforeOverlapSelection);
+  if (session.options.baseline)
+    settleBaselineTotals(session, result, beforeOverlapSelection, deferBaselineWrite);
   if (result.staleBaseline) reportStaleBaseline(session, result.staleBaseline);
   if (result.baseline)
     reportResolvedBaselineEntries(session, result.baseline, beforeOverlapSelection);
@@ -179,6 +187,7 @@ function settleBaselineTotals(
   session: ScanSession,
   result: DiagnosticPolicyResult,
   emittedDiagnostics: Diagnostic[],
+  deferBaselineWrite: boolean,
 ): void {
   const { recorded } = result;
   // Entries from another fingerprint scheme cannot match, so a missing one proves nothing.
@@ -195,7 +204,7 @@ function settleBaselineTotals(
       (diagnostic) => !recorded?.fingerprints.has(diagnostic.fingerprint ?? ""),
     ).length,
   };
-  if (session.options.pruneBaseline && recorded)
+  if (session.options.pruneBaseline && recorded && !deferBaselineWrite)
     pruneBaselineEntries(session.root, recorded, resolved);
 }
 

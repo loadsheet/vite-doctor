@@ -2384,10 +2384,11 @@ test("CLI can record and refresh a baseline while retaining new-only findings", 
       expect(JSON.parse(refused.output).error.message).toContain("--allow-raise VITE0009");
       expect(readFileSync(join(root, baseline), "utf8")).toBe(recorded);
       const otherCode = await runCli(
-        [...args, "--new-only", "--update-baseline", "--allow-raise", "TS0023"],
+        [...args, "--new-only", "--update-baseline", "--allow-raise", "H30006"],
         root,
       );
       expect(otherCode.code).toBe(2);
+      expect(JSON.parse(otherCode.output).error.message).toContain("--allow-raise VITE0009");
       expect(readFileSync(join(root, baseline), "utf8")).toBe(recorded);
 
       const added = await runCli(
@@ -2406,6 +2407,48 @@ test("CLI can record and refresh a baseline while retaining new-only findings", 
         "src/new.ts",
       ]);
       expect((await runCli([...args, "--new-only"], root)).code).toBe(0);
+    },
+  );
+});
+
+test("CLI can retry a baseline update with a reported H3 Diagnostic Code", async () => {
+  await withFixture(
+    {
+      "package.json": JSON.stringify({ dependencies: { nuxt: "^4.0.0" } }),
+      "baseline.json": JSON.stringify({
+        version: 3,
+        fingerprintScheme: FINGERPRINT_SCHEME,
+        diagnostics: [],
+      }),
+      "server/api/user.ts":
+        "export default defineEventHandler((event) => rateLimit(getHeader(event, 'x-forwarded-for')))\n",
+    },
+    async (root) => {
+      const path = join(root, "baseline.json");
+      const before = readFileSync(path, "utf8");
+      const args = [
+        ".",
+        "--rules",
+        "h3/request/prefer-get-request-ip",
+        "--max-warnings",
+        "0",
+        "--baseline",
+        "baseline.json",
+        "--update-baseline",
+        "--format",
+        "json",
+        "--no-cache",
+      ];
+      const refused = await runCli(args, root);
+      expect(refused.code).toBe(2);
+      expect(JSON.parse(refused.output).error.message).toContain("--allow-raise H30006");
+      expect(readFileSync(path, "utf8")).toBe(before);
+
+      const approved = await runCli([...args, "--allow-raise", "H30006"], root);
+      expect(approved.code).toBe(1);
+      expect(JSON.parse(readFileSync(path, "utf8")).diagnostics).toMatchObject([
+        { code: "H30006" },
+      ]);
     },
   );
 });
